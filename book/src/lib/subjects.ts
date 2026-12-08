@@ -1,4 +1,4 @@
-export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws';
+export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn';
 
 export interface Subject {
   key: SubjectKey;
@@ -52,8 +52,13 @@ export const SUBJECTS: Subject[] = [
   },
   {
     key: 'aws', name: 'AWS', short: 'AWS', volume: 'IX',
-    blurb: 'The AWS services interviews keep coming back to: IAM, networking, compute from EC2 to ECS, EKS and Lambda, S3, RDS, DynamoDB, messaging, and a full production platform end to end.',
+    blurb: 'The AWS services interviews keep coming back to: IAM, networking, compute from EC2 to ECS, EKS and Lambda, S3, RDS, DynamoDB, messaging, edge security with WAF and Shield, and a full production platform end to end.',
     parts: ['Foundations', 'Compute', 'Storage & data', 'Integration & operations'],
+  },
+  {
+    key: 'scn', name: 'Scenarios', short: 'Scn', volume: 'X',
+    blurb: 'Hard production scenarios of the kind senior backend interviews ask: something broke, or is about to. For each one: the likely cause, the redesign, and how you would prove the fix works.',
+    parts: ['How to answer', 'Data', 'Async work', 'Node runtime', 'Scale & reliability', 'Security & tenancy', 'Design & code', 'Platform'],
   },
 ];
 

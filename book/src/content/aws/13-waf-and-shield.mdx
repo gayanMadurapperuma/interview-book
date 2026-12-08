@@ -1,0 +1,191 @@
+---
+title: "Edge security: WAF and Shield"
+part: Integration & operations
+order: 13
+level: core
+summary: AWS WAF web ACLs, managed rules, rate limiting and bot control, Shield Standard vs Advanced for DDoS, where each attaches, and how to stop attackers from going around the edge.
+---
+
+A public endpoint gets two kinds of bad traffic: **floods** that try to knock it over (DDoS), and **malicious requests** that try to break in or abuse it (SQL injection, credential stuffing, scrapers, bots). AWS splits the defence between two services. **AWS Shield** absorbs network-level DDoS attacks. **AWS WAF** inspects each HTTP request and decides whether to allow it, block it, or challenge it.
+
+<Analogy>
+  A stadium on match day. **Shield** is the crowd-control barriers and police lines outside: they stop a stampede before it reaches the gates, without looking at anyone's ticket. **WAF** is the steward at each turnstile: they check every ticket against a list of rules, turn away known troublemakers, and slow down anyone trying the gate a hundred times a minute. **CloudFront** is having turnstiles at hundreds of entrances around the city instead of one, so no single gate takes the whole crowd.
+</Analogy>
+
+## Why it matters
+
+"How would you protect a public API from DDoS?", "how do you rate-limit a login endpoint?" and "what's the difference between WAF and a security group?" come up whenever an interview touches internet-facing services. The strong answer is layered: absorb at the edge, filter at layer 7, and make sure nobody can go around the edge to the origin.
+
+## Where they sit
+
+<Diagram
+  wide
+  caption="The edge path. Shield protects the AWS edge network, WAF inspects requests at CloudFront, and the ALB only accepts traffic that came through CloudFront."
+  chart={`architecture-beta
+    service users(internet)[Users and attackers]
+    service shield(aws:shield)[Shield]
+    service cdn(aws:cloudfront)[CloudFront]
+    service waf(aws:waf)[WAF web ACL]
+    service alb(aws:elb)[ALB origin]
+    service app(aws:ecs)[orders-api]
+
+    users:R --> L:shield
+    shield:R --> L:cdn
+    cdn:R --> L:waf
+    waf:R --> L:alb
+    alb:R --> L:app`}
+/>
+
+| | Shield | WAF | Security group / NACL |
+|---|---|---|---|
+| Layer | L3/L4 (Advanced adds L7 help) | L7 — HTTP(S) requests | L3/L4 — IPs and ports |
+| Looks at | Packet floods, SYN/UDP floods, reflection | Paths, headers, query strings, bodies, IPs, geo, rate | Source IP/CIDR, port, protocol |
+| Decides | Drop attack traffic automatically | Allow, Block, Count, CAPTCHA, Challenge | Allow (SG) or allow/deny (NACL) |
+| Attaches to | AWS edge and selected resources | CloudFront, ALB, API Gateway REST, AppSync, Cognito, App Runner, Verified Access | ENIs / subnets |
+
+## AWS WAF
+
+A **web ACL** is an ordered list of **rules**, attached to one or more resources. Each request is checked against the rules in **priority order**; the first rule with a terminating action wins — Allow, Block, or a CAPTCHA/Challenge the request has no valid token for — otherwise the web ACL's **default action** applies.
+
+- **Rule actions** — **Allow**, **Block** (403 or a custom response), **Count** (match and record only — how you test a rule safely), **CAPTCHA** (a puzzle) and **Challenge** (a silent browser check that bots usually fail).
+- **Statements** — match on IP sets, geography, string/regex on any part of the request, size limits, SQL injection and XSS detection, and **labels** added by earlier rules. Combine with AND/OR/NOT.
+- **AWS Managed Rules** — rule groups maintained by AWS: **Core rule set** (OWASP-style common attacks), **Known bad inputs**, **SQL database**, **Amazon IP reputation**, **Anonymous IP** (VPNs, Tor, hosting providers). Add these first; write your own rules for what's specific to your app.
+- **Rate-based rules** — block or challenge a client that exceeds N requests in a window (1–10 minutes), aggregated by IP, forwarded IP, or custom keys like a header or session cookie. Use a **scope-down statement** to apply it only to, say, `/login`.
+- **Paid intelligent rule groups** — **Bot Control** (identifies scrapers and automation, allows verified bots like search engines), **Account Takeover Prevention** (credential stuffing on login), **Account Creation Fraud Prevention** (fake sign-ups).
+- **Capacity** — each rule costs **WCUs** (web ACL capacity units); a web ACL includes 1,500, more is billed. Regex and managed groups cost more.
+- **Logging** — full request logs to CloudWatch Logs, S3 or Firehose (destination name must start with `aws-waf-logs-`), plus per-rule CloudWatch metrics and sampled requests.
+
+Web ACLs have a **scope**: `CLOUDFRONT` (global, must be created in **us-east-1**) or `REGIONAL` (ALB, API Gateway REST, and the others, in the resource's region). API Gateway **HTTP APIs** can't take WAF directly — put CloudFront in front.
+
+```ts
+// CDK: a CloudFront web ACL with AWS's common rules and a login rate limit
+import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
+
+const vis = (metricName: string) => ({
+  cloudWatchMetricsEnabled: true, sampledRequestsEnabled: true, metricName,
+});
+
+new wafv2.CfnWebACL(this, 'EdgeAcl', {
+  scope: 'CLOUDFRONT',                       // stack must deploy to us-east-1
+  defaultAction: { allow: {} },
+  visibilityConfig: vis('edge-acl'),
+  rules: [
+    {
+      name: 'aws-common', priority: 0,
+      statement: { managedRuleGroupStatement: { vendorName: 'AWS', name: 'AWSManagedRulesCommonRuleSet' } },
+      overrideAction: { count: {} },         // start in Count; switch to { none: {} } to enforce after reviewing logs
+      visibilityConfig: vis('aws-common'),
+    },
+    {
+      name: 'login-rate-limit', priority: 1,
+      statement: {
+        rateBasedStatement: {
+          limit: 100, evaluationWindowSec: 300, aggregateKeyType: 'IP',
+          scopeDownStatement: {
+            byteMatchStatement: {
+              fieldToMatch: { uriPath: {} }, searchString: '/login',
+              positionalConstraint: 'STARTS_WITH',
+              // lowercase first: Express routes /LOGIN to the same handler as /login
+              textTransformations: [{ priority: 0, type: 'LOWERCASE' }],
+            },
+          },
+        },
+      },
+      action: { block: {} },
+      visibilityConfig: vis('login-rate-limit'),
+    },
+  ],
+});
+```
+
+## AWS Shield
+
+| | Shield Standard | Shield Advanced |
+|---|---|---|
+| Cost | Free, on for every account | About $3,000 per month per organisation, 1-year commitment, plus data transfer fees |
+| Protects | Common L3/L4 attacks (SYN floods, UDP reflection) on all AWS edge and regional services | CloudFront, Route 53 hosted zones, Global Accelerator, ALB, Classic LB, Elastic IPs (EC2, NLB) |
+| Layer 7 | No | **Automatic application-layer mitigation**: creates and manages WAF rules during an attack |
+| Detection | Generic | Tuned per resource baseline; **health-based detection** using Route 53 health checks |
+| People | — | **Shield Response Team (SRT)** 24/7, optional proactive engagement (needs Business or Enterprise support) |
+| Money | — | **Cost protection**: credits for scaling charges caused by a DDoS; WAF and Firewall Manager included for protected resources |
+
+Shield Standard is enough for most workloads, especially behind CloudFront and Route 53, which sit on AWS's largest edge capacity. Buy **Advanced** when downtime is very expensive, you're a likely target, or you need a team to call during an attack.
+
+<Diagram
+  sequence
+  caption="Two kinds of bad traffic at the edge. Shield drops the flood before it becomes requests; WAF judges each request that remains."
+  chart={`sequenceDiagram
+    participant Bad as Attacker
+    participant User as Client
+    participant Edge as Shield (AWS edge)
+    participant CF as CloudFront
+    participant WAF as WAF web ACL
+    participant Origin as ALB / app
+    Bad->>Edge: SYN / UDP reflection flood
+    Edge-->>Bad: dropped at the edge
+    User->>CF: POST /login
+    CF->>WAF: inspect request
+    WAF->>WAF: evaluate rules in priority order
+    WAF-->>CF: Allow (or Block 403 / Challenge)
+    CF->>Origin: forward allowed request
+    Origin-->>CF: response
+    CF-->>User: response`}
+  notes={[
+    "A network-layer flood hits AWS's edge. It never becomes an HTTP request, so WAF never sees it.",
+    "**Shield** recognises the attack pattern and drops it across the edge's huge capacity. Your origin sees nothing.",
+    "A real HTTP request arrives at the nearest CloudFront edge location, where TLS terminates.",
+    "CloudFront hands the request to the attached **web ACL** before checking cache or contacting the origin.",
+    "Rules run in priority order: IP reputation, managed rules, rate limits, your own rules. Labels from earlier rules can feed later ones.",
+    "First terminating match wins. **Count** rules only record; **Challenge** and **CAPTCHA** send the browser a check and let it retry with a token.",
+    "Only allowed requests reach the origin, and only through CloudFront, because the ALB refuses anything else.",
+    "The origin answers CloudFront, never the client directly.",
+    "CloudFront returns the response (and may cache it). WAF logs and metrics record what matched, for tuning.",
+  ]}
+/>
+
+## Operating it
+
+- **Count first, then block.** Deploy new rules and managed groups in Count mode, read the logs for a few days, override noisy rules inside the group, then switch to Block.
+- **Lock the origin.** WAF on CloudFront is useless if attackers can hit the ALB directly. Allow only CloudFront's managed prefix list (`com.amazonaws.global.cloudfront.origin-facing`) in the ALB's security group and require a secret header set by CloudFront, or use **CloudFront VPC origins** so the ALB is internal.
+- **Pick the right rate-limit key.** Many users can share one IP behind a corporate NAT or mobile carrier; aggregate on a session cookie or API key where possible, and set limits from real traffic, not guesses.
+- **Manage at scale with Firewall Manager.** In an organisation, Firewall Manager applies baseline web ACLs and Shield Advanced protection to every new account and resource automatically.
+- **Alarm on it.** CloudWatch alarms on blocked-request spikes, Shield Advanced `DDoSDetected` metrics, and origin 5xx rates tell you when you're under attack.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- WAF on CloudFront, but the ALB or API is still reachable directly from the internet.
+- Turning on a managed rule group in Block mode on day one and breaking legitimate uploads or long query strings.
+- Rate limits keyed on IP that block a whole office or mobile network.
+- Creating a CloudFront web ACL outside us-east-1, or trying to attach WAF to an API Gateway HTTP API.
+- Expecting WAF to stop volumetric floods. That's Shield's job; WAF only sees complete HTTP requests.
+- Treating WAF as a substitute for fixing the app — parameterised queries and input validation still matter.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you protect a public web app on AWS from DDoS and malicious traffic?">
+
+I'd defend in layers, starting at the edge. All traffic goes through Route 53 and CloudFront, so attacks land on AWS's global edge capacity instead of my region, and Shield Standard, which is free and always on, absorbs network-layer floods like SYN and UDP reflection there. On the CloudFront distribution I attach a WAF web ACL with AWS managed rule groups — the core rule set, known bad inputs, SQL injection and IP reputation — plus rate-based rules on sensitive paths like login, keyed on IP or a session cookie, and Bot Control or account takeover protection if abuse is a real risk. New rules go in Count mode first; I check the WAF logs for false positives, then switch to Block. Then I make sure no one can bypass the edge: the ALB's security group only allows CloudFront's managed prefix list, and an ALB listener rule rejects requests without a secret header that CloudFront adds, or the ALB is internal behind a CloudFront VPC origin. Behind that, security groups, autoscaling and the application's own validation are the next layers. If the business can't tolerate downtime or is a likely target, I'd add Shield Advanced for the response team, automatic layer-7 mitigation and cost protection, and use Firewall Manager to apply all of this across accounts.
+
+<Fragment slot="deeper">
+
+- **WAF vs security groups vs Network Firewall?** Security groups filter IPs and ports per resource; Network Firewall inspects VPC traffic (including non-HTTP); WAF understands HTTP and inspects each request.
+- **Is Shield Standard enough?** Usually, behind CloudFront. Advanced is for high-value targets needing SRT support, L7 auto-mitigation and cost protection.
+- **How do you avoid false positives?** Count mode, log review, overriding individual managed rules, and scope-down statements.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Web ACL", "An ordered set of WAF rules attached to CloudFront, an ALB, API Gateway and similar resources."],
+  ["Managed rule group", "A set of WAF rules maintained by AWS or a vendor, such as the core rule set."],
+  ["Rate-based rule", "A WAF rule that blocks or challenges a client above a request rate."],
+  ["WCU", "Web ACL capacity units — the cost of rules against a web ACL's capacity."],
+  ["Bot Control", "A paid managed rule group that detects and manages automated traffic."],
+  ["Shield Standard", "Free, automatic protection against common network-layer DDoS attacks."],
+  ["Shield Advanced", "Paid DDoS protection with L7 mitigation, the Shield Response Team and cost protection."],
+  ["Firewall Manager", "Applies WAF, Shield and firewall policies across an AWS organisation."],
+]} />

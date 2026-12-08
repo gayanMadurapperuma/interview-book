@@ -1,0 +1,207 @@
+---
+title: Event loop and CPU work
+part: Node runtime
+order: 7
+level: advanced
+summary: A 5-second synchronous NestJS endpoint, ReDoS, parsing a huge JSON body, libuv thread-pool starvation, sequential awaits, health checks starved by a blocked loop, and finding the blocker in production.
+---
+
+Node runs all your JavaScript on **one thread**. Any request that holds that thread for 200 ms adds 200 ms to every other request in the process. These scenarios are about recognising that a symptom (timeouts, failed health checks, latency for unrelated endpoints) is really a blocked event loop, and moving heavy work somewhere it can't hurt.
+
+<Callout type="note" title="Core idea">
+  `async` doesn't make code non-blocking. Only I/O is offloaded. CPU work must be **chunked, moved to `worker_threads`, or moved to a background job**, and event-loop delay should be a first-class metric.
+</Callout>
+
+## Scenarios
+
+### 1. A 5-second synchronous endpoint
+
+<Scenario
+  question="A NestJS endpoint does about 5 seconds of CPU work (pricing simulation) in a synchronous function. When someone calls it, every other request on that pod slows down or times out, including health checks. Why, and how do you redesign it?"
+  difficulty="hard"
+  common
+  tags={['nestjs', 'event-loop', 'worker-threads']}
+  see={[['/node/event-loop-phases/', 'Event loop phases'], ['/node/scaling-cluster-workers/', 'Scaling, cluster and workers']]}
+>
+
+**What's going on.** The function runs on the main thread from start to finish. While it runs, the event loop can't accept connections, run callbacks, resolve promises or answer health checks, so **every** request on the pod waits up to 5 s. Marking the controller method `async` changes nothing: the synchronous part still runs on the main thread.
+
+**The fix.** Choose by the latency the user needs:
+- **Must answer in the request:** run it in a **worker thread pool** (Piscina, or `worker_threads` with a fixed pool sized to the CPU cores). The main thread stays free. Cap the pool's queue and return 503 when it's full, so a burst can't build a huge queue.
+- **Can be asynchronous:** return `202 Accepted` with a job ID, process it in a separate worker deployment, and let the client poll or receive a webhook or event. This also lets you scale CPU workers independently of API pods.
+- **Do less work:** cache results by input, precompute nightly, or improve the algorithm (a 5 s loop is often an O(n²) that should be O(n log n)).
+
+**How you'd prove it.** A load test runs the heavy endpoint in parallel with a light one: the light endpoint's p99 stays flat. The event-loop delay p99 metric stays low. Worker-pool queue length and utilisation are monitored.
+
+<Fragment slot="followups">
+
+- **Why not `cluster` or more pods?** More processes means one blocked request hurts fewer others, but each process still blocks completely while it runs. It's mitigation, not a fix.
+- **Cost of worker threads?** Data is copied in and out (structured clone) unless you use transferables or `SharedArrayBuffer`. Pass IDs or compact inputs, not huge objects.
+
+</Fragment>
+</Scenario>
+
+### 2. One request pins a CPU at 100%
+
+<Scenario
+  question="A single request to the signup endpoint pinned a pod's CPU at 100% for 40 seconds and the pod was killed by its liveness probe. The request body was just a long, weird email address. What happened?"
+  difficulty="hard"
+  tags={['regex', 'redos', 'security']}
+  see={[['/node/security/', 'Node security'], ['/sec/owasp-top-10/', 'OWASP Top 10']]}
+>
+
+**What's going on.** **ReDoS** (regular expression denial of service). An email or URL validation regex with nested quantifiers (like `^([a-zA-Z0-9]+\.?)+@`) backtracks exponentially on certain inputs that almost match. V8's regex engine runs on the main thread, so one crafted string blocks the whole process.
+
+**The fix.**
+- **Cap input length before any regex** (an email over 254 chars is invalid anyway), at the validation layer.
+- Replace vulnerable patterns: use a well-tested validator, avoid nested quantifiers and overlapping alternations, and lint regexes in CI (`eslint-plugin-regexp`, `safe-regex`).
+- For user-supplied patterns or untrusted complex matching: a linear-time engine (the RE2 bindings), or run it in a worker with a timeout.
+
+**How you'd prove it.** A unit test feeds known evil strings and asserts each validation completes in under a few milliseconds. The CI linter flags unsafe patterns.
+
+<Fragment slot="followups">
+
+- **Why did liveness kill it?** The probe handler couldn't run while the loop was blocked. A blocked loop looks exactly like a dead process.
+
+</Fragment>
+</Scenario>
+
+### 3. A huge JSON body
+
+<Scenario
+  question="An import endpoint accepts a JSON array of records. A customer sent a 300 MB file: the pod's latency spiked for everyone, memory jumped by several GB, and it eventually crashed. Redesign the endpoint."
+  difficulty="hard"
+  tags={['json', 'streams', 'memory']}
+  see={[['/node/streams-and-backpressure/', 'Streams and back-pressure']]}
+>
+
+**What's going on.** `express.json()` (or Nest's body parser) buffers the whole body, then `JSON.parse` builds one giant object graph synchronously, which blocks the loop for seconds and takes many times the file size in heap. `JSON.stringify` on the way out has the same problem.
+
+**The fix.**
+- Set a **body size limit** on normal JSON endpoints (for example 1 MB) and reject bigger bodies with 413.
+- For bulk import: upload the file to object storage (presigned S3 URL), then a background job **stream-parses** it (NDJSON line by line, or a streaming JSON parser), validates and inserts in batches, and reports progress.
+- If it must be synchronous and moderate in size: stream-parse in the request and process in batches, with back-pressure from the DB inserts.
+
+**How you'd prove it.** A test uploads a 1 GB file: the API pod's memory and event-loop delay stay flat, and the job finishes with correct counts. Requests over the limit return 413.
+
+<Fragment slot="followups">
+
+- **Why NDJSON?** Each line is a complete record, so you can parse one at a time with constant memory and resume from a line number.
+
+</Fragment>
+</Scenario>
+
+### 4. Slow with low CPU: the thread pool
+
+<Scenario
+  question="Under load, endpoints that hash passwords and read files become slow, and DNS lookups for outgoing HTTP calls start timing out. CPU usage is moderate and the event loop delay is low. What's the bottleneck?"
+  difficulty="staff"
+  tags={['libuv', 'thread-pool', 'dns']}
+  see={[['/node/libuv-thread-pool/', 'libuv thread pool'], ['/node/crypto/', 'Crypto']]}
+>
+
+**What's going on.** **libuv thread-pool starvation.** `fs` operations, async `crypto` (`pbkdf2`, `scrypt`, `bcrypt` native bindings), `zlib`, and `dns.lookup` (used by default for every outgoing connection's hostname resolution) all share one pool of **4 threads** by default. A few slow password hashes occupy all four, so DNS lookups and file reads queue behind them. The main loop is free, which is why loop delay looks fine.
+
+**The fix.**
+- Raise `UV_THREADPOOL_SIZE` (set it before the process starts, for example 16–64, sized to the workload and cores).
+- Take DNS off the pool: cache lookups (`cacheable-lookup`) or use keep-alive agents so you resolve rarely.
+- Move bcrypt-heavy work to a dedicated worker pool or service with its own limits, and rate-limit login attempts.
+- Measure: time from calling an `fs` or crypto function to its callback, compared with the operation's own duration.
+
+**How you'd prove it.** A load test of login plus outgoing HTTP shows DNS latency stable and login p99 down after the change.
+
+<Fragment slot="followups">
+
+- **Why is `dns.lookup` on the thread pool?** It calls the OS resolver (`getaddrinfo`), which is blocking. `dns.resolve*` uses c-ares on the network instead.
+
+</Fragment>
+</Scenario>
+
+### 5. Awaiting in a loop
+
+<Scenario
+  question="A report endpoint loops over 500 accounts and, for each one, `await`s a DB query and an HTTP call. It takes 50 seconds. A teammate switched it to `Promise.all` and now it's fast, but it brings down the downstream API and exhausts the DB pool. What's the right approach?"
+  difficulty="core"
+  tags={['promises', 'concurrency']}
+  see={[['/js/promise-combinators/', 'Promise combinators'], ['/js/async-await/', 'async/await']]}
+>
+
+**What's going on.** Sequential awaits add up latencies (500 × 100 ms). Unbounded `Promise.all` fires 1,000 operations at once, more than the pool (say 10 connections) or the partner's rate limit allows. Requests queue in the pool or get 429s, and one rejection makes `Promise.all` reject while the rest keep running.
+
+**The fix.**
+- **Bounded concurrency:** process with a limit (`p-limit`, `p-map` with `concurrency: 10`, or a simple worker-loop) sized to the pool and the downstream's limit.
+- **Batch:** one query with `WHERE account_id = ANY($1)` instead of 500 queries, and a bulk endpoint on the partner if one exists.
+- Use `Promise.allSettled` (or per-item handling) when partial results are acceptable.
+- If it still takes long, it's a background job, not a request.
+
+**How you'd prove it.** The trace shows at most N concurrent DB spans. Total time is roughly (items / N) × latency. The partner's 429 count is zero.
+
+<Fragment slot="followups">
+
+- **Why do in-flight promises keep running after `Promise.all` rejects?** Promises aren't cancellable. Pass an `AbortSignal` if you need to stop them.
+
+</Fragment>
+</Scenario>
+
+### 6. Healthy pods keep getting restarted
+
+<Scenario
+  question="Kubernetes keeps restarting pods with liveness probe failures during traffic peaks. When you look afterwards, there are no errors in the logs, no OOM, and the process seemed fine. What's going on?"
+  difficulty="hard"
+  tags={['kubernetes', 'probes', 'event-loop']}
+  see={[['/k8s/scaling-and-reliability/', 'Scaling and reliability'], ['/node/graceful-shutdown/', 'Graceful shutdown']]}
+>
+
+**What's going on.** The `/health` handler runs on the same event loop as everything else. Under peak load the loop is busy (long synchronous work, big JSON serialisation, GC pauses), so the probe doesn't get a response within its 1 s default timeout. After a few failures, the kubelet kills a pod that was slow, not dead. Killing it moves its load to the other pods, which then fail too: a **restart cascade**. Because the kill is `SIGKILL` after the grace period, and a blocked loop can't run the `SIGTERM` handler anyway, there are no logs.
+
+**The fix.**
+- Fix the cause: find the loop blockers (scenario 7) and move heavy work off the main thread.
+- **Make liveness lenient:** longer timeout and failure threshold. Liveness should only catch a truly hung process, not a busy one. Never check dependencies (DB) in liveness.
+- Use **readiness** for overload: failing readiness stops new traffic without a restart.
+- Load shedding: reject new requests with 503 when event-loop delay is above a threshold (`@fastify/under-pressure`, or an equivalent middleware).
+
+**How you'd prove it.** Restarts per pod drop to zero at peak. Event-loop delay p99 is graphed next to probe failures in the same view.
+
+<Fragment slot="followups">
+
+- **Could a worker thread answer health checks?** It can, but then it reports healthy while the main loop is stuck, which hides real hangs. Fix the blocking instead.
+
+</Fragment>
+</Scenario>
+
+### 7. Finding the blocker in production
+
+<Scenario
+  question="Event-loop delay p99 spikes to 800 ms a few times an hour in production, and you can't reproduce it locally. How do you find which code is blocking?"
+  difficulty="hard"
+  tags={['profiling', 'observability']}
+  see={[['/node/profiling-and-diagnostics/', 'Profiling and diagnostics']]}
+>
+
+**What's going on.** Something occasionally runs a long synchronous chunk: a rare large payload, a regex, a big sort, synchronous `fs`/`crypto` calls, or a GC pause from a large heap. Local data is too small to trigger it.
+
+**The fix.**
+- **Measure continuously:** `perf_hooks.monitorEventLoopDelay()` exported as a metric (p50/p99/max), plus GC pause metrics (`PerformanceObserver` with `gc` entries).
+- **Correlate:** log the route, payload size and tenant for requests that were in flight during a spike (add a "slow tick" detector that records the active request IDs).
+- **Profile production safely:** an APM continuous profiler, or on-demand CPU profiles (the inspector API's `Profiler`, triggered by a signal or an admin endpoint, for 30 s on one pod), then read the flame graph.
+- Check for `*Sync` calls with `--trace-sync-io` in staging.
+
+**How you'd prove it.** The flame graph during a spike names the function. After the fix, max loop delay stays under the target over a week.
+
+<Fragment slot="followups">
+
+- **What does a long GC pause point to?** A large or fast-churning heap: big caches, large JSON objects, unbounded arrays.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| All endpoints slow when one is called | Synchronous CPU work | Worker pool, background job, better algorithm |
+| One input pins CPU | ReDoS | Length caps, safe regex, RE2 |
+| Big body → crash | Buffered `JSON.parse` | Size limits, stream-parse, upload then job |
+| Slow I/O, low loop delay | libuv pool starvation | `UV_THREADPOOL_SIZE`, DNS cache, isolate bcrypt |
+| Liveness restarts under load | Blocked loop, strict probes | Lenient liveness, readiness for overload, load shedding |
+| Unknown spikes | Rare blocker or GC | `monitorEventLoopDelay`, on-demand CPU profile |

@@ -1,0 +1,51 @@
+---
+/**
+ * A production scenario question, written for practice: the prompt is shown,
+ * the model answer stays folded until the reader opens it.
+ *
+ * <Scenario question="…" difficulty="hard" common tags={['postgres']} see={[['/db/indexing/', 'Indexing']]}>
+ *   **What's going on.** …
+ *   **The fix.** …
+ *   **How you'd prove it.** …
+ *   <Fragment slot="followups">- …</Fragment>
+ * </Scenario>
+ */
+import { withBase } from '../lib/subjects';
+
+interface Props {
+  question: string;
+  difficulty?: 'core' | 'hard' | 'staff';
+  common?: boolean;
+  tags?: string[];
+  see?: [string, string][];
+}
+const { question, difficulty = 'hard', common = false, tags = [], see = [] } = Astro.props;
+
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const inline = (t: string) => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>');
+const levelLabel = { core: 'Core', hard: 'Hard', staff: 'Staff+' }[difficulty];
+---
+<section class="scenario">
+  <div class="sc-meta">
+    <span class={`sc-badge sc-${difficulty}`}>{levelLabel}</span>
+    {common && <span class="sc-badge sc-common">Commonly asked</span>}
+    {tags.map((t) => <span class="sc-tag">{t}</span>)}
+  </div>
+  <p class="sc-q" set:html={inline(question)} />
+  <details class="sc-answer">
+    <summary><span class="sc-show">Show model answer</span><span class="sc-hide">Hide model answer</span></summary>
+    <div class="sc-a"><slot /></div>
+    {Astro.slots.has('followups') && (
+      <div class="sc-follow">
+        <p class="sc-follow-label">Likely follow-ups</p>
+        <slot name="followups" />
+      </div>
+    )}
+    {see.length > 0 && (
+      <p class="sc-see">
+        <span>Theory:</span>
+        {see.map(([href, label]) => <a href={withBase(href)}>{label}</a>)}
+      </p>
+    )}
+  </details>
+</section>

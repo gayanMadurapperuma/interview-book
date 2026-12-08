@@ -1,0 +1,257 @@
+---
+title: Jobs, queues and workers
+part: Async work
+order: 5
+level: advanced
+summary: Claiming jobs safely across replicas, stuck "running" jobs, cron that runs once per pod, one tenant starving the rest, poison messages, visibility timeouts shorter than the job, per-entity ordering, scheduled jobs that overlap, and queue backlogs.
+---
+
+Background work looks simple with one process. With several replicas, crashes, deploys and retries, every job needs **exactly one owner at a time**, a **lease that expires** if the owner dies, and a **bounded number of attempts**. These scenarios are about getting those three right.
+
+<Analogy>
+  A ticket rail in a restaurant kitchen. A cook takes a ticket off the rail (claim), so no one else cooks it. If the cook walks out mid-dish, the manager sees the ticket hasn't moved in ten minutes and puts it back on the rail (lease expiry). A dish sent back three times goes to the head chef instead of the line (dead-letter queue).
+</Analogy>
+
+<Callout type="note" title="Core idea">
+  **Atomic claim, lease with heartbeat, idempotent handler, max attempts, then dead-letter.** And alert on the age of the oldest job, not just the count.
+</Callout>
+
+## Scenarios
+
+### 1. Jobs across replicas, and jobs stuck in "running"
+
+<Scenario
+  question="Jobs live in a Postgres `jobs` table. With several replicas, sometimes two workers process the same job, sometimes the same job is created twice, and some jobs sit in `running` forever. Redesign job creation and processing."
+  difficulty="hard"
+  common
+  tags={['postgres', 'jobs', 'concurrency']}
+  see={[['/db/mvcc-locks-deadlocks/', 'MVCC, locks and deadlocks'], ['/sd/delivery-idempotency/', 'Delivery and idempotency']]}
+>
+
+**What's going on.** Three separate bugs. **Double processing:** workers `SELECT` a pending job and then `UPDATE` it, so two workers see the same row between those statements. **Double creation:** check-then-insert with no unique constraint. **Stuck jobs:** a worker set `running`, then crashed or was killed during a deploy, and nothing ever resets it.
+
+**The fix.**
+- **Atomic claim:**
+
+  ```sql
+  UPDATE jobs SET status = 'running', locked_by = $worker, lease_until = now() + interval '5 min', attempts = attempts + 1
+  WHERE id = (
+    SELECT id FROM jobs
+    WHERE status = 'pending' AND run_at <= now()
+    ORDER BY priority, run_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+  )
+  RETURNING *;
+  ```
+
+  `SKIP LOCKED` lets many workers claim different rows concurrently without blocking each other.
+- **Dedup creation:** a unique `job_key` (for example `sync:tenant42:2026-12-08`) with `INSERT … ON CONFLICT DO NOTHING`, created in the same transaction as the business change that triggers it.
+- **Leases, not flags:** the worker extends `lease_until` with a heartbeat. A **reaper** moves jobs whose lease expired back to `pending` (or to `failed` after max attempts). A crashed worker's job is therefore retried, so the handler must be **idempotent** or checkpoint its steps.
+- Workers stop claiming on `SIGTERM` and finish or release their current job.
+
+**How you'd prove it.** An integration test runs 20 workers against 10,000 jobs on real Postgres and asserts each job was processed exactly once (a unique effects table). Kill a worker mid-job and confirm the reaper retries it. Metrics: oldest pending age, running jobs with expired leases, DLQ count.
+
+<Fragment slot="followups">
+
+- **When would you leave Postgres for a queue (SQS, BullMQ, RabbitMQ)?** Thousands of jobs per second, fan-out, or when queue polling load on the DB becomes noticeable. Keep the outbox for transactional creation.
+- **Why a lease and not a timeout on `running`?** A long job would look dead. Heartbeats separate slow from dead.
+
+</Fragment>
+</Scenario>
+
+### 2. The cron job runs once per pod
+
+<Scenario
+  question="A nightly billing job runs via `@nestjs/schedule` inside the API. After scaling to 4 replicas, customers were billed 4 times. Fix it, and make sure it still runs if a pod dies."
+  difficulty="core"
+  common
+  tags={['cron', 'nestjs', 'leader-election']}
+  see={[['/sd/consensus-quorums/', 'Consensus and quorums']]}
+>
+
+**What's going on.** In-process schedulers have no idea other replicas exist. Each pod fires its own timer.
+
+**The fix.**
+- **Best:** move scheduling out of the API. A Kubernetes `CronJob` with `concurrencyPolicy: Forbid`, or EventBridge Scheduler, enqueues **one** job. Workers process it.
+- **If it must stay in-app:** take a lock before running: a Postgres advisory lock (`pg_try_advisory_lock(hash('billing-nightly'))`) or a Redis lock with TTL. Pods that don't get the lock skip.
+- **Either way, make the job itself idempotent:** record a run key (`billing:2026-12`) with a unique constraint, and give each charge an idempotency key, so even a duplicate trigger bills once.
+
+**How you'd prove it.** The job-run table shows one run per period. A test starts the scheduler in 4 processes and asserts one execution. An alert fires on a missed run (no run row by 02:30).
+
+<Fragment slot="followups">
+
+- **Problem with a Redis lock with TTL?** If the job outlives the TTL, a second runner gets the lock. Use fencing tokens or renew the lock, and keep the idempotency keys as the real guard.
+
+</Fragment>
+</Scenario>
+
+### 3. One tenant starves everyone else
+
+<Scenario
+  question="One enterprise tenant enqueued 2 million sync jobs. Every other tenant's jobs now wait hours behind them in the same FIFO queue. How do you make the system fair?"
+  difficulty="hard"
+  common
+  tags={['multi-tenancy', 'fairness', 'queues']}
+  see={[['/sd/queueing-theory/', 'Queueing theory']]}
+>
+
+**What's going on.** One FIFO queue with no notion of tenant. Throughput is fine overall, but the queue serves tenants in arrival order, so a burst from one tenant becomes head-of-line blocking for all.
+
+**The fix.**
+- **Per-tenant concurrency limits:** a worker only claims jobs for tenants under their cap (track in-flight per tenant in the DB or Redis).
+- **Fair claiming:** round-robin across tenants instead of FIFO across jobs, for example claim the oldest job **per tenant** with a rotating cursor, or weighted fair queuing by plan tier.
+- **Lanes:** separate queues or worker pools for bulk and backfill work vs interactive work, so a bulk import can never delay a user-clicked action.
+- Rate-limit enqueueing per tenant, and break huge requests into chunks that are enqueued progressively.
+
+**How you'd prove it.** The p95 job wait time **per tenant** (not global) stays within the SLO during a synthetic 2M-job burst from one tenant. Per-tenant queue depth and age are dashboard metrics.
+
+<Fragment slot="followups">
+
+- **Postgres version?** `SELECT DISTINCT ON (tenant_id) … ORDER BY tenant_id, created_at` to pick each tenant's head job, then claim with `SKIP LOCKED`.
+
+</Fragment>
+</Scenario>
+
+### 4. A poison message
+
+<Scenario
+  question="One malformed message crashes the consumer every time it's processed. The consumer restarts, picks it up again, and crashes again. Meanwhile nothing else is processed. How do you handle it?"
+  difficulty="core"
+  tags={['queues', 'dlq']}
+  see={[['/sd/messaging/', 'Messaging']]}
+>
+
+**What's going on.** A **poison message** with unlimited retries. Because it crashes the whole process (an uncaught throw, or OOM on a huge payload), it never gets marked as failed, and in an ordered queue it blocks everything behind it.
+
+**The fix.**
+- Wrap each message in its own error boundary, so a handler error fails **the message**, not the process.
+- **Max receive count, then dead-letter:** SQS redrive policy (`maxReceiveCount`), RabbitMQ dead-letter exchange, or a BullMQ `attempts` limit. The message moves aside and the queue keeps flowing.
+- **Classify errors:** validation or schema errors are permanent, so dead-letter immediately; timeouts and 503s are transient, so retry with backoff.
+- Validate the schema at the start of the handler, and cap payload size.
+- Make the DLQ an operational tool: an alert on DLQ depth, a viewer, and a redrive (replay) command after the fix.
+
+**How you'd prove it.** A test publishes a bad message among good ones and asserts that the good ones are processed and the bad one ends up in the DLQ after N attempts. An alert on DLQ depth above zero.
+
+<Fragment slot="followups">
+
+- **Ordered queue (Kafka partition, SQS FIFO group)?** Poison blocks the partition or group, so dead-lettering quickly matters even more. For Kafka, write to a DLQ topic and commit the offset.
+
+</Fragment>
+</Scenario>
+
+### 5. Jobs processed twice when they run long
+
+<Scenario
+  question="An SQS consumer processes video jobs that take 2–15 minutes. Long jobs are often processed twice, by two different workers. Short jobs are fine. Why?"
+  difficulty="hard"
+  tags={['sqs', 'aws', 'visibility-timeout']}
+  see={[['/sd/sqs-sns/', 'SQS and SNS'], ['/aws/messaging/', 'AWS messaging']]}
+>
+
+**What's going on.** The **visibility timeout** is shorter than the job. When a worker receives a message, SQS hides it for the visibility timeout (default 30 s). If the worker hasn't deleted it by then, SQS makes it visible again and another worker receives it while the first is still working.
+
+**The fix.**
+- **Heartbeat the visibility:** while working, call `ChangeMessageVisibility` periodically (for example every minute, extending by 2 minutes). Stop extending if the work is stuck, so it eventually retries.
+- Set the queue's default visibility timeout to cover typical jobs. For Lambda consumers, AWS recommends at least 6× the function timeout.
+- **Idempotent processing anyway**, because SQS standard is at-least-once even with correct timeouts: a processed-jobs table keyed by message or business ID, and output written to a deterministic location (overwriting is harmless).
+- For jobs that may take hours: split into steps (Step Functions, or a job table with checkpoints).
+
+**How you'd prove it.** The `ApproximateReceiveCount` attribute and a "duplicate processing" metric (an idempotency-table conflict count) drop to near zero. A test with a fake long job verifies the heartbeat extends visibility.
+
+<Fragment slot="followups">
+
+- **Why not set visibility to 1 hour?** A crashed worker's message would then wait an hour before retry.
+
+</Fragment>
+</Scenario>
+
+### 6. Events for one entity processed out of order
+
+<Scenario
+  question="Order events (`created`, `paid`, `shipped`) go through a queue with several consumers. Sometimes `shipped` is processed before `paid` and the order ends up in the wrong state. How do you guarantee per-order ordering without giving up parallelism?"
+  difficulty="hard"
+  tags={['ordering', 'kafka', 'sqs-fifo']}
+  see={[['/sd/kafka/', 'Kafka'], ['/sd/messaging/', 'Messaging']]}
+>
+
+**What's going on.** Competing consumers on one queue give no ordering. Messages are spread across workers, and retries reorder further.
+
+**The fix.**
+- **Partition by entity key:** Kafka with key = `orderId` (one partition is consumed by one consumer, in order), SQS FIFO with `MessageGroupId = orderId`, or a sharded worker pool where `hash(orderId) % N` picks the worker. Order is kept **per order**, while different orders run in parallel.
+- **Make consumers order-tolerant anyway:** a state machine that rejects invalid transitions, plus a **version** per order (the event carries `version`; apply only if `version = current + 1`, otherwise retry later or park it).
+- For state sync, prefer "last write wins by version" with the full state in the event, so an older event can be ignored safely.
+
+**How you'd prove it.** A property-based test shuffles event order and asserts that the final state is always correct (or that invalid transitions are parked). In production, a metric counts out-of-order events detected.
+
+<Fragment slot="followups">
+
+- **Cost of ordering?** One slow or poison message blocks its whole partition or group, and parallelism is limited by the number of partitions.
+
+</Fragment>
+</Scenario>
+
+### 7. The scheduled job overlaps itself
+
+<Scenario
+  question="A sync job is scheduled every 5 minutes. Usually it takes 2 minutes, but for big tenants it takes 12, so runs pile up on top of each other, double-process data and hammer the DB. How do you redesign it?"
+  difficulty="core"
+  tags={['cron', 'jobs']}
+>
+
+**What's going on.** A fixed schedule assumes the work always fits in the interval. When it doesn't, new runs start while the old one is still going, so they compete for the same rows and add load exactly when the system is already slow.
+
+**The fix.**
+- **No overlap:** `concurrencyPolicy: Forbid` (Kubernetes CronJob), or a per-job lock that a new run must acquire, otherwise it skips.
+- **Better shape:** split per tenant. The scheduler enqueues one job per tenant; each tenant's job has a unique key, so a tenant whose previous sync hasn't finished is skipped. Big tenants don't delay small ones.
+- **Incremental work:** process changes since a stored high-water mark, so a run's size depends on what changed, not on everything.
+- Alert on run duration against the interval.
+
+**How you'd prove it.** The metric for concurrent runs per job (and per tenant) never exceeds 1. Run duration p95 is graphed against the interval.
+
+<Fragment slot="followups">
+
+- **Fixed rate or fixed delay?** Fixed delay (next run starts N minutes after the last one *finished*) naturally avoids overlap.
+
+</Fragment>
+</Scenario>
+
+### 8. The backlog is growing
+
+<Scenario
+  question="Queue depth has grown steadily for three hours and the oldest message is 2 hours old. Workers look healthy and CPU is low. How do you diagnose it, and is adding workers the answer?"
+  difficulty="hard"
+  tags={['queues', 'capacity', 'observability']}
+  see={[['/sd/queueing-theory/', 'Queueing theory']]}
+>
+
+**What's going on.** Arrival rate exceeds processing rate. Low CPU means the workers are **waiting**, not working: on a slow downstream (DB, third-party API), on rate limits (429s with backoff), on low per-worker concurrency (one message at a time on I/O-bound work), or because some workers are stuck on a message. Alternatively, producers might be producing much more than usual (a retry storm, a bulk import).
+
+**The fix.**
+- Check: enqueue rate vs dequeue rate, handler duration broken down by span (where does time go?), error and retry rate, and per-tenant enqueue rate.
+- If I/O-bound with low CPU: raise per-worker concurrency (prefetch, parallel handlers) before adding pods.
+- If the bottleneck is downstream: adding workers makes it **worse** (more DB connections, more 429s). Fix the downstream or batch the calls.
+- Prioritise: move bulk work to its own lane so interactive jobs catch up first.
+- Autoscale workers on queue **age** or backlog per worker (KEDA), with a cap the downstream can handle.
+
+**How you'd prove it.** Throughput (messages/s) rises, age falls, and the downstream stays within its limits. Alert on oldest-message age against the SLO, not on depth alone.
+
+<Fragment slot="followups">
+
+- **Why age rather than depth?** 10,000 tiny messages may clear in seconds. 50 messages that are an hour old is a broken SLO.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Problem | Mechanism |
+|---|---|
+| Two workers, one job | `FOR UPDATE SKIP LOCKED`, or a real queue's receive semantics |
+| Duplicate job creation | Unique job key + `ON CONFLICT DO NOTHING`, in the business transaction |
+| Stuck in running | Lease + heartbeat + reaper; idempotent handlers |
+| Cron per pod | External scheduler or advisory lock; idempotent run key |
+| Tenant starvation | Per-tenant limits, fair claiming, separate lanes |
+| Poison message | Per-message error boundary, max receives, DLQ, redrive |
+| SQS duplicates on long jobs | Extend visibility with a heartbeat |
+| Ordering | Partition / message group by entity, versioned events |

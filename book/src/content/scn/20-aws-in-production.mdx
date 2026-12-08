@@ -1,0 +1,225 @@
+---
+title: AWS in production
+part: Platform
+order: 20
+level: advanced
+summary: A surprise bill from NAT and data transfer, Lambda cold starts on a latency-sensitive API, an S3 bucket made public, an RDS failover that took minutes for the app, a regional outage and disaster recovery, SQS and Lambda throttling, and keys found in an EC2 instance.
+---
+
+Cloud scenarios test whether you know how AWS actually behaves under failure, at scale and on the bill, not just which service does what. Good answers name the specific setting or metric, estimate the cost or recovery time, and explain the trade-off.
+
+<Callout type="note" title="Core idea">
+  **Know the defaults that bite:** NAT gateway data charges, Lambda concurrency, DNS caching during failover, single-region assumptions, and IAM permissions broader than needed. Then measure (Cost Explorer, CloudWatch, CloudTrail) before changing anything.
+</Callout>
+
+## Scenarios
+
+### 1. The surprise bill
+
+<Scenario
+  question="This month's AWS bill is 40% higher than last month's, with no big traffic increase. The biggest growth is in 'EC2-Other' and data transfer. How do you find the cause and reduce it?"
+  difficulty="hard"
+  tags={['aws', 'cost', 'networking']}
+  see={[['/aws/vpc-networking/', 'VPC networking'], ['/aws/s3/', 'S3']]}
+>
+
+**What's going on.** "EC2-Other" hides **NAT gateway** charges (per-GB processing) and data transfer. Typical causes: workloads in private subnets pulling large amounts from S3, ECR or other AWS services **through the NAT gateway** instead of VPC endpoints; cross-AZ traffic (services or replicas talking across zones, charged in both directions); a new feature calling an external API heavily; or logs shipped out to a third party.
+
+**The fix.**
+- **Find it:** Cost Explorer grouped by usage type (look for `NatGateway-Bytes`, `DataTransfer-Regional-Bytes`) and by resource tags; VPC Flow Logs to see which sources and destinations are moving the bytes.
+- **Gateway VPC endpoints** for S3 and DynamoDB (free) and interface endpoints for ECR, STS, CloudWatch and others. Traffic to those services no longer goes through the NAT.
+- Reduce cross-AZ traffic: zone-aware routing where possible, and keep chatty services and caches in the same AZ, weighed against availability.
+- Tag everything per team and service, set **budgets and anomaly detection** alerts.
+
+**How you'd prove it.** NAT processed bytes drop on the graph after the endpoints. The cost anomaly detector would have flagged the rise in days instead of at the end of the month.
+
+<Fragment slot="followups">
+
+- **Other silent cost growers?** Unattached EBS volumes and old snapshots, idle load balancers, CloudWatch Logs ingestion at debug level, and S3 objects without lifecycle rules.
+
+</Fragment>
+</Scenario>
+
+### 2. Lambda cold starts on an API
+
+<Scenario
+  question="A latency-sensitive API on Lambda (Node, in a VPC) has p99 latency around 2 seconds, while p50 is 80 ms. The slow requests line up with cold starts. What can you do?"
+  difficulty="hard"
+  common
+  tags={['aws', 'lambda', 'cold-start']}
+  see={[['/aws/lambda-serverless/', 'Lambda and serverless']]}
+>
+
+**What's going on.** A cold start creates a new execution environment: download and unpack the code, start the runtime, run the module's initialisation code (imports, SDK clients, DB connections, reading secrets). Large bundles and heavy initialisation dominate. Cold starts happen on scale-out and after idle periods, which is exactly the tail.
+
+**The fix.**
+- **Shrink init:** bundle and tree-shake with esbuild, import only the AWS SDK v3 clients you use, lazy-load rarely used modules, avoid top-level work that's not needed by every request.
+- **Reuse across invocations:** create clients and connections outside the handler.
+- **Provisioned concurrency** for the latency-critical functions (pre-initialised environments, at a cost), sized and auto-scaled on the schedule of traffic.
+- More memory also means more CPU, which shortens init. Measure the trade-off.
+- If latency is critical and traffic is steady, a container service (ECS/Fargate) may simply be the better fit.
+
+**How you'd prove it.** CloudWatch `Init Duration` in the logs (REPORT lines) shows the cold-start cost before and after. p99 drops, and the percentage of cold invocations is tracked.
+
+<Fragment slot="followups">
+
+- **Does a VPC still add cold-start time?** Not much since Hyperplane ENIs (2019). The usual cost now is your own initialisation code.
+
+</Fragment>
+</Scenario>
+
+### 3. A bucket was public
+
+<Scenario
+  question="A security scan finds that an S3 bucket containing customer export files has been publicly readable for three weeks. What do you do immediately, how do you find out whether data was accessed, and how do you make sure it never happens again?"
+  difficulty="hard"
+  tags={['aws', 's3', 'security', 'incident']}
+  see={[['/aws/s3/', 'S3'], ['/sec/secrets-and-cloud-security/', 'Secrets and cloud security']]}
+>
+
+**What's going on.** A bucket policy or ACL granted access to everyone (often for "temporary" sharing), and nothing at the account level blocked it.
+
+**The fix.**
+1. **Contain:** turn on **Block Public Access** for the bucket (and the account), and remove the public policy or ACL.
+2. **Investigate:** S3 server access logs or CloudTrail data events (if enabled) for `GetObject` calls from outside your accounts during the window. If logging wasn't enabled, you can't prove that nothing was accessed, and the incident must be handled as possible exposure. Involve security and legal for notification obligations.
+3. **Prevent:**
+   - Block Public Access at the **account and organisation** level (an SCP stops anyone from disabling it).
+   - Share files through **presigned URLs** with short expiry, or CloudFront with origin access control, never public buckets.
+   - Disable ACLs (Object Ownership: bucket owner enforced), default encryption, and access logging on sensitive buckets.
+   - Detect drift: AWS Config rules, Security Hub, IAM Access Analyzer for public or cross-account access.
+
+**How you'd prove it.** Access Analyzer shows no public buckets. Config rules report compliance across all accounts. A test attempt to make a bucket public is denied by the SCP.
+
+<Fragment slot="followups">
+
+- **Why presigned URLs?** Each link grants temporary access to one object, can be scoped and logged, and expires.
+
+</Fragment>
+</Scenario>
+
+### 4. A database failover that took too long
+
+<Scenario
+  question="Your RDS Multi-AZ Postgres failed over during a hardware issue. AWS reports the failover completed in about 60 seconds, but your Node services were erroring for 8 minutes. Why the difference?"
+  difficulty="hard"
+  common
+  tags={['aws', 'rds', 'failover']}
+  see={[['/aws/rds-aurora/', 'RDS and Aurora'], ['/db/replication/', 'Replication']]}
+>
+
+**What's going on.** The database recovered, but the **clients** didn't. After failover, the DNS name points to the new primary, but: connections in the pool still point to the old host and hang (no TCP keepalive or query timeouts, so they wait for minutes for a dead socket); some clients cache DNS longer than the TTL; and a pool that doesn't evict broken connections keeps handing them out. A "retry immediately everywhere" policy then floods the new primary as it comes up.
+
+**The fix.**
+- **Timeouts:** connection timeout, `statement_timeout` / query timeouts, and TCP keepalive on the pool, so dead sockets are detected in seconds.
+- **Pool hygiene:** validate or evict connections on error, and reconnect with backoff and jitter.
+- Respect DNS TTL (don't cache longer in the app). Or use **RDS Proxy**, which keeps client connections and reroutes to the new primary faster.
+- Consider Aurora (faster failover) and the smart client drivers that track the cluster topology.
+- **Test it:** run a forced failover (`reboot with failover`) in staging under load, as a regular game day.
+
+**How you'd prove it.** Under a forced failover test, error duration on the application side is close to the database's failover time (tens of seconds), not minutes.
+
+<Fragment slot="followups">
+
+- **Writes during failover?** They fail. Idempotent operations with retries (and idempotency keys) let clients complete them after failover without duplicates.
+
+</Fragment>
+</Scenario>
+
+### 5. The whole region is down
+
+<Scenario
+  question="Leadership asks: 'If our AWS region goes down for several hours, what happens?' Today everything is in one region with Multi-AZ. Design the disaster recovery approach and explain the trade-offs."
+  difficulty="staff"
+  common
+  tags={['aws', 'disaster-recovery', 'multi-region']}
+  see={[['/sd/availability/', 'Availability'], ['/aws/designing-a-node-service-on-aws/', 'Designing a Node service on AWS']]}
+>
+
+**What's going on.** Multi-AZ protects against a data centre failure, not a regional one. The real question is the business's **RTO** (how long can we be down?) and **RPO** (how much data can we lose?), because each step up in DR costs a lot more.
+
+**The fix.** Choose a strategy that meets the RTO and RPO:
+
+| Strategy | RTO / RPO | Cost |
+|---|---|---|
+| Backup and restore (cross-region snapshots, S3 replication) | Hours / hours | Low |
+| Pilot light (data replicated, minimal infrastructure in the second region) | Tens of minutes / minutes | Medium |
+| Warm standby (scaled-down full stack running) | Minutes / seconds–minutes | Higher |
+| Active-active (both regions serve traffic) | Near zero / near zero | Highest, plus app complexity for conflicts |
+
+For most SaaS: **pilot light or warm standby** with Aurora Global Database (cross-region replica, failover in about a minute), S3 cross-region replication, infrastructure as code that can stand up the region, container images replicated, secrets and configuration available in both regions, and DNS (Route 53 health checks or ARC) to switch traffic.
+
+**Practise:** a documented runbook and regular **failover drills**, because an untested DR plan isn't a plan.
+
+**How you'd prove it.** A game day failover to the second region with measured RTO and RPO, compared with the targets.
+
+<Fragment slot="followups">
+
+- **What usually breaks in drills?** Hard-coded region names, dependencies only available in the primary region (a third-party allowlist with old IPs, a single-region SaaS), and DNS TTLs.
+
+</Fragment>
+</Scenario>
+
+### 6. SQS to Lambda throttling
+
+<Scenario
+  question="An SQS queue triggers a Lambda function. During a burst of 1 million messages, the function hit the account concurrency limit, other unrelated Lambdas in the account started failing, and some messages ended up in the DLQ even though they were valid. Explain and fix."
+  difficulty="hard"
+  tags={['aws', 'sqs', 'lambda', 'throttling']}
+  see={[['/aws/messaging/', 'AWS messaging'], ['/sd/sqs-sns/', 'SQS and SNS']]}
+>
+
+**What's going on.** The SQS event source scales consumers up quickly with queue depth. The function used the **account-wide** concurrency pool, starving other functions (throttled). Throttled or failed batches returned to the queue, and after `maxReceiveCount` receives (counting throttled attempts) valid messages went to the DLQ. If the function writes to a database, the burst may also have exhausted DB connections.
+
+**The fix.**
+- Set **maximum concurrency** on the SQS event source mapping (caps this consumer without affecting others) and/or reserved concurrency on the function.
+- Raise `maxReceiveCount` (for example 5–10) and set the visibility timeout to at least 6× the function timeout, so throttling doesn't push valid messages to the DLQ.
+- **Partial batch responses** (`ReportBatchItemFailures`) so one bad message doesn't retry the whole batch.
+- Protect downstreams: concurrency sized to what the DB or API can take, RDS Proxy.
+- Redrive the DLQ once fixed (`StartMessageMoveTask`).
+
+**How you'd prove it.** A burst test shows the function's concurrency at the cap, other functions unaffected (no throttles), and the DLQ empty for valid messages.
+
+<Fragment slot="followups">
+
+- **Reserved concurrency vs maximum concurrency on the mapping?** Reserved caps and reserves for the function overall. Event source maximum concurrency caps only that queue's consumption.
+
+</Fragment>
+</Scenario>
+
+### 7. Keys found on an instance
+
+<Scenario
+  question="During an audit you find long-lived IAM user access keys in a config file on an EC2 instance, with `AdministratorAccess`. They're used by a cron job that copies files to S3. Fix it properly."
+  difficulty="core"
+  tags={['aws', 'iam', 'security']}
+  see={[['/aws/iam/', 'IAM']]}
+>
+
+**What's going on.** Long-lived keys can leak (backups, AMIs, logs, a compromised instance) and are valid until someone rotates them. Admin access makes any leak a full account compromise. The job needs to write to one bucket.
+
+**The fix.**
+1. Create an **IAM role** for the instance (instance profile), or for the pod (IRSA / EKS Pod Identity) or task (ECS task role). The SDK picks up temporary credentials automatically, and they rotate on their own.
+2. **Least privilege:** allow only `s3:PutObject` on `arn:aws:s3:::the-bucket/the-prefix/*` (and KMS if encrypted). Use IAM Access Analyzer to generate a policy from actual usage.
+3. **Deactivate, then delete** the old keys after checking CloudTrail for where else they're used. Review CloudTrail for misuse during their lifetime.
+4. Prevent recurrence: an SCP or Config rule against IAM user keys, required IMDSv2, secret scanning on repositories and images.
+
+**How you'd prove it.** The job works with the role. The IAM credential report shows no active user access keys. The role's last-accessed data matches its narrow permissions.
+
+<Fragment slot="followups">
+
+- **Humans need access too?** IAM Identity Center (SSO) with short-lived sessions and permission sets, not IAM users.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Problem | Fix |
+|---|---|
+| NAT / transfer costs | VPC endpoints (gateway for S3/DynamoDB), reduce cross-AZ, budgets + anomaly detection |
+| Lambda cold starts | Small bundles, init outside handler, provisioned concurrency, or containers |
+| Public bucket | Block Public Access at org level, presigned URLs, Access Analyzer, Config rules |
+| Slow app failover | Timeouts + keepalive, evict broken connections, RDS Proxy, failover drills |
+| Regional outage | Choose by RTO/RPO: backup → pilot light → warm standby → active-active; drill it |
+| SQS → Lambda floods | Max concurrency on the mapping, higher `maxReceiveCount`, partial batch failures |
+| Static keys | Roles (instance / IRSA / task), least privilege, delete keys, SCP guardrails |

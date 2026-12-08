@@ -1,0 +1,208 @@
+---
+title: JavaScript and TypeScript bugs in production
+part: Design & code
+order: 17
+level: advanced
+summary: Money as floating point, time zones and daylight saving, a mutated shared default, `this` lost in a callback, `any` leaking through a boundary, large IDs losing precision, a type-safe change that still broke production, and enum changes that break consumers.
+---
+
+Some production bugs come from language behaviour rather than architecture: floating point, dates, references, `this`, and the gap between TypeScript's compile-time types and what actually arrives at runtime. Interviewers like these because they show whether you understand JavaScript deeply or have only used it.
+
+<Callout type="note" title="Core idea">
+  **Types are compile-time only.** Validate data at runtime boundaries, represent money and IDs precisely, store time in UTC with explicit time zones, and avoid shared mutable state.
+</Callout>
+
+## Scenarios
+
+### 1. Invoices off by a cent
+
+<Scenario
+  question="Customers report invoices that are off by one cent, and finance can't make totals match line items. The code multiplies prices like `19.99 * 3` and sums them with `reduce`. What's going on, and how should money be handled?"
+  difficulty="core"
+  common
+  tags={['javascript', 'money', 'floating-point']}
+  see={[['/js/values-and-types/', 'Values and types']]}
+>
+
+**What's going on.** JavaScript numbers are IEEE-754 binary floating point, so most decimal fractions aren't exact: `0.1 + 0.2 === 0.30000000000000004`, and `19.99 * 3` is `59.97000000000001`. Summing many such values accumulates error, and rounding at different points (per line vs on the total) gives different cents.
+
+**The fix.**
+- Store and compute money as **integers in the minor unit** (cents) with the currency alongside (`{ amountMinor: 1999, currency: 'USD' }`). Use `bigint` if values can exceed 2^53.
+- Or use a decimal library (decimal.js, big.js, dinero.js) for calculations that need fractions (tax rates, FX).
+- Define **rounding rules explicitly** (round per line or on the total, banker's rounding or half-up), as the business and tax rules require, and in one place.
+- Store as `numeric`/`decimal` or `bigint` in Postgres, never `float`/`real`.
+- Format only at the edge (`Intl.NumberFormat`).
+
+**How you'd prove it.** Property-based tests assert that the line items always sum to the total. A reconciliation of invoices against payments shows zero cent differences.
+
+<Fragment slot="followups">
+
+- **Currencies without cents?** Minor units vary (JPY has 0 decimals, some have 3). Store the exponent per currency (ISO 4217).
+
+</Fragment>
+</Scenario>
+
+### 2. The daylight saving bug
+
+<Scenario
+  question="A daily report scheduled for 'midnight' ran twice on one day and not at all on another, and some customers' 'today' totals include yesterday's orders. The server runs in UTC and the code uses `new Date()` and string manipulation. What's wrong?"
+  difficulty="hard"
+  tags={['dates', 'time-zones']}
+  see={[['/sd/time-and-clocks/', 'Time and clocks']]}
+>
+
+**What's going on.** "Midnight" and "today" only exist in a **time zone**. A customer's day in `America/New_York` is a different UTC range from one in `Asia/Tokyo`, and on daylight-saving change days a local day is 23 or 25 hours long, and some local times happen twice or never. Using the server's zone, or fixed offsets like `-05:00`, gets this wrong for half the year.
+
+**The fix.**
+- **Store instants in UTC** (`timestamptz` in Postgres). Store the user's or tenant's **IANA time zone** (`Europe/London`), not an offset.
+- **Compute boundaries in the user's zone:** "today" = start and end of the local day converted to UTC instants, with a time-zone-aware library (Temporal, Luxon, date-fns-tz) or in SQL (`AT TIME ZONE`).
+- **Schedule in the tenant's zone** with a scheduler that understands zones and DST (and decide what a 02:30 job does on a day when 02:30 doesn't exist). For "once per day" jobs, make them idempotent per local date.
+- Avoid `Date` string parsing for non-ISO formats, and never hand-roll offset arithmetic.
+
+**How you'd prove it.** Tests run across DST transitions in several zones (pin the clock with fake timers): exactly one run per local day, and each "today" range covers exactly 23, 24 or 25 hours.
+
+<Fragment slot="followups">
+
+- **Storing future events (a meeting next year)?** Store local time plus zone, because DST rules can change before then. Compute the instant later.
+
+</Fragment>
+</Scenario>
+
+### 3. A shared default that changes
+
+<Scenario
+  question="Occasionally a user's settings contain another user's preferences. The code starts each user from `const DEFAULTS = { notifications: { email: true } }` with `const settings = { ...DEFAULTS }` and then modifies `settings.notifications.email`. What's the bug?"
+  difficulty="core"
+  tags={['javascript', 'references', 'immutability']}
+  see={[['/js/copying-and-immutability/', 'Copying and immutability']]}
+>
+
+**What's going on.** Spread is a **shallow copy**. `settings.notifications` is the same object as `DEFAULTS.notifications`, so setting `settings.notifications.email = false` changes the **shared default**, and every later user starts with the modified default. In a long-running server process, module-level objects live for the life of the process and are shared by all requests.
+
+**The fix.**
+- Build defaults fresh: a factory function `defaultSettings()` returning a new object each time, or `structuredClone(DEFAULTS)`.
+- Freeze shared constants (`Object.freeze`, recursively in development) so accidental mutation throws in strict mode.
+- Prefer immutable updates (`{ ...s, notifications: { ...s.notifications, email: false } }`) and `readonly` types (`as const`, `Readonly<>`, `ReadonlyDeep`) so TypeScript flags mutation.
+
+**How you'd prove it.** A test that modifies one user's settings and then creates another asserts the second has the original defaults. A deep-frozen `DEFAULTS` makes the old code throw in tests.
+
+<Fragment slot="followups">
+
+- **`structuredClone` limits?** It can't copy functions or class prototypes (you get plain objects).
+
+</Fragment>
+</Scenario>
+
+### 4. `this` is undefined in a callback
+
+<Scenario
+  question="After a refactor, `this.repository` is undefined inside a NestJS service method, but only when the method is used as `array.map(this.transform)` or passed as a callback to the event bus. It works when called directly. Why?"
+  difficulty="core"
+  tags={['javascript', 'this', 'classes']}
+  see={[['/js/this-keyword/', 'The this keyword']]}
+>
+
+**What's going on.** `this` is decided by **how a function is called**, not where it's defined. `this.transform` passed as a value is just the function. When `map` calls it, there's no receiver, so in class bodies (strict mode) `this` is `undefined`.
+
+**The fix.**
+- Pass an arrow function: `items.map((x) => this.transform(x))`.
+- Or define the method as an arrow-function class property (`transform = (x) => …`), which binds it per instance (at a small memory cost per instance), or `.bind(this)` in the constructor.
+- The lint rule `@typescript-eslint/unbound-method` catches passing unbound methods.
+
+**How you'd prove it.** A unit test calls the method through `map` and through the event bus. The lint rule is on in CI.
+
+<Fragment slot="followups">
+
+- **Why do arrow functions fix it?** They have no `this` of their own and use the enclosing scope's `this`.
+
+</Fragment>
+</Scenario>
+
+### 5. Types said it was a number
+
+<Scenario
+  question="A function typed `(input: { quantity: number })` received `quantity: '5'` from an API request, so `quantity + 1` became `'51'` and an order was created for 51 items. The code compiled without errors. How did that happen, and how do you prevent this class of bug?"
+  difficulty="hard"
+  common
+  tags={['typescript', 'validation', 'runtime']}
+  see={[['/ts/why-typescript/', 'Why TypeScript'], ['/ts/backend-patterns/', 'TypeScript backend patterns']]}
+>
+
+**What's going on.** TypeScript types are erased at runtime. `req.body` is `any` (or was cast with `as CreateOrderDto`), so the compiler trusted it. JSON from a client, a queue message, a DB JSON column, an env var or a third-party API can contain anything. One unchecked `any` spreads through every function it touches.
+
+**The fix.**
+- **Parse at every boundary:** `const input = CreateOrder.parse(req.body)` with zod/valibot (types are inferred from the schema, so the two can't drift), or Nest's `ValidationPipe` with `transform: true` and `whitelist: true`. The same applies to queue messages, env config and external API responses.
+- **Ban the escape hatches:** `noImplicitAny`, `strict`, lint rules `no-explicit-any` and `no-unsafe-*`, and treat `as` casts on external data as a code-review red flag. Use `unknown` for untrusted data so it must be narrowed before use.
+- Business rules on top: `quantity` must be a positive integer within limits.
+
+**How you'd prove it.** A test sends `'5'`, `-1`, `1e9` and `null` and expects 400s. The lint rules fail CI on new `any`.
+
+<Fragment slot="followups">
+
+- **Coercion or rejection?** Coerce only where the format is defined to be a string (query parameters), explicitly. Reject unexpected types in JSON bodies.
+
+</Fragment>
+</Scenario>
+
+### 6. IDs that change on their way through
+
+<Scenario
+  question="A partner system uses 64-bit numeric IDs. Your Node service fetches records and stores them, and some records later can't be found: the stored IDs differ from the originals in the last few digits. Why?"
+  difficulty="hard"
+  tags={['javascript', 'json', 'bigint']}
+  see={[['/js/values-and-types/', 'Values and types']]}
+>
+
+**What's going on.** `JSON.parse` turns every number into a JS `number` (a double), which represents integers exactly only up to `Number.MAX_SAFE_INTEGER` (2^53 − 1, about 9 × 10^15). A 64-bit ID such as `9007199254740993` silently becomes `9007199254740992`. The same happens with Postgres `bigint` columns if a driver converts them to numbers (node-postgres returns them as strings by default for exactly this reason).
+
+**The fix.**
+- Treat large IDs as **strings** end to end. Ask the partner to send them as strings (many APIs do, like Twitter's `id_str`), or parse with a big-number-aware JSON parser (`json-bigint`, or `JSON.parse` with a reviver plus the source-text access where available).
+- In your own APIs, serialise 64-bit IDs as strings.
+- Keep `bigint` columns as strings or `BigInt` in the driver, never `parseInt`.
+
+**How you'd prove it.** A test round-trips an ID above 2^53 through every layer (HTTP, queue, DB, back) and asserts it's unchanged.
+
+<Fragment slot="followups">
+
+- **Why not `BigInt` everywhere?** `JSON.stringify` throws on `BigInt` by default, and it doesn't mix with `number` arithmetic. Strings are simpler for identifiers.
+
+</Fragment>
+</Scenario>
+
+### 7. Adding an enum value broke a consumer
+
+<Scenario
+  question="You added a new value `'partially_refunded'` to the `OrderStatus` union in your service. Everything compiled. In production, a consumer service started throwing on unknown statuses, and an analytics job silently categorised them as 'cancelled'. How should enums be designed and evolved across services?"
+  difficulty="hard"
+  tags={['typescript', 'enums', 'contracts']}
+  see={[['/ts/enums-literals-const/', 'Enums, literals and const'], ['/ts/unions-and-narrowing/', 'Unions and narrowing']]}
+>
+
+**What's going on.** Adding an enum value is a **breaking change for readers**: their code was written for a closed set. Inside one codebase TypeScript catches non-exhaustive `switch` statements (if you use a `never` check), but other services, other languages and stored data aren't compiled with you.
+
+**The fix.**
+- **Readers must be tolerant:** treat enums from other services as open. Handle unknown values explicitly (log, map to an "unknown" bucket, skip safely) instead of throwing or defaulting to a wrong category.
+- **In your own code:** exhaustive `switch` with `assertNever(x)` in the default branch, so adding a value forces every switch to be updated at compile time.
+- **Process for adding values:** publish the schema change first, update consumers to handle (or tolerate) it, then start emitting the value. Contract tests verify that consumers handle all enum values.
+- Prefer string literal unions or `as const` objects to TypeScript `enum` (no runtime surprises with numeric enums and reverse mappings).
+
+**How you'd prove it.** Contract tests fail when a consumer doesn't handle a new value. Unknown-value counters in consumers are monitored.
+
+<Fragment slot="followups">
+
+- **Why was defaulting to 'cancelled' worse than throwing?** It silently corrupted analytics. A loud failure would have been caught the same day.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Bug class | Prevention |
+|---|---|
+| Money | Integer minor units or decimal library; explicit rounding; `numeric` in DB |
+| Time | UTC instants, IANA zones, zone-aware boundaries and scheduling, DST tests |
+| Shared mutation | Factories or `structuredClone`, freeze constants, `readonly` types |
+| Lost `this` | Arrow wrappers, bound properties, `unbound-method` lint |
+| Untrusted data | Runtime schemas at every boundary, `unknown` not `any`, no casts |
+| Big IDs | Strings end to end; big-number-aware parsing |
+| Enum evolution | Tolerant readers, `assertNever`, publish schema → update consumers → emit |

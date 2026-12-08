@@ -1,0 +1,256 @@
+---
+title: Postgres under load
+part: Data
+order: 3
+level: advanced
+summary: Deadlocks after a release, hot-row contention, bloat and vacuum falling behind, idle-in-transaction sessions, read-after-write on replicas, a plan that flipped overnight, a replica hurting its primary, and runaway queries.
+---
+
+Most backend incidents end at the database. These scenarios are the ones where the database isn't down but is fighting itself: locks, dead tuples, plans and replicas. The common thread is that Postgres tells you exactly what's happening, in `pg_stat_activity`, `pg_locks`, `pg_stat_statements` and `EXPLAIN (ANALYZE, BUFFERS)`, if you know where to look.
+
+<Callout type="note" title="Core idea">
+  **Look before you tune.** Identify the waiting sessions, the blocking session and the query with the most total time, then fix the cause: transaction scope, lock order, a missing index or vacuum. Bigger hardware is the last resort.
+</Callout>
+
+## Scenarios
+
+### 1. Deadlocks after a release
+
+<Scenario
+  question="Since yesterday's release, the logs show dozens of `deadlock detected` errors per hour on the orders service, and some customers get 500s. Nothing about the database changed. Diagnose and fix."
+  difficulty="hard"
+  tags={['postgres', 'locks']}
+  see={[['/db/mvcc-locks-deadlocks/', 'MVCC, locks and deadlocks']]}
+>
+
+**What's going on.** Two transactions each hold a lock the other wants. That almost always means the release changed the **order** in which rows (or tables) are locked. Typical examples: one code path updates `order` then `inventory` while another does `inventory` then `order`; or a batch update locks rows in whatever order an unordered `IN (…)` list produces, while a concurrent batch locks the same rows in a different order. Foreign-key checks and `SELECT … FOR UPDATE` add locks people forget about.
+
+**The fix.**
+- Read the deadlock detail in the Postgres log (it shows both statements) and diff it against the release.
+- **Lock in a consistent order:** sort IDs before batch updates (`ORDER BY id … FOR UPDATE`), and always touch tables in the same order across code paths.
+- **Shorten transactions:** no network calls or slow work while holding row locks.
+- **Retry** deadlock errors (SQLSTATE `40P01`) a couple of times with jitter. A deadlock victim is safe to retry if the transaction is idempotent.
+
+**How you'd prove it.** The deadlock count metric (from logs or `pg_stat_database.deadlocks`) drops to zero. A concurrency test runs both code paths in parallel loops against real Postgres.
+
+<Fragment slot="followups">
+
+- **Why do retries alone not fix it?** They hide the symptom and add latency. Under load the retry rate keeps climbing.
+- **What is `deadlock_timeout`?** How long Postgres waits before running deadlock detection (default 1 s). It's not a fix.
+
+</Fragment>
+</Scenario>
+
+### 2. One hot row
+
+<Scenario
+  question="Every order increments a counter row (`tenant_stats.order_count`) in the same transaction. For your biggest tenant, checkout latency is now seconds at peak, even though the DB CPU is low. Why, and what do you change?"
+  difficulty="hard"
+  tags={['postgres', 'contention']}
+  see={[['/db/mvcc-locks-deadlocks/', 'MVCC, locks and deadlocks'], ['/sd/queueing-theory/', 'Queueing theory']]}
+>
+
+**What's going on.** Row-level lock contention. Each transaction updating that one row waits for the previous one to commit, so all checkouts for the tenant are **serialised** on a single row, and the whole transaction (including anything slow inside it) is held behind the lock. Low CPU with high latency is the signature of waiting, not working. `pg_stat_activity` shows many sessions with `wait_event_type = Lock`.
+
+**The fix.**
+- Take the counter **out of the critical transaction**: insert an event row and aggregate asynchronously, or compute the count on read with an index (or cache it).
+- If it must stay synchronous: **shard the counter** into N rows (`slot = random() % N`) and sum on read.
+- Keep the remaining locked section tiny and at the end of the transaction.
+- For very high write rates: increment in Redis (`INCR`) and periodically flush to Postgres.
+
+**How you'd prove it.** Lock wait time on that table goes to near zero. p99 checkout latency for the large tenant matches small tenants. A load test with 200 concurrent checkouts for one tenant runs before and after.
+
+<Fragment slot="followups">
+
+- **Is this a deadlock?** No. It's a queue. Nothing is stuck, it's just one at a time.
+- **Would `SERIALIZABLE` help?** No. It adds serialisation failures on top.
+
+</Fragment>
+</Scenario>
+
+### 3. The table keeps getting bigger
+
+<Scenario
+  question="A `sessions` table with about 2 million live rows is 90 GB on disk and queries on it get slower every week. You delete expired sessions every hour. What's going on?"
+  difficulty="hard"
+  tags={['postgres', 'vacuum', 'bloat']}
+  see={[['/db/mvcc-locks-deadlocks/', 'MVCC, locks and deadlocks']]}
+>
+
+**What's going on.** **Bloat.** Under MVCC, an update or delete leaves a dead row version that vacuum must clean up before the space can be reused. Heavy churn (constant updates of `last_seen_at`, hourly mass deletes) produces dead tuples faster than autovacuum's default settings remove them. Or vacuum is *blocked* from removing them by something holding back the "oldest visible transaction": a long-running transaction, an abandoned replication slot, or a replica with `hot_standby_feedback` running long queries. Scans then read mostly dead rows.
+
+**The fix.**
+- Find what holds the xmin horizon back: the oldest `backend_xmin` in `pg_stat_activity`, `pg_replication_slots`, and long replica queries. Remove the blocker.
+- Tune autovacuum **per table**: lower `autovacuum_vacuum_scale_factor` (for example 0.01) and raise its cost limit for this table.
+- Reduce churn: don't update `last_seen_at` on every request (throttle it to once a minute); use **time-partitioning** and drop old partitions instead of mass deletes; use fillfactor below 100 to enable HOT updates.
+- Reclaim existing bloat online with `pg_repack` (a plain `VACUUM FULL` locks the table).
+
+**How you'd prove it.** `n_dead_tup` and `last_autovacuum` in `pg_stat_user_tables` stay healthy. Table size stabilises. Buffers per query in `EXPLAIN (ANALYZE, BUFFERS)` drop.
+
+<Fragment slot="followups">
+
+- **Why doesn't `DELETE` shrink the file?** Space is marked reusable, not returned to the OS. Only a rewrite returns it.
+- **What's a HOT update?** An update that doesn't change any indexed column and fits on the same page, so no index entries are written.
+
+</Fragment>
+</Scenario>
+
+### 4. Connections stuck "idle in transaction"
+
+<Scenario
+  question="The database dashboard shows 150 connections in `idle in transaction` state, the pool is exhausted, and some of those sessions are hours old. Where do they come from and how do you stop it?"
+  difficulty="core"
+  tags={['postgres', 'pooling', 'node']}
+  see={[['/db/orms-pooling-nplus1/', 'ORMs, pooling and N+1']]}
+>
+
+**What's going on.** The app opened a transaction (`BEGIN`), then went off to do something else and never committed or rolled back. In Node the usual causes are: an exception thrown between `BEGIN` and `COMMIT` with no `finally` that releases the client; an `await` on an HTTP call or queue publish inside the transaction that hangs; or a client checked out with `pool.connect()` and never `release()`d. These sessions hold locks and block vacuum as well as pinning connections.
+
+**The fix.**
+- Use a transaction helper so you can't get it wrong: `withTransaction(async (tx) => …)` that always commits or rolls back and releases in `finally`. Most ORMs provide this; use it instead of manual `BEGIN`.
+- **No external I/O inside a transaction.** Call the API before, or publish via an outbox after.
+- Safety nets: `idle_in_transaction_session_timeout` (for example 60 s) on the database, `statement_timeout`, and a pool checkout timeout and leak detection in the app.
+
+**How you'd prove it.** The count of `idle in transaction` sessions older than N seconds is a dashboard metric with an alert. A unit test throws mid-transaction and asserts that the pool's `idleCount` returns to its original value.
+
+<Fragment slot="followups">
+
+- **How do you find the code path?** Set `application_name` per service or route and look at the session's last `query` in `pg_stat_activity`.
+
+</Fragment>
+</Scenario>
+
+### 5. "I saved it but it's not there"
+
+<Scenario
+  question="You moved read traffic to a read replica to take load off the primary. Now users sometimes update their profile, get redirected, and see the old values. How do you fix it without sending everything back to the primary?"
+  difficulty="hard"
+  tags={['postgres', 'replication', 'consistency']}
+  see={[['/db/replication/', 'Replication'], ['/sd/pacelc-consistency/', 'PACELC and consistency']]}
+>
+
+**What's going on.** Asynchronous replication lag. The write committed on the primary but the replica hadn't applied it yet when the read arrived. Read-your-writes consistency is broken. Under load, lag grows from milliseconds to seconds.
+
+**The fix.** Route by need, not by default:
+- **Sticky reads after writes:** after a user writes, send that user's reads to the primary for a short window (store a "wrote-at" timestamp in the session or a cookie, and use primary routing for N seconds).
+- **LSN-based:** return the commit's WAL position (`pg_current_wal_lsn()`) to the client. Reads carry it and are served by a replica only if `pg_last_wal_replay_lsn()` has passed it, otherwise by the primary.
+- Keep **strongly consistent paths** (checkout, permissions, anything read-modify-write) on the primary always.
+- Monitor lag, and take a replica out of rotation when it's beyond a threshold.
+
+**How you'd prove it.** A test writes and immediately reads with artificial replica lag (pause replay) and confirms the read goes to the primary. Track a metric of replica-lag p99 and the percentage of reads served by replicas.
+
+<Fragment slot="followups">
+
+- **Synchronous replication?** Fixes it but adds write latency and couples availability to the replica. It's usually reserved for durability, not read consistency.
+
+</Fragment>
+</Scenario>
+
+### 6. A query got 100 times slower overnight
+
+<Scenario
+  question="A query that took 5 ms has taken 2 seconds since about 3 a.m. No deploy happened. The query text is the same. What could have changed, and how do you fix it now and for good?"
+  difficulty="hard"
+  tags={['postgres', 'query-planner']}
+  see={[['/db/explain/', 'Reading EXPLAIN'], ['/db/slow-query-patterns/', 'Slow query patterns']]}
+>
+
+**What's going on.** The **plan** changed. Statistics refreshed (autoanalyze) after a data shift, and the planner now estimates a different row count, so it picks a sequential scan or a different join order. Common triggers: one tenant grew hugely (skewed data, so a generic estimate is wrong for them), a correlated pair of columns the planner treats as independent, or a prepared statement switching to a **generic plan** after five executions.
+
+**The fix.**
+- Now: get `EXPLAIN (ANALYZE, BUFFERS)` for a slow case and compare estimated vs actual rows. A big mismatch is the clue. Mitigate by running `ANALYZE` on the table, or adding the index the new plan wants.
+- For skew: extended statistics (`CREATE STATISTICS … (dependencies)` on correlated columns), a higher statistics target on the skewed column, or partial indexes for the big tenant.
+- For the generic-plan flip: `plan_cache_mode = force_custom_plan` for that query or session.
+- Use `auto_explain` to log plans of slow queries automatically, so next time you have the evidence.
+
+**How you'd prove it.** `pg_stat_statements` mean and max time for that query return to baseline. `auto_explain` logs show the good plan. A regression test with a production-like data distribution catches it next time.
+
+<Fragment slot="followups">
+
+- **Why not force the plan with hints?** Postgres has no built-in hints (there's the `pg_hint_plan` extension). Fixing statistics and indexes is more durable.
+
+</Fragment>
+</Scenario>
+
+### 7. A replica slowed the primary down
+
+<Scenario
+  question="Analysts run long reports on a read replica. Since they started, the primary's tables are bloating and write latency has crept up, even though the reports never touch the primary. How is that possible?"
+  difficulty="staff"
+  tags={['postgres', 'replication', 'vacuum']}
+  see={[['/db/replication/', 'Replication']]}
+>
+
+**What's going on.** `hot_standby_feedback = on`. To stop the replica's long queries from being cancelled (because vacuum on the primary removed rows they still need), the replica reports its oldest snapshot to the primary. The primary then **won't vacuum** rows that the replica's hours-long report might still see. Dead tuples pile up on the primary: bloat, slower scans, more I/O. An inactive **replication slot** has the same effect and also retains WAL until the disk fills.
+
+**The fix.**
+- Move heavy analytics off the OLTP cluster: a separate replica **without** feedback (accept query cancellations, or raise `max_standby_streaming_delay` on that replica only), a logical replica, or a warehouse fed by CDC.
+- Put a `statement_timeout` on the reporting role.
+- Monitor and drop abandoned replication slots, and alert on slot lag and retained WAL.
+
+**How you'd prove it.** The oldest xmin horizon on the primary stays recent. Dead tuples and table size stop growing. WAL retained by slots is graphed with an alert.
+
+<Fragment slot="followups">
+
+- **Which trade-off are you making?** Either reports get cancelled sometimes, or the primary bloats. Separating the workloads removes the trade-off.
+
+</Fragment>
+</Scenario>
+
+### 8. A pagination query brings the database down
+
+<Scenario
+  question="An admin 'export all' page pages through 50 million rows with `LIMIT 100 OFFSET n`. Page 1 is fast, page 300,000 takes 30 seconds, and a few admins clicking through saturate the DB. Fix it."
+  difficulty="core"
+  tags={['postgres', 'pagination']}
+  see={[['/db/slow-query-patterns/', 'Slow query patterns'], ['/api/rest-in-production/', 'REST in production']]}
+>
+
+**What's going on.** `OFFSET n` still reads and discards `n` rows, so cost grows linearly with depth. Deep pages are full scans repeated per click. Results can also skip or duplicate rows when data changes between pages.
+
+**The fix.** **Keyset (cursor) pagination:** `WHERE (created_at, id) > ($last_created_at, $last_id) ORDER BY created_at, id LIMIT 100` with a matching composite index. Every page is an index seek, constant time. Return an opaque cursor to the client. For "export everything", it shouldn't be pages at all: a background job streams to a file.
+
+**How you'd prove it.** `EXPLAIN` shows an index scan with the same cost for page 1 and page 300,000. Latency per page is flat in a load test.
+
+<Fragment slot="followups">
+
+- **Downside of keyset?** No "jump to page 4,000". It's fine for feeds, exports and infinite scroll.
+
+</Fragment>
+</Scenario>
+
+### 9. A runaway query is hurting everyone
+
+<Scenario
+  question="Right now the database CPU is at 100% and every endpoint is slow. You have a minute to act and then you'll investigate. What do you do, in order?"
+  difficulty="core"
+  tags={['postgres', 'incident']}
+  see={[['/db/explain/', 'Reading EXPLAIN']]}
+>
+
+**What's going on.** Usually one of: a new query or deploy doing a sequential scan in a loop (N+1 or a missing index), a heavy report, a retry storm multiplying normal load, or a plan change. You need the top consumer, fast.
+
+**The fix.**
+1. **Look:** `pg_stat_activity` ordered by `query_start` (longest running) and grouped by query, and `pg_stat_statements` ordered by `total_exec_time` (or the cloud provider's Performance Insights).
+2. **Stop the bleeding:** cancel the runaway (`pg_cancel_backend`). If it's a new deploy, roll back. If it's a retry storm, shed load (rate limit, scale down consumers, open the circuit breaker).
+3. **Then** fix: add the index (`CONCURRENTLY`), rewrite the N+1, add a `statement_timeout` on the role that ran it.
+
+**How you'd prove it.** CPU and p99 return to baseline right after the cancel or rollback, and the postmortem names the query, the guardrail (timeout, index, lint) and the alert that should have fired earlier.
+
+<Fragment slot="followups">
+
+- **Why not just scale the instance?** It takes minutes, causes a failover on many setups, and a bad query will eat the new capacity too.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Symptom | First look | Usual fix |
+|---|---|---|
+| `deadlock detected` | Postgres log deadlock detail | Consistent lock order, short transactions, retry `40P01` |
+| High latency, low CPU | `wait_event_type = Lock` sessions | Remove hot rows from hot paths, shard counters |
+| Table grows, queries slow | `n_dead_tup`, xmin horizon, slots | Per-table autovacuum, find what holds xmin, partition and drop |
+| Pool exhausted | `idle in transaction` sessions | Transaction helper, no I/O inside transactions, session timeout |
+| Stale reads | Replica lag | Sticky-to-primary after writes, LSN routing |
+| Sudden slow query | `EXPLAIN ANALYZE` estimates vs actuals | `ANALYZE`, extended stats, custom plans |

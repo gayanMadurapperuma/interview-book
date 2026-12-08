@@ -1,0 +1,215 @@
+---
+title: API design and evolution
+part: Design & code
+order: 16
+level: advanced
+summary: Breaking changes with old mobile clients in the wild, GraphQL N+1 and abusive queries, long-running operations, bulk endpoints with partial failure, choosing REST, GraphQL or events, deprecating an endpoint, and a public API that needs rate limits and quotas.
+---
+
+An API is a promise to clients you don't control. Once it's public, or used by mobile apps on old versions, every change has to be compatible or carefully versioned, and every expensive operation has to be bounded. These scenarios are about evolving APIs without breaking people and stopping clients from breaking you.
+
+<Callout type="note" title="Core idea">
+  **Add, don't change.** New fields and endpoints are safe; renames and removals need versions and a deprecation period. Every endpoint has a cost limit, every list is paginated, and every long operation is asynchronous.
+</Callout>
+
+## Scenarios
+
+### 1. A breaking change with old clients in the wild
+
+<Scenario
+  question="You need to change the `price` field on `GET /products` from a number in dollars to an object `{ amount, currency }`. 15% of mobile users are on app versions over a year old and will never update quickly. How do you ship it?"
+  difficulty="hard"
+  common
+  tags={['api-versioning', 'mobile', 'rest']}
+  see={[['/api/rest-design/', 'REST design'], ['/api/rest-in-production/', 'REST in production']]}
+>
+
+**What's going on.** Changing a field's type breaks every client that reads it. Mobile apps can't be force-upgraded instantly, so old and new clients must both work for months.
+
+**The fix.**
+- **Additive first:** add a new field (`priceV2: { amount, currency }`) next to the old one. New clients read the new field. Old clients keep working. This handles most changes without a version bump.
+- If the change is truly incompatible: **version** the endpoint (`/v2/products`, or a version header), and keep v1 as a thin adapter over the same internal model, so you maintain one implementation.
+- **Measure usage:** log the client version and the API version per request. Deprecate when usage is low: `Deprecation` and `Sunset` headers, in-app upgrade prompts, a minimum supported version enforced by the app (a forced-update screen) for critical changes.
+- Contract tests for old client versions stay in CI until they're retired.
+
+**How you'd prove it.** Old app builds run against the new backend in CI. A dashboard shows traffic per API and client version, and v1 is removed only when its usage hits the agreed threshold.
+
+<Fragment slot="followups">
+
+- **URL versioning vs header?** URL versions are visible and cacheable. Headers keep URLs clean. Either works if it's consistent.
+
+</Fragment>
+</Scenario>
+
+### 2. GraphQL N+1 and the expensive query
+
+<Scenario
+  question="Your GraphQL API is slow for a query listing 50 orders with their customers and items: logs show hundreds of SQL queries per request. Separately, someone sent a deeply nested query that took down a pod. Fix both."
+  difficulty="hard"
+  common
+  tags={['graphql', 'dataloader', 'performance']}
+  see={[['/api/graphql-in-production/', 'GraphQL in production'], ['/db/orms-pooling-nplus1/', 'ORMs, pooling and N+1']]}
+>
+
+**What's going on.** **N+1:** resolvers run per object, so `order.customer` runs one query per order and `order.items` another per order. **Unbounded queries:** GraphQL lets clients nest relations arbitrarily (`customer → orders → customer → orders …`) and request huge page sizes, so one request can cost millions of rows.
+
+**The fix.**
+- **DataLoader per request:** batch and cache lookups within one request (`customerLoader.load(id)` collects IDs in a tick, then one `WHERE id = ANY($1)`). Create loaders per request so cache doesn't leak between users or tenants.
+- **Limit cost:** maximum depth, maximum page size on every list field (`first` ≤ 100), and **query cost analysis** (each field has a cost, multiplied by list sizes) with a per-request budget and a per-client rate limit on cost.
+- For public APIs: **persisted queries** (only pre-registered query hashes are allowed), which also helps caching.
+- Timeouts on resolvers and the overall request.
+
+**How you'd prove it.** The query count per request becomes constant (one per relation level). Abusive queries are rejected before execution with a clear error. Load tests with the worst allowed query stay within budget.
+
+<Fragment slot="followups">
+
+- **Federation?** The same N+1 risk across subgraphs. Entity resolvers must batch (`__resolveReference` with DataLoader).
+
+</Fragment>
+</Scenario>
+
+### 3. An operation that takes minutes
+
+<Scenario
+  question="A 'generate annual report' endpoint takes 2–10 minutes. Clients time out at 60 seconds, retry, and start the report again, so the server ends up doing it several times. Redesign the API."
+  difficulty="core"
+  common
+  tags={['async-api', 'rest', 'jobs']}
+  see={[['/api/rest-in-production/', 'REST in production']]}
+>
+
+**What's going on.** A long synchronous request runs into every timeout on the path (load balancer, proxy, client), and retries multiply the work. The operation's lifetime is tied to one HTTP connection.
+
+**The fix.** The **asynchronous request-reply** pattern:
+- `POST /reports` validates, creates a job (with an idempotency key so retries return the same job), and returns **`202 Accepted`** with a `Location: /reports/{id}` header.
+- `GET /reports/{id}` returns status (`pending`, `running` with progress, `succeeded` with a result link, `failed` with a reason). Optionally `Retry-After` to pace polling.
+- Notify on completion by webhook, WebSocket/SSE or email, so clients don't need to poll.
+- The result is a file in object storage behind a presigned URL with an expiry.
+- Deduplicate identical requests (same parameters, same tenant) while one is running.
+
+**How you'd prove it.** Repeated POSTs with the same key create one job. Client timeouts no longer cause duplicate work (count report runs per request).
+
+<Fragment slot="followups">
+
+- **Cancel?** `DELETE /reports/{id}` sets a cancel flag that the job checks between steps.
+
+</Fragment>
+</Scenario>
+
+### 4. A bulk endpoint with partial failure
+
+<Scenario
+  question="Customers want to create 10,000 contacts in one call instead of 10,000 calls. Some contacts in a batch will be invalid. Design the bulk API, including what happens when 37 of 10,000 fail."
+  difficulty="hard"
+  tags={['bulk', 'rest', 'validation']}
+  see={[['/api/rest-design/', 'REST design']]}
+>
+
+**What's going on.** You need to decide: is the batch **atomic** (all or nothing) or **per-item**? Large batches also run into request size and time limits, and a retry after a timeout must not duplicate the items that succeeded.
+
+**The fix.**
+- **Per-item semantics** for most bulk APIs: the response lists a result for each item (by index or client-supplied reference): `created` with ID, or `failed` with an error code and field details. HTTP status is 200 (or 207 Multi-Status) when the request itself was processed. Offer `atomic=true` for callers that need all-or-nothing, with a lower size limit.
+- **Idempotency per item:** clients provide an external ID per item, upserted on it, so retrying the whole batch doesn't create duplicates.
+- **Limits:** a maximum batch size (for example 1,000 synchronous). Larger imports use the async pattern (upload, job, results file).
+- Validate everything first, then write in DB batches inside chunked transactions.
+
+**How you'd prove it.** Tests with mixed valid and invalid items assert exact per-item results. Retrying a partially failed batch creates no duplicates.
+
+<Fragment slot="followups">
+
+- **Why not fail the whole batch on one error?** Clients then have to find and fix the bad item and resend 10,000, and large batches would almost never succeed.
+
+</Fragment>
+</Scenario>
+
+### 5. REST, GraphQL or events?
+
+<Scenario
+  question="You're designing communication for a new platform: a web app, a mobile app, partner integrations, and about ten backend services. Where would you use REST, GraphQL, gRPC and events?"
+  difficulty="hard"
+  common
+  tags={['architecture', 'graphql', 'grpc', 'events']}
+  see={[['/api/realtime-and-choosing/', 'Realtime and choosing an API style'], ['/api/grpc/', 'gRPC'], ['/sd/messaging/', 'Messaging']]}
+>
+
+**What's going on.** There's no single right style. Each fits a different relationship between caller and provider.
+
+**The fix.**
+- **Public / partner API: REST** with OpenAPI. It's universally understood, cacheable, easy to rate-limit, and partners can use any tooling. Webhooks for pushing changes to partners.
+- **Web and mobile clients: GraphQL** (often federated over the services) when screens need data from many services and clients evolve fast. Clients get exactly the fields they need in one round trip. It's worth the cost controls from scenario 2.
+- **Synchronous service-to-service: gRPC** (or REST) for low-latency request/response where the caller needs the answer now, with typed contracts.
+- **Events (Kafka, SNS/SQS)** for reactions that don't need an immediate answer: "order placed" → fulfilment, email, analytics. This decouples services in time and availability and avoids long synchronous call chains.
+
+**How you'd prove it.** Each choice is linked to a requirement (latency, coupling, audience). Watch synchronous call-chain depth in traces (a long chain is a sign something should be an event).
+
+<Fragment slot="followups">
+
+- **Risk of events everywhere?** Harder to follow flows and debug. Use tracing across queues and keep a catalogue of events and their owners.
+
+</Fragment>
+</Scenario>
+
+### 6. Retiring an endpoint
+
+<Scenario
+  question="You want to delete an old endpoint that you believe nobody uses. Last time someone did this, a large customer's integration broke and they escalated to the CEO. What's the safe process?"
+  difficulty="core"
+  tags={['deprecation', 'api-lifecycle']}
+>
+
+**What's going on.** "Nobody uses it" is a belief until it's measured, and some callers are monthly or yearly batch jobs that don't show up in a week of logs.
+
+**The fix.**
+1. **Measure** for a long enough window (including month-end and quarter-end): requests per API key or client, per tenant.
+2. **Announce** with a date: changelog, email to the owners of the API keys that use it, `Deprecation` and `Sunset` headers in responses, and docs.
+3. **Help migrate:** a migration guide, and direct contact with the remaining heavy users.
+4. **Brownouts:** before the final date, return errors for short scheduled windows (for example 1 hour), so remaining users notice while you can still roll back.
+5. **Remove**, but keep the routing to return a clear `410 Gone` with a link to the new endpoint.
+
+**How you'd prove it.** Usage reaches zero (or only agreed exceptions) before removal. No escalations after the sunset date.
+
+<Fragment slot="followups">
+
+- **How long a deprecation period?** It depends on your contract. Public APIs often promise 6–12 months.
+
+</Fragment>
+</Scenario>
+
+### 7. Rate limits and quotas for a public API
+
+<Scenario
+  question="You're opening your API to customers' developers. One customer's script already sends 500 requests per second in a loop. Design rate limiting and quotas that are fair, clear to clients, and work across 20 API pods."
+  difficulty="hard"
+  tags={['rate-limiting', 'redis', 'api']}
+  see={[['/sd/rate-limiter/', 'Rate limiter design'], ['/sd/api-design-rate-limiting/', 'API design and rate limiting']]}
+>
+
+**What's going on.** You need limits per client that are enforced consistently across pods, protect the system from bursts, and are predictable for clients to code against.
+
+**The fix.**
+- **What to limit:** a per-key (or per-tenant) rate limit for bursts (token bucket: for example 100 requests/s with a burst of 200), plus a daily or monthly quota by plan, plus per-endpoint cost weights (a search costs more than a get).
+- **Where:** at the gateway or edge if it supports it. Otherwise a shared store (Redis with an atomic Lua script or a sliding-window algorithm) consulted by all pods. Local in-memory pre-limiting cuts Redis calls.
+- **How clients know:** `429 Too Many Requests` with `Retry-After`, and headers showing the limit, remaining and reset (`RateLimit-*`). Document limits per plan.
+- **Fail open or closed?** If Redis is down, fail open with a local per-pod limit, so a limiter outage doesn't become an API outage.
+- Separate protection for abuse (WAF rate rules per IP) from business quotas (per key).
+
+**How you'd prove it.** A test across many pods sends bursts from one key: the total accepted matches the configured limit within a small tolerance. Clients that respect `Retry-After` recover without errors.
+
+<Fragment slot="followups">
+
+- **Fixed window problem?** Bursts at the window boundary can double the rate. Sliding windows or token buckets smooth this.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Situation | Approach |
+|---|---|
+| Changing a response | Add a new field; version only when you must; track client versions |
+| GraphQL performance | Per-request DataLoader, depth and page limits, query cost budgets, persisted queries |
+| Long operations | `202` + status resource + webhook/SSE, idempotent creation |
+| Bulk writes | Per-item results, external IDs for idempotency, size limits, async for huge imports |
+| Choosing a style | REST for partners, GraphQL for clients, gRPC between services, events for reactions |
+| Retiring endpoints | Measure, announce, `Sunset` header, brownouts, `410 Gone` |
+| Public rate limits | Token bucket per key in Redis, quotas by plan, `429` + `Retry-After` + headers |

@@ -1,0 +1,246 @@
+---
+title: Idempotency, retries and distributed consistency
+part: Async work
+order: 6
+level: advanced
+summary: Duplicate external side effects, the double POST, keeping a DB write and a publish in step, out-of-order webhooks, sagas that fail halfway, retry storms, exactly-once claims, and reconciling with a provider.
+---
+
+Networks time out after the server did the work. Queues deliver at least once. Clients retry. So every write and every side effect will, sooner or later, be attempted twice. The scenarios here are about making the **second attempt harmless** and keeping several systems in step without a distributed transaction.
+
+<Analogy>
+  A cheque with a number on it. If the bank receives the same cheque twice, it pays once, because cheque 0042 has already been cashed. An idempotency key is that cheque number: the server remembers which numbers it has honoured and answers repeats with the original result.
+</Analogy>
+
+<Callout type="note" title="Core idea">
+  You can't get exactly-once **delivery** across systems. You get exactly-once **effect** with at-least-once delivery plus idempotent handlers, unique constraints and the outbox pattern.
+</Callout>
+
+## Scenarios
+
+### 1. Duplicate external side effects
+
+<Scenario
+  question="A worker calls a payment provider, then records the result in your database. Sometimes the worker crashes or times out in between, the job retries, and the customer is charged twice. How do you tolerate duplicates safely?"
+  difficulty="hard"
+  common
+  tags={['idempotency', 'payments']}
+  see={[['/sd/delivery-idempotency/', 'Delivery and idempotency'], ['/sd/distributed-transactions/', 'Distributed transactions']]}
+>
+
+**What's going on.** The external call and the database write can't be in one transaction. Any crash between them leaves "charged, but we don't know it", and the retry charges again.
+
+**The fix.**
+1. **Record intent first:** in a transaction, insert a `payment_attempts` row with a deterministic **idempotency key** (for example `charge:{orderId}`) and status `pending`. The unique constraint on the key means only one attempt record exists.
+2. **Pass the same key to the provider.** Stripe-style APIs deduplicate on it and return the original result on a repeat.
+3. Record the result (`succeeded` / `failed`) with the provider's ID.
+4. On retry: if the row says `succeeded`, skip. If it's `pending`, **ask the provider** (look up by idempotency key or your reference) before trying again.
+5. For providers without idempotency support: query-before-retry by your own reference, and a **reconciliation job** that compares your records with the provider's report daily.
+
+**How you'd prove it.** A fault-injection test crashes the worker after the provider call and before the DB write, then asserts one charge after retry. Daily reconciliation reports zero unexplained mismatches, with an alert otherwise.
+
+<Fragment slot="followups">
+
+- **Why a deterministic key rather than a random UUID per attempt?** A retry must reuse the key. A fresh UUID per attempt defeats the purpose.
+- **How long do you keep keys?** At least as long as clients and queues can retry (days). Providers often keep them 24 hours or more.
+
+</Fragment>
+</Scenario>
+
+### 2. The double POST
+
+<Scenario
+  question="The mobile app retries `POST /orders` when the request times out. On a slow network, users end up with two identical orders. Design the server side so retries are safe."
+  difficulty="core"
+  common
+  tags={['api', 'idempotency']}
+  see={[['/api/rest-in-production/', 'REST in production']]}
+>
+
+**What's going on.** The first request succeeded on the server but the response was lost. The retry is indistinguishable from a new order.
+
+**The fix.**
+- The client generates an **`Idempotency-Key`** (UUID) per user action and sends the same key on every retry of that action.
+- The server, in one transaction: inserts `(tenant, user, key, request_hash)` into an `idempotency_keys` table (unique), creates the order, and stores the response. A repeat with the same key returns the **stored response** (same status and body).
+- If the same key arrives with a **different** body, reject it with 422. A repeat while the first is still in progress gets 409 (or waits).
+- Expire keys after 24–72 hours.
+
+**How you'd prove it.** A test sends the same request 10 times concurrently and asserts one order and 10 identical responses.
+
+<Fragment slot="followups">
+
+- **Isn't a unique constraint on the order enough?** Only if there's a natural key. Two identical baskets could be legitimate separate orders, so the user's intent (the key) is what identifies a duplicate.
+
+</Fragment>
+</Scenario>
+
+### 3. Saved to the DB, but the event never went out
+
+<Scenario
+  question="After creating an order, the service writes to Postgres and then publishes `OrderCreated` to Kafka. Occasionally the event is missing (publish failed after commit), or an event is published for an order whose transaction rolled back. How do you keep them consistent?"
+  difficulty="hard"
+  common
+  tags={['outbox', 'kafka', 'events']}
+  see={[['/db/cdc-outbox/', 'CDC and outbox']]}
+>
+
+**What's going on.** A **dual write**: two systems, no shared transaction. Commit then publish loses events on a crash. Publish then commit emits events for data that doesn't exist.
+
+**The fix.** The **transactional outbox**: in the same DB transaction as the order, insert the event into an `outbox` table. A relay (a poller using `SKIP LOCKED`, or CDC like Debezium reading the WAL) publishes outbox rows to Kafka and marks them sent. The relay delivers at least once, so consumers **deduplicate** by event ID. Ordering per aggregate is kept by publishing with the aggregate ID as the key, in outbox order.
+
+**How you'd prove it.** A test kills the process between commit and publish and asserts the event still arrives. A metric shows the oldest unsent outbox row's age. A consumer-side dedup counter shows duplicates being absorbed.
+
+<Fragment slot="followups">
+
+- **Inbox pattern?** The consumer side: store processed event IDs in the same transaction as the consumer's state change.
+- **Outbox table growth?** Delete or partition sent rows on a schedule.
+
+</Fragment>
+</Scenario>
+
+### 4. Webhooks arrive twice and out of order
+
+<Scenario
+  question="A partner sends webhooks for subscription changes. They can arrive twice, out of order (`cancelled` before `updated`), and sometimes in bursts of thousands. Your handler currently processes them inline. Design it properly."
+  difficulty="hard"
+  common
+  tags={['webhooks', 'integrations']}
+  see={[['/sd/delivery-idempotency/', 'Delivery and idempotency']]}
+>
+
+**What's going on.** The partner retries on any non-2xx or timeout (duplicates), sends from many workers (reordering), and inline processing makes your response slow, which causes more retries.
+
+**The fix.**
+1. **Verify** the signature (HMAC with the shared secret, constant-time compare, check the timestamp to block replays).
+2. **Store and acknowledge fast:** insert the raw event with its `event_id` under a unique constraint (a duplicate is a no-op), enqueue it, return 200 within milliseconds.
+3. **Process asynchronously** from the queue, per subscription in order where possible.
+4. **Handle reordering with versions:** apply an event only if its `occurred_at` or sequence is newer than what's stored for that subscription. Better still, treat the webhook as a **notification** and fetch the current state from the partner's API, so order no longer matters.
+5. A periodic reconciliation pull catches webhooks that never arrived.
+
+**How you'd prove it.** Tests replay duplicates and shuffled sequences and assert the final state. Metrics: webhook dedup count, processing lag, and signature failures.
+
+<Fragment slot="followups">
+
+- **Why return 200 before processing?** Partners have short timeouts. Slow handlers cause retry storms and duplicate deliveries.
+
+</Fragment>
+</Scenario>
+
+### 5. A multi-step process fails halfway
+
+<Scenario
+  question="Onboarding a customer does four things: charge the card, create the account in your DB, provision their workspace in a third-party system, and send a welcome email. Step 3 fails after steps 1 and 2 succeeded. How should this process be designed?"
+  difficulty="staff"
+  common
+  tags={['saga', 'workflow', 'consistency']}
+  see={[['/sd/distributed-transactions/', 'Distributed transactions']]}
+>
+
+**What's going on.** A distributed transaction across systems that can't be rolled back together. You need either to complete it eventually or to undo what was done.
+
+**The fix.**
+- Model it as a **saga / state machine**: a `onboarding` row with the current step, persisted after each step. A worker drives it forward, and each step is **idempotent** (keyed by onboarding ID), so resuming after a crash is safe.
+- **Retry transient failures** of step 3 with backoff. Most failures are temporary, and "eventually provisioned" beats "refunded".
+- On a **permanent** failure, run **compensations** in reverse: deactivate the account, refund the charge, notify the customer. Compensations are idempotent too.
+- Order steps by reversibility: do cheap, reversible steps first and the hard-to-undo step (charging money, sending an email) as late as possible.
+- Use a workflow engine (Temporal, Step Functions) when there are many such flows.
+
+**How you'd prove it.** Tests inject a failure at each step and assert the end state is either fully completed or fully compensated, never in between. A dashboard shows sagas stuck in a step longer than N minutes.
+
+<Fragment slot="followups">
+
+- **Orchestration or choreography?** Orchestration (one coordinator) is easier to reason about and monitor for a flow like this. Choreography (services reacting to events) suits loosely related reactions.
+
+</Fragment>
+</Scenario>
+
+### 6. Retries took the downstream down
+
+<Scenario
+  question="A downstream service had a 2-minute slowdown. Your service, and three others, retried failed calls 3 times each with no delay. The downstream couldn't recover for 40 minutes. What went wrong, and what's the right retry policy?"
+  difficulty="hard"
+  common
+  tags={['retries', 'resilience']}
+  see={[['/sd/resilience-patterns/', 'Resilience patterns']]}
+>
+
+**What's going on.** A **retry storm**. Each layer multiplies load: 3 retries at each of 3 layers is up to 64 times the original traffic, arriving exactly when the downstream is weakest. Immediate retries also synchronise clients, so they hit in waves.
+
+**The fix.**
+- **Exponential backoff with full jitter** (random delay between 0 and base × 2^attempt), and a cap.
+- **Retry budgets:** retries limited to a small percentage of total requests (for example 10%), so retries can't multiply load in an outage.
+- **Retry at one layer only**, usually the outermost caller that knows the user's deadline. Inner services fail fast.
+- **Circuit breaker:** after a failure threshold, stop calling for a cool-down and fail fast (or serve a fallback).
+- **Only retry what's retryable:** timeouts, 503, 429 (honouring `Retry-After`). Never 400s. Only idempotent operations, or ones that carry an idempotency key.
+- **Deadline propagation:** don't retry if the caller's deadline has already passed.
+
+**How you'd prove it.** A load test with an injected downstream slowdown shows bounded amplification and fast recovery. Metrics: retry rate and breaker state per dependency.
+
+<Fragment slot="followups">
+
+- **Why jitter?** Without it, all clients back off by the same amount and retry together, producing synchronised waves.
+
+</Fragment>
+</Scenario>
+
+### 7. "Kafka gives us exactly-once"
+
+<Scenario
+  question="A teammate says the new pipeline doesn't need idempotent consumers because Kafka has exactly-once semantics. The consumer reads an event, updates Postgres and calls an email API. Are they right?"
+  difficulty="hard"
+  tags={['kafka', 'exactly-once']}
+  see={[['/sd/kafka/', 'Kafka'], ['/sd/delivery-idempotency/', 'Delivery and idempotency']]}
+>
+
+**What's going on.** Kafka's exactly-once (idempotent producers plus transactions) covers **Kafka to Kafka**: consume, produce and commit offsets atomically. Once the consumer writes to Postgres or calls an email API, those effects are outside the Kafka transaction. A crash after the DB write but before the offset commit reprocesses the event.
+
+**The fix.**
+- **Postgres effect:** store the consumed offset (or event ID) in the same DB transaction as the state change and skip events already applied. Or make the write naturally idempotent (upsert by event ID).
+- **Email:** an idempotency key to the provider, or a `sent_notifications` table checked and written around the send, accepting a tiny duplicate window, or an outbox to a dedicated sender.
+- So yes, consumers still need to be idempotent. Exactly-once is an **end-to-end property you build**, not a broker setting.
+
+**How you'd prove it.** Kill the consumer after the DB commit and before the offset commit, restart, and assert one row and one email.
+
+<Fragment slot="followups">
+
+- **When is Kafka EOS genuinely enough?** Stream processing that stays entirely in Kafka (Kafka Streams read-process-write).
+
+</Fragment>
+</Scenario>
+
+### 8. Your numbers don't match the provider's
+
+<Scenario
+  question="Finance reports that your system says 10,412 payments succeeded yesterday, but the payment provider's report says 10,419. How do you find the 7, fix them, and stop it happening silently again?"
+  difficulty="hard"
+  tags={['reconciliation', 'payments', 'data-quality']}
+>
+
+**What's going on.** Webhooks lost, a crash between the provider call and the DB write, timeouts recorded as failures when the provider actually succeeded, or a refund or retry recorded differently on each side. Every system that talks to an external source of truth drifts unless it's reconciled.
+
+**The fix.**
+- **Reconciliation job:** pull the provider's settlement report or API list for the period and join it with your records on the provider's ID **and** your idempotency key. Classify: missing on your side, missing on theirs, amount or status differs.
+- **Auto-heal the safe cases** (missing on your side but succeeded on theirs, so record it and trigger downstream fulfilment idempotently). Route the rest to a human queue.
+- **Fix the causes** you find: timeouts treated as failures should become `unknown` and be resolved by a status lookup, never by a blind retry or "failed".
+- Run it daily (or hourly) with an alert on any unexplained difference.
+
+**How you'd prove it.** The mismatch count is a metric and alerts above zero. Each class of mismatch has a test that reproduces its cause.
+
+<Fragment slot="followups">
+
+- **Why an `unknown` status?** A timeout tells you nothing about whether the payment happened. Recording it as failed causes double charges when the user retries.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Problem | Pattern |
+|---|---|
+| Retry repeats a side effect | Deterministic idempotency key, recorded with a unique constraint, passed to the provider |
+| Client retries | `Idempotency-Key` header, stored response, request-hash check |
+| DB write + publish | Transactional outbox + deduplicating consumers |
+| Webhooks | Verify, store by event ID, ack fast, process async, version or re-fetch |
+| Multi-step failure | Saga / state machine, idempotent steps, compensations, reversible steps first |
+| Retry storm | Backoff + jitter, retry budget, one retrying layer, circuit breaker |
+| Drift with an external system | Reconciliation job, `unknown` status, auto-heal plus human queue |

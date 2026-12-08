@@ -1,0 +1,247 @@
+---
+title: Auth and application security
+part: Security & tenancy
+order: 14
+level: advanced
+summary: JWT validation flaws, storing customers' OAuth tokens and API secrets, an IDOR found by a researcher, a secret leaked in a repository, SSRF through a user-supplied URL, a compromised npm dependency, credential stuffing on login, and an internal service trusted too much.
+---
+
+Most real breaches aren't clever cryptography attacks. They're a missing ownership check, a secret in a repository, an over-trusted internal call, or a server fetching a URL it shouldn't. These scenarios are about the security mistakes that show up again and again in production Node services, and what a mature response looks like, both the fix and the incident handling.
+
+<Callout type="note" title="Core idea">
+  **Verify everything at every boundary, give everything the least privilege, and assume a secret will leak.** Authorization is checked on the object, not just the route. Secrets live in a manager and rotate. Outgoing requests to user-supplied URLs are filtered.
+</Callout>
+
+## Scenarios
+
+### 1. Validating a JWT correctly
+
+<Scenario
+  question="Reviewing a service, you find it validates JWTs with `jwt.decode(token)` and checks `payload.exp`. Another service verifies the signature but accepts any algorithm. What's wrong, and what does correct validation look like?"
+  difficulty="core"
+  common
+  tags={['jwt', 'authentication']}
+  see={[['/sec/jwt-and-sessions/', 'JWT and sessions'], ['/sec/oauth-oidc/', 'OAuth and OIDC']]}
+>
+
+**What's going on.** `decode` doesn't verify anything: anyone can craft a token with any claims. Accepting any algorithm allows `alg: none` or the **algorithm confusion** attack (an RS256 public key used as an HS256 secret, so an attacker signs tokens with the *public* key).
+
+**The fix.** Use `jwt.verify` (or `jose`'s `jwtVerify`) with:
+- An **explicit algorithm allow-list** (`['RS256']` or `['ES256']`).
+- Keys from the issuer's **JWKS** endpoint, cached, selected by `kid`, refreshed on unknown `kid` (with a rate limit).
+- **Issuer** (`iss`) and **audience** (`aud`) checks, so a token for another service or tenant isn't accepted.
+- `exp` and `nbf` with small clock tolerance.
+- Short-lived access tokens (5–15 minutes) plus refresh tokens. For revocation, a short lifetime, a denylist by `jti` for emergencies, or session checks for sensitive actions.
+- Authorisation still happens on every request. A valid token is identity, not permission.
+
+**How you'd prove it.** Tests with forged tokens (`alg: none`, wrong audience, wrong issuer, expired, HS256 signed with the public key) all get 401.
+
+<Fragment slot="followups">
+
+- **JWT or opaque session token?** Opaque tokens with server-side sessions revoke instantly. JWTs avoid a lookup but are hard to revoke. Many systems use opaque tokens at the edge and JWTs internally.
+
+</Fragment>
+</Scenario>
+
+### 2. Storing customers' OAuth tokens and secrets
+
+<Scenario
+  question="Your product connects to customers' accounts in other systems and stores their OAuth refresh tokens and API keys. A breach of your database must not hand attackers access to every customer's systems. How do you store and use these secrets?"
+  difficulty="hard"
+  common
+  tags={['secrets', 'kms', 'oauth']}
+  see={[['/sec/secrets-and-cloud-security/', 'Secrets and cloud security'], ['/sec/cryptography-and-tls/', 'Cryptography and TLS']]}
+>
+
+**What's going on.** These are credentials to *other* systems. Plaintext in a DB column means a SQL injection, a leaked backup or a stolen replica gives attackers everything.
+
+**The fix.**
+- **Envelope encryption:** encrypt each secret with a data key; the data key is encrypted with a KMS key that only the token service's IAM role can use. The DB holds ciphertext only. A DB dump without KMS access is useless.
+- **Isolate access:** a small token service is the only component that can decrypt. Other services ask it for a short-lived access token for a specific connection, and every decrypt is audited.
+- **Least privilege:** request the narrowest OAuth scopes. Use per-customer connections, never one master credential.
+- **Never log tokens.** Redact them in logs, traces and error reports (they often leak through HTTP client debug logs).
+- Rotate refresh tokens when the provider supports it. Support customer-initiated revocation, and react to revocation by the provider.
+
+**How you'd prove it.** A DB snapshot test shows no plaintext secrets (scan for token patterns). KMS decrypt calls come from one role only (CloudTrail). Log scanners find no token patterns.
+
+<Fragment slot="followups">
+
+- **Hash or encrypt?** Hash things you only need to compare (your own API keys issued to customers). Encrypt things you must use (their tokens).
+
+</Fragment>
+</Scenario>
+
+### 3. A researcher found an IDOR
+
+<Scenario
+  question="A security researcher reports that changing the ID in `GET /api/invoices/18734` returns other customers' invoices. You're logged in, so authentication works. How do you fix this one and find the others like it?"
+  difficulty="core"
+  tags={['authorization', 'idor', 'owasp']}
+  see={[['/sec/authorization/', 'Authorization'], ['/sec/owasp-top-10/', 'OWASP Top 10']]}
+>
+
+**What's going on.** **Insecure direct object reference** (Broken Object Level Authorization, the top item on the OWASP API Top 10). The handler checks that the user is logged in but loads the invoice by ID without checking that it belongs to the user's tenant or that the user may see it.
+
+**The fix.**
+- **Immediate:** scope the query (`WHERE id = $1 AND tenant_id = $tenant`), and return **404** for objects that aren't yours (not 403, which confirms existence). Check the logs for exploitation (sequential ID access by one user), and follow the incident process.
+- **Systemic:** route all data access through tenant-scoped repositories and add RLS, so a missing check fails closed. Add a policy layer (`can(user, 'read', invoice)`) for in-tenant permissions.
+- **Find the others:** grep for queries by ID without a tenant filter. Add an automated authorisation test suite that, for every endpoint, tries another tenant's object IDs and expects 404.
+- Use non-guessable IDs (UUIDs) as defence in depth, not as the fix.
+
+**How you'd prove it.** The cross-tenant test suite runs in CI for every endpoint. Thank and reward the researcher, and publish an advisory if data was exposed.
+
+<Fragment slot="followups">
+
+- **Why are UUIDs not a fix?** IDs leak through URLs, logs, emails and referrers. Obscurity delays an attack but doesn't prevent it.
+
+</Fragment>
+</Scenario>
+
+### 4. A secret was pushed to a repository
+
+<Scenario
+  question="A developer committed a `.env` file with the production database password and a third-party API key to a public GitHub repository. It was there for 20 minutes before they deleted it. What do you do?"
+  difficulty="core"
+  common
+  tags={['secrets', 'incident']}
+  see={[['/sec/secrets-and-cloud-security/', 'Secrets and cloud security']]}
+>
+
+**What's going on.** Assume it's compromised. Bots scan public GitHub for secrets within seconds. Deleting the file or rewriting history doesn't help: forks, caches and clones may already have it.
+
+**The fix.**
+1. **Rotate immediately:** change the DB password and revoke and reissue the API key. Rotation is the fix, not deletion.
+2. **Investigate:** DB connection logs and the third-party API's usage logs for the exposure window and since, looking for unknown IPs or unusual queries.
+3. Clean history afterwards (for hygiene, not security).
+4. **Prevent:** secrets come from a secrets manager (or are injected at runtime), never from files in the repository; `.env` in `.gitignore`; pre-commit secret scanning (gitleaks) and GitHub push protection; and the production DB isn't reachable from the internet anyway (private subnets, IAM auth).
+5. Blameless postmortem: why was a production secret on a laptop at all?
+
+**How you'd prove it.** The old credentials fail. Access logs show no misuse (or you scope and report the incident if there was). Push protection blocks a test secret.
+
+<Fragment slot="followups">
+
+- **Why should production secrets never be on developer machines?** Least privilege: developers use non-production credentials, and production access goes through audited, short-lived sessions.
+
+</Fragment>
+</Scenario>
+
+### 5. SSRF through a 'fetch this URL' feature
+
+<Scenario
+  question="Users can give a URL for their avatar (or a webhook), and your server fetches it. A pentester used it to read `http://169.254.169.254/latest/meta-data/` and got your cloud credentials. Explain the attack and the fix."
+  difficulty="hard"
+  tags={['ssrf', 'aws', 'owasp']}
+  see={[['/sec/owasp-top-10/', 'OWASP Top 10'], ['/aws/iam/', 'IAM']]}
+>
+
+**What's going on.** **Server-side request forgery.** The server fetches whatever URL it's given, from inside your network, so the attacker can reach things only the server can reach: the cloud metadata service (instance credentials), internal admin APIs, databases, `localhost` services.
+
+**The fix.**
+- **Validate the destination after DNS resolution:** resolve the hostname and reject private, loopback, link-local (`169.254.0.0/16`), and IPv6 equivalents. Then **connect to the IP you checked** (a custom `lookup` in the HTTP agent), otherwise a **DNS rebinding** attack returns a public IP for the check and a private one for the fetch. Re-check on redirects, or disable redirects.
+- Allow only `https` (and maybe `http`) schemes and standard ports. Set size limits and timeouts.
+- **IMDSv2 required** (session token with a PUT, hop limit 1), so a simple GET-based SSRF can't fetch credentials. Give the role minimal permissions.
+- Do the fetching from an **isolated egress service** with no access to the internal network.
+
+**How you'd prove it.** Tests try private IPs, metadata IPs, IPv6 tricks (`[::ffff:169.254.169.254]`), decimal IP encodings, redirects to internal hosts, and DNS rebinding, and all are rejected. IMDSv1 is disabled across the account (an AWS Config rule).
+
+<Fragment slot="followups">
+
+- **Why is an allow-list of domains better when possible?** It limits the destination set instead of trying to enumerate every bad one.
+
+</Fragment>
+</Scenario>
+
+### 6. A compromised dependency
+
+<Scenario
+  question="A popular npm package you depend on transitively was compromised: a malicious version stole environment variables during `npm install` and at runtime. It was published 6 hours ago. What do you do now, and what would have reduced the risk?"
+  difficulty="hard"
+  tags={['supply-chain', 'npm']}
+  see={[['/node/npm-and-supply-chain/', 'npm and supply chain']]}
+>
+
+**What's going on.** A supply-chain attack. Install scripts run with the permissions of whoever runs `npm install` (developer laptops, CI with deploy credentials). At runtime the package has the same access as your service. Lockfiles only protect you if nothing resolved the new version.
+
+**The fix.**
+- **Now:** check lockfiles across repositories and the builds in the window (`npm ls <pkg>`, SBOMs) to see if the bad version was installed anywhere, including CI and developer machines. If it was: treat **every secret that environment could read as leaked** and rotate (CI tokens, cloud credentials, npm tokens, `.env` contents). Rebuild from clean lockfiles, pinned to a known-good version, and look for signs of use of the stolen credentials.
+- **Reduce risk next time:**
+  - `npm ci` with a committed lockfile everywhere. Use dependency updates through reviewed PRs (Renovate/Dependabot) with a **minimum release age** (do not adopt versions less than a few days old).
+  - Disable install scripts by default (`ignore-scripts`) and allow them per package.
+  - CI with least-privilege, short-lived credentials (OIDC to the cloud, no long-lived keys). Build steps separated from deploy steps.
+  - Runtime least privilege: the service's IAM role can do only what it needs, and egress is restricted.
+  - An SBOM per build and alerts from advisories (npm audit, Socket, Snyk).
+
+**How you'd prove it.** The SBOM shows which builds contained the version. Rotated credentials are confirmed. A policy check in CI blocks versions younger than the minimum age.
+
+<Fragment slot="followups">
+
+- **Why does a minimum release age help?** Most malicious versions are detected and removed within hours or days of publication.
+
+</Fragment>
+</Scenario>
+
+### 7. Credential stuffing on the login endpoint
+
+<Scenario
+  question="Login traffic jumped 50× overnight, from thousands of IPs, with a 0.5% success rate. Customers report account takeovers. What's happening and how do you respond?"
+  difficulty="hard"
+  tags={['authentication', 'bots', 'waf']}
+  see={[['/aws/waf-and-shield/', 'WAF and Shield'], ['/sec/authentication/', 'Authentication']]}
+>
+
+**What's going on.** **Credential stuffing:** attackers replay username/password pairs leaked from other sites. Spread over many IPs, per-IP limits barely trigger. 0.5% success on millions of attempts is thousands of taken-over accounts.
+
+**The fix.**
+- **Immediate:** WAF rate-based rules on the login path, bot control or challenge (CAPTCHA) for suspicious traffic, and block known-bad IP reputation lists. Force password resets and revoke sessions for the accounts that logged in successfully from the attacking traffic. Notify those users.
+- **Rate limit by account as well as IP**, with exponential delays per account. Don't reveal whether the username exists.
+- **MFA** (at least for risky logins: new device, new location). Check passwords against breached-password lists at sign-up and change (Have I Been Pwned's k-anonymity API).
+- Monitor the login success ratio and new-device logins as security signals.
+
+**How you'd prove it.** Failed login volume drops at the edge. The account-takeover rate (password resets after suspicious logins) returns to baseline. The alert on the login failure ratio fires in a replay test.
+
+<Fragment slot="followups">
+
+- **Why is per-IP rate limiting weak here?** Residential proxy networks give attackers thousands of IPs, each sending only a few attempts.
+
+</Fragment>
+</Scenario>
+
+### 8. The internal service everyone trusts
+
+<Scenario
+  question="Internal services call each other over plain HTTP inside the VPC with no authentication, because 'it's internal'. An attacker got remote code execution in a low-value image-resizing service. What can they reach, and how should service-to-service auth work?"
+  difficulty="staff"
+  tags={['zero-trust', 'mtls', 'service-auth']}
+  see={[['/sec/security-fundamentals/', 'Security fundamentals'], ['/k8s/networking/', 'Kubernetes networking']]}
+>
+
+**What's going on.** A flat, trusted network means compromising any one service gives the attacker every other service's API: the billing service, the user service, admin endpoints. The perimeter was the only defence.
+
+**The fix.**
+- **Authenticate every call:** mTLS between services (a service mesh like Istio or Linkerd issues and rotates certificates automatically), or signed short-lived service tokens (workload identity, JWTs with the calling service as the subject).
+- **Authorise per caller:** the billing service accepts calls only from the services that should call it, and only for the operations they need.
+- **Network policies:** default-deny Kubernetes NetworkPolicies (or security groups) so the image resizer can reach only what it needs (S3, nothing else).
+- **Propagate the end-user context** (a token with the user and tenant), so downstream services can enforce user-level permissions instead of trusting any internal caller fully.
+- Least-privilege IAM per workload (IRSA / Pod Identity), not a shared node role.
+
+**How you'd prove it.** From a test pod with the resizer's identity, calls to billing are denied at both the network and application layers. The mesh dashboard shows 100% mTLS.
+
+<Fragment slot="followups">
+
+- **What's zero trust in one sentence?** Network location grants nothing. Every request is authenticated and authorised on its own.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Issue | Fix |
+|---|---|
+| JWT checks | `verify` with algorithm allow-list, JWKS by `kid`, `iss`, `aud`, `exp`, short lifetime |
+| Stored third-party secrets | Envelope encryption with KMS, an isolated token service, no logging, narrow scopes |
+| IDOR | Scope by tenant/owner in every query, 404, RLS, cross-tenant test suite |
+| Leaked secret | Rotate first, investigate logs, secret scanning and push protection |
+| SSRF | Resolve and check IP, connect to the checked IP, IMDSv2, isolated egress |
+| Compromised package | Rotate everything it could read; lockfiles, minimum release age, no install scripts, OIDC in CI |
+| Credential stuffing | WAF + bot control, per-account limits, MFA, breached-password checks |
+| Trusted internal network | mTLS / workload identity, per-caller authorisation, default-deny network policies |

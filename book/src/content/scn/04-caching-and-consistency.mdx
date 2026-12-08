@@ -1,0 +1,235 @@
+---
+title: Caching and consistency
+part: Data
+order: 4
+level: advanced
+summary: Stale reads after writes, cache stampedes, a cross-tenant cache leak, Redis running out of memory, a cache that made p99 worse, caching permission checks, and hot keys that overload one Redis shard.
+---
+
+A cache is a second copy of the truth that's allowed to be wrong for a while. Every caching scenario is about controlling *how wrong* and *for how long*, and about what happens when the cache is empty, full, slow or shared by mistake.
+
+<Callout type="note" title="Core idea">
+  Decide the **staleness budget** first, then pick the strategy: invalidate on write, short TTL, or versioned keys. Design for the empty cache (stampede) and the down cache (fallback), and put the tenant in every key.
+</Callout>
+
+## Scenarios
+
+### 1. Stale data after an update
+
+<Scenario
+  question="Product prices are cached in Redis for 10 minutes. After an admin changes a price, customers keep seeing the old price, sometimes for longer than 10 minutes. Fix it."
+  difficulty="core"
+  common
+  tags={['redis', 'invalidation']}
+  see={[['/sd/caching/', 'Caching'], ['/db/redis/', 'Redis']]}
+>
+
+**What's going on.** Cache-aside with only TTL expiry, plus a race: a reader misses, loads the *old* price from the DB, then the admin's update commits and deletes the key, and *then* the slow reader writes the old value back, which lives for another full TTL. Other layers (a CDN, an in-process LRU on each pod, the browser) may also hold copies.
+
+**The fix.**
+- On write: update the DB, then **delete** the key (don't write the new value from the writer, which races with other writers).
+- Close the race: a short **delayed second delete** (delete again a second later), or **versioned keys** (`price:{id}:v{version}`), where the version comes from the row so an old value can never be read under the new key.
+- For guaranteed propagation: drive invalidation from the database change stream (CDC or outbox event → invalidate), so every writer path is covered, including scripts and other services.
+- Cap TTLs for volatile data and list **every** cache layer (CDN `Cache-Control`, per-pod memory) in the invalidation plan.
+
+**How you'd prove it.** A test that interleaves a slow read with a write (inject a delay) and asserts the cache ends up with the new value. In production, a sampled check compares cache values against the DB and graphs the mismatch rate.
+
+<Fragment slot="followups">
+
+- **Write-through instead?** It keeps the cache warm but still needs ordering care with concurrent writers.
+- **How stale is acceptable?** Ask. A price at checkout must be read from the DB. A product listing can be a minute old.
+
+</Fragment>
+</Scenario>
+
+### 2. A popular key expires and the DB falls over
+
+<Scenario
+  question="The homepage config is cached with a 60-second TTL. Every minute, the DB CPU spikes to 100% for a few seconds and latency jumps. What is happening and how do you prevent it?"
+  difficulty="hard"
+  common
+  tags={['redis', 'stampede']}
+  see={[['/sd/caching/', 'Caching']]}
+>
+
+**What's going on.** A **cache stampede** (thundering herd). When the hot key expires, every in-flight request misses at the same moment and all of them run the expensive query in parallel.
+
+**The fix.** Any of these, often combined:
+- **Single flight / request coalescing:** inside each process, only one in-flight load per key and other callers await the same promise. Across pods, a short Redis lock (`SET key:lock NX PX 5000`) so only one pod rebuilds while the others serve stale data or wait briefly.
+- **Stale-while-revalidate:** store the value with a soft expiry. After it passes, serve the stale value and refresh in the background. Only the hard expiry forces a synchronous load.
+- **Early probabilistic refresh:** each reader refreshes slightly before expiry with a probability that rises as expiry nears, so one request refreshes ahead of the herd.
+- **Jitter** TTLs so many keys don't expire together.
+
+**How you'd prove it.** Count DB loads per key-expiry event (it should be 1). A load test with 1,000 concurrent readers across a forced expiry shows no DB spike.
+
+<Fragment slot="followups">
+
+- **In-process single flight in Node?** A `Map<key, Promise>`: the first caller stores the promise, the others await it, and the entry is deleted when it settles.
+
+</Fragment>
+</Scenario>
+
+### 3. A user saw another tenant's data in the cache
+
+<Scenario
+  question="A support ticket says a user saw another company's dashboard numbers for a few seconds. The DB queries are tenant-filtered. The dashboard response is cached. Find the bug and the fix."
+  difficulty="hard"
+  tags={['multi-tenancy', 'security', 'cache']}
+  see={[['/sec/authorization/', 'Authorization']]}
+>
+
+**What's going on.** The cache key doesn't include the tenant (or the user and permissions). For example `dashboard:summary`, or a key built from only the URL path. The first request after expiry populates it for its own tenant, and everyone else gets that copy until it expires. The same bug appears at the HTTP layer: a CDN or proxy caching a response that depends on the `Authorization` header without `Cache-Control: private` or `Vary`.
+
+**The fix.**
+- **Build keys in one place** with a helper that requires the tenant (and user or role when the response is personalised): `cacheKey(ctx, 'dashboard', params)` where `ctx` comes from the request's tenant context. No raw string keys.
+- Mark authenticated responses `Cache-Control: private, no-store` (or explicitly `Vary` on the auth-relevant headers) so shared caches never store them.
+- Treat it as a security incident: flush the cache, find the affected window from logs, and notify according to your process.
+
+**How you'd prove it.** A test that requests the same endpoint as two tenants in sequence and asserts that each gets its own data. A lint or code check that forbids string-literal cache keys. Response headers are checked in an end-to-end test.
+
+<Fragment slot="followups">
+
+- **Per-tenant key prefixes help with what else?** Invalidating or purging one tenant's data (deletion, migration) becomes one prefix scan.
+
+</Fragment>
+</Scenario>
+
+### 4. Redis ran out of memory
+
+<Scenario
+  question="Redis hit its memory limit at peak. Some writes started failing with OOM errors, sessions disappeared for some users, and the queue built on Redis lost jobs. What went wrong in the design, and how do you fix it?"
+  difficulty="hard"
+  tags={['redis', 'capacity']}
+  see={[['/db/redis/', 'Redis']]}
+>
+
+**What's going on.** Three different kinds of data shared one Redis with one eviction policy. With `noeviction`, writes fail when memory is full. With `allkeys-lru`, Redis evicts **anything**, including sessions and queue data that aren't cache and can't be recomputed. Usual growth causes: keys with no TTL, unbounded lists or sets, or big values (whole API responses).
+
+**The fix.**
+- **Separate by durability:** a cache instance (`allkeys-lru` or `allkeys-lfu`, every key with a TTL) and a data instance for sessions and queues (`noeviction`, persistence on, alarms well below the limit). Mixing them means one eviction policy is wrong for half of the data.
+- Find the memory hogs: `redis-cli --bigkeys`, `MEMORY USAGE`, and sample keys without a TTL.
+- Bound everything: TTL on every cache key, cap lists (`LTRIM`), compress big values or don't cache them.
+
+**How you'd prove it.** Alarms on `used_memory` against `maxmemory`, on the eviction rate on the cache instance, and on *any* eviction on the data instance. A test asserts that every cache write has a TTL.
+
+<Fragment slot="followups">
+
+- **LRU or LFU?** LFU keeps frequently used keys even if they weren't touched in the last second, which is better for a stable hot set.
+
+</Fragment>
+</Scenario>
+
+### 5. The cache made p99 worse
+
+<Scenario
+  question="You added Redis caching to an endpoint. Average latency improved, but p99 got worse, and when Redis had a 30-second blip the whole API went down. Why, and what should the client side look like?"
+  difficulty="hard"
+  tags={['redis', 'resilience', 'node']}
+  see={[['/sd/resilience-patterns/', 'Resilience patterns']]}
+>
+
+**What's going on.** The cache became a **hard dependency**. The client probably has long or default timeouts and retries, so when Redis is slow, every request waits for the Redis timeout *before* falling back to the DB (worse p99). When Redis is down, requests hang or fail instead of skipping the cache. Large values serialised with `JSON.stringify` on the event loop can also add CPU time to every request.
+
+**The fix.**
+- **Tight timeouts** on cache calls (a few ms to tens of ms), much shorter than the DB call they replace. No retries on cache reads.
+- **Fail open:** on cache error or timeout, go to the source. Use a **circuit breaker** around Redis so that during an outage you skip the cache entirely instead of paying a timeout each time.
+- Protect the DB in fail-open mode with a concurrency limit, because the cache was absorbing that load.
+- Keep values small, and watch event-loop time spent serialising them.
+
+**How you'd prove it.** A chaos test pauses Redis (or adds 500 ms latency) under load: the API stays up with p99 bounded by the DB path, and the breaker-open metric fires.
+
+<Fragment slot="followups">
+
+- **Should the DB be able to take the full load?** If it can't, the cache is really capacity, not optimisation, and it needs to be treated as critical infrastructure (replication, failover).
+
+</Fragment>
+</Scenario>
+
+### 6. Caching permission checks
+
+<Scenario
+  question="Permission checks call the auth service on every request and it's your top latency cost. You want to cache them. What do you cache, for how long, and what about revocation?"
+  difficulty="staff"
+  tags={['authorization', 'cache', 'security']}
+  see={[['/sec/authorization/', 'Authorization'], ['/sec/jwt-and-sessions/', 'JWT and sessions']]}
+>
+
+**What's going on.** It's a trade-off between latency and how fast a revoked permission stops working. A 10-minute cache means a fired employee keeps access for 10 minutes. That may be fine for "read dashboard" and unacceptable for "export all data".
+
+**The fix.**
+- Cache **decisions** (or the role/permission set) per `(tenant, user, resource-type)` with a short TTL (30–60 s), in process with a small LRU.
+- **Push invalidation:** the auth service publishes `permissions.changed` events (user, tenant) and services drop those keys immediately. The TTL is the backstop if an event is lost.
+- **Tier by risk:** high-risk actions (admin, export, payments) skip the cache or re-check.
+- Never cache a **deny** for long (it causes lockouts after a grant), and fail closed for writes if the auth service is down.
+
+**How you'd prove it.** A test revokes a role and asserts the next request is denied within the agreed window. A metric records time from revocation to enforcement.
+
+<Fragment slot="followups">
+
+- **Why not put permissions in the JWT?** Same staleness problem, bound by token lifetime, plus token size. It's fine for coarse roles with short-lived tokens.
+
+</Fragment>
+</Scenario>
+
+### 7. One key melts one Redis shard
+
+<Scenario
+  question="You run Redis Cluster with 6 shards. During a flash sale, one shard sits at 100% CPU while the others are idle, and latency for unrelated keys on that shard explodes. Why, and what do you do?"
+  difficulty="staff"
+  tags={['redis', 'hot-key', 'sharding']}
+  see={[['/sd/consistent-hashing/', 'Consistent hashing'], ['/db/redis/', 'Redis']]}
+>
+
+**What's going on.** A **hot key**. Keys are hashed to slots, so one very popular key (the sale product, a global counter, a big rate-limit bucket) sends all its traffic to a single shard, and Redis runs commands on one thread. More shards don't help with one key.
+
+**The fix.**
+- **Local cache in front:** a tiny in-process cache (1–5 s TTL) for the hot read keys, so each pod hits Redis at most once per second for them.
+- **Split the key:** replicate it as `product:42:{0..N}`, read a random copy and write all copies; or shard a counter into N sub-keys and sum.
+- Read from replicas for that key, if staleness is OK.
+- Find hot keys before the sale: `redis-cli --hotkeys` (with LFU) or client-side metrics per key prefix.
+
+**How you'd prove it.** Per-shard CPU is balanced in a sale rehearsal load test. Redis calls per request for the hot key drop by the local-cache hit rate.
+
+<Fragment slot="followups">
+
+- **Big key vs hot key?** A big key (a 50 MB hash) blocks Redis during operations on it. A hot key is small but requested constantly. Both pin one shard.
+
+</Fragment>
+</Scenario>
+
+### 8. Invalidating a list after one item changes
+
+<Scenario
+  question="You cache paginated lists (`/products?category=shoes&page=3&sort=price`) as well as single products. When one product changes, which cached lists do you invalidate, and how, without scanning all of Redis?"
+  difficulty="hard"
+  tags={['cache', 'invalidation', 'api']}
+  see={[['/api/http-caching/', 'HTTP caching']]}
+>
+
+**What's going on.** The list keys are a combinatorial explosion of filters, pages and sorts. You can't compute which ones contain the product, and `KEYS`/`SCAN` over Redis in the request path is too slow and blocks Redis.
+
+**The fix.**
+- **Generation (namespace) keys:** store a version number per category (`catalog:shoes:gen = 17`) and include it in every list key (`list:shoes:g17:page3:price`). On a product change, `INCR` the generation. All old list keys become unreachable instantly and expire on their own TTL. One write invalidates thousands of keys.
+- **Cache IDs, not objects:** cache the list of IDs per query (short TTL) and hydrate the products from their own per-item cache, which is invalidated precisely. Price changes then show up in lists immediately.
+- At the HTTP layer: CDN **surrogate keys / cache tags**, then purge by tag.
+
+**How you'd prove it.** A test changes one product and asserts that every list containing it shows the new value on the next read, with exactly one Redis write for the invalidation.
+
+<Fragment slot="followups">
+
+- **Cost of generation keys?** One extra Redis read per request (often cached locally for a second) and orphaned keys until their TTL.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Problem | Fix |
+|---|---|
+| Stale after write | Delete on write, versioned keys, CDC-driven invalidation |
+| Stampede | Single flight, lock + serve stale, early refresh, TTL jitter |
+| Cross-tenant leak | Key helper that requires tenant context; `Cache-Control: private` |
+| Redis OOM | Split cache from data, TTL on everything, find big keys |
+| Cache outage takes API down | Tight timeouts, fail open, circuit breaker, protect DB |
+| Hot key | Local cache, key replication, counter sharding |
+| List invalidation | Generation keys, cache IDs + hydrate, CDN cache tags |

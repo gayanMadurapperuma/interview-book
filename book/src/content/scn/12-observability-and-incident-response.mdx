@@ -1,0 +1,215 @@
+---
+title: Observability and incident response
+part: Scale & reliability
+order: 12
+level: advanced
+summary: Intermittent errors you can't reproduce, what to alert on, the first 15 minutes of an incident, traces that break at a queue, logging that costs more than the service, an alert nobody trusts, and writing a postmortem that prevents the next one.
+---
+
+Every other chapter ends with "and how would you prove it?" This one is about the tools that make that possible: logs, metrics and traces that let you answer **questions you didn't plan to ask**, alerts that fire on user pain rather than noise, and an incident process that fixes things fast and then learns from them.
+
+<Callout type="note" title="Core idea">
+  **Correlate everything** (request ID, trace ID, tenant, version on every signal), **alert on symptoms users feel** (SLO burn), and debug from symptom to cause by narrowing dimensions.
+</Callout>
+
+## Scenarios
+
+### 1. An intermittent error you can't reproduce
+
+<Scenario
+  question="A customer reports that about one in fifty requests to an endpoint fails with a generic 500. You can't reproduce it locally or in staging. How do you investigate?"
+  difficulty="core"
+  common
+  tags={['debugging', 'logging', 'tracing']}
+  see={[['/aws/observability-security-ops/', 'Observability, security and ops']]}
+>
+
+**What's going on.** "Intermittent" usually means it depends on a dimension you aren't looking at: one pod or AZ, one version during a canary, one tenant's data shape, a timeout on one dependency, a race between two requests, or a specific input.
+
+**The fix.**
+1. Get an example: the customer's timestamp or, better, the **request ID** you return in a response header. Find that request in the logs and its trace.
+2. **Slice the errors by dimension:** pod, AZ, version, tenant, endpoint, input size. If all failures come from one pod, it's that pod. If from one tenant, it's their data.
+3. Read the trace: which span failed? A timeout to a dependency, a pool acquisition timeout, a DB error code (serialisation failure, deadlock)?
+4. Compare with change events: deploys, config changes, infrastructure events, a dependency's status page.
+5. If logs lack the detail, add structured context (error cause chain, inputs' shapes not values), deploy, and wait for the next occurrence.
+
+**How you'd prove it.** Root cause confirmed by a test that reproduces it (for example a forced timeout or the tenant's data shape), and the error rate for that endpoint drops to zero after the fix.
+
+<Fragment slot="followups">
+
+- **What makes this fast next time?** Structured JSON logs with request ID, trace ID, tenant and version on every line, and errors logged with their full cause chain (`new Error(msg, { cause })`).
+
+</Fragment>
+</Scenario>
+
+### 2. What do you alert on?
+
+<Scenario
+  question="You're the first backend engineer on a new team. The Node service has no monitoring. What do you measure, and what do you page someone for at 3 a.m.?"
+  difficulty="core"
+  common
+  tags={['monitoring', 'slo', 'alerts']}
+  see={[['/sd/slo-sla/', 'SLOs and SLAs']]}
+>
+
+**What's going on.** Measuring is cheap, but paging is expensive. Alerts on causes (CPU 80%) fire constantly without user impact. Alerts on symptoms (users failing) are what matter at 3 a.m.
+
+**The fix.**
+- **Measure (dashboards):** RED per endpoint (Rate, Errors, Duration p50/p95/p99), saturation (event-loop delay, heap and RSS, CPU, DB pool in-use and wait time), dependencies (latency and errors per downstream), and async work (queue depth, **oldest message age**, DLQ size, job failures).
+- **Page only on user impact:** SLO-based alerts on error budget burn rate (for example "at this rate we use 2% of the monthly budget in an hour"), plus a few hard signals (queue age above the SLO, DLQ growing fast, certificate expiring).
+- **Ticket, don't page,** for slow-burning cause metrics (disk 80%, memory growth trend).
+- Each alert has a runbook link and an owner.
+
+**How you'd prove it.** Track pages per week and the percentage that were actionable. Every user-visible incident should have been caught by an alert before a customer reported it.
+
+<Fragment slot="followups">
+
+- **Why burn rate instead of a fixed error threshold?** It scales with traffic and catches both fast, severe incidents and slow leaks, using two windows (short and long).
+
+</Fragment>
+</Scenario>
+
+### 3. The first 15 minutes of an incident
+
+<Scenario
+  question="You're on call. An alert fires: checkout error rate is 30% and rising. Walk me through what you do in the first 15 minutes."
+  difficulty="hard"
+  common
+  tags={['incident', 'on-call']}
+>
+
+**What's going on.** The priority is restoring service, not finding the root cause. Most incidents are caused by a change, so the fastest mitigation is usually undoing the change.
+
+**The fix.**
+1. **Acknowledge and declare:** open an incident channel, say who is incident commander (you, until someone takes over), and post a status update early.
+2. **Assess impact:** which users, regions, tenants? How bad? Is it getting worse?
+3. **What changed?** Deploys, flag flips, config, infrastructure, dependency status, traffic shape. If a deploy happened in the window: **roll back now**, investigate later.
+4. **Mitigate:** roll back, flip the flag off, fail over, scale up, shed load, or block the abusive traffic, whichever is fastest and safe.
+5. **Communicate** on a fixed cadence (every 15–30 minutes) to stakeholders and the status page, even if the update is "still investigating".
+6. Bring in help early, and write a timeline as you go.
+7. Once stable: confirm recovery with metrics, then hand over to the postmortem.
+
+**How you'd prove it.** Time to mitigate is measured per incident. The timeline is written as it happens, not reconstructed afterwards.
+
+<Fragment slot="followups">
+
+- **What if rolling back isn't possible (a migration ran)?** Fix forward with the smallest change, or disable the feature with a flag.
+
+</Fragment>
+</Scenario>
+
+### 4. Traces break at the queue
+
+<Scenario
+  question="Distributed tracing works well for HTTP calls, but traces stop at the message queue. When a background job fails, you can't connect it to the user request that caused it. Fix it."
+  difficulty="hard"
+  tags={['tracing', 'opentelemetry', 'queues']}
+  see={[['/sd/messaging/', 'Messaging']]}
+>
+
+**What's going on.** HTTP instrumentation propagates trace context automatically in headers. Messages need the context **in the message**, and the consumer needs to extract it. Many queue clients aren't auto-instrumented, or the context is lost when jobs are re-enqueued.
+
+**The fix.**
+- When publishing, **inject** the W3C `traceparent` (plus tenant and request ID) into message attributes or headers, via OpenTelemetry's propagation API.
+- When consuming, **extract** it and start a consumer span. For async work, a span **link** to the producer is often better than a parent/child relationship, because the job may run much later or batch many messages.
+- Include the same context in the outbox row, so it survives the relay.
+- Use `AsyncLocalStorage`-based context (OpenTelemetry does this in Node) so logs in the job automatically carry the trace ID.
+
+**How you'd prove it.** One trace view shows the request, the publish, and the job that processed it. A failed job's logs link to the original request.
+
+<Fragment slot="followups">
+
+- **Sampling problem?** If the request trace was sampled out, the job's trace is orphaned. Use tail-based sampling that keeps traces with errors.
+
+</Fragment>
+</Scenario>
+
+### 5. Logs cost more than the service
+
+<Scenario
+  question="Your logging bill is now higher than your compute bill, and searching logs during incidents is slow. Every request logs the full request and response bodies at info level. How do you fix the cost without losing the ability to debug?"
+  difficulty="core"
+  tags={['logging', 'cost']}
+>
+
+**What's going on.** Too much volume of low-value data: full bodies on every request (also a privacy risk), debug logs at info level, duplicated logs across layers, high-cardinality noise. And logs are being used for things metrics do better (counting requests).
+
+**The fix.**
+- **Metrics for counting, logs for events.** Replace "request received/completed" log lines with RED metrics. Keep one structured access log line per request with the key fields.
+- **Drop bodies** (and redact secrets and personal data). Log their size and shape, or log bodies only for errors, sampled.
+- **Levels with discipline:** debug off by default, switchable per service or tenant at runtime when investigating.
+- **Sampling:** keep all errors and slow requests, sample successful ones (for example 1–10%).
+- **Retention tiers:** hot searchable storage for days, cheap archive (S3) for longer.
+
+**How you'd prove it.** Log volume and cost per million requests drop. Incident drills show the remaining logs and traces still answer the usual questions.
+
+<Fragment slot="followups">
+
+- **Logging personal data?** A GDPR and security problem as well as a cost problem: redact at the logger (pino `redact`), not at each call site.
+
+</Fragment>
+</Scenario>
+
+### 6. An alert nobody trusts
+
+<Scenario
+  question="The on-call channel gets about 40 alerts a day. Most resolve on their own, people mute the channel, and last week a real outage was missed for an hour because its alert was lost in the noise. What do you do?"
+  difficulty="hard"
+  tags={['alerts', 'on-call', 'reliability']}
+  see={[['/sd/slo-sla/', 'SLOs and SLAs']]}
+>
+
+**What's going on.** **Alert fatigue.** Cause-based alerts with tight thresholds, no duration windows, duplicated alerts across services for one incident, and alerts without an owner or action. People learn to ignore them, which is worse than having no alerts.
+
+**The fix.**
+- **Audit every alert** against four questions: did it fire on real user impact? Was there an action? Is the threshold right? Is it a duplicate? Delete or demote the rest to dashboards or tickets.
+- Move paging to **SLO burn-rate** alerts per user journey, with duration windows so short blips don't page.
+- **Group and deduplicate** (one incident, one page) and route by service owner.
+- Review alert quality weekly: count of pages, the percentage that were actionable, and the time to acknowledge.
+
+**How you'd prove it.** Pages per week drop sharply. The actionable percentage rises. A game day confirms the important failure modes still page.
+
+<Fragment slot="followups">
+
+- **What's a good target?** Rule of thumb: a handful of pages per on-call week, each one worth waking up for.
+
+</Fragment>
+</Scenario>
+
+### 7. Writing the postmortem
+
+<Scenario
+  question="After an outage caused by a bad config change, a senior leader asks who made the change. You're writing the postmortem. What goes in it, and how do you make sure it prevents the next incident?"
+  difficulty="core"
+  common
+  tags={['postmortem', 'culture']}
+>
+
+**What's going on.** "Who" is the wrong question. A person could push a bad config because the **system let them**: no validation, no staged rollout, no fast detection. Blame makes people hide information, and that makes the next incident worse.
+
+**The fix.**
+- **Blameless postmortem:** a timeline with timestamps (detection, escalation, mitigation, resolution), impact (users, duration, data, money), root causes **and** contributing factors, and what went well.
+- Ask **why** repeatedly until you reach things the system can change: why could the bad config be applied everywhere at once? Why did detection take 20 minutes?
+- **Action items** that are specific, owned and dated: config validation in CI, progressive config rollout, an alert on the symptom, a runbook step. Prefer automation over "be more careful".
+- Share it widely and track action items to completion.
+
+**How you'd prove it.** Action items are closed on schedule. Repeat incidents with the same root cause are tracked (the target is zero).
+
+<Fragment slot="followups">
+
+- **Time to detect vs time to mitigate?** Measure both. Often detection is where most minutes go, and it's the cheaper one to improve.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Need | Practice |
+|---|---|
+| Debug the unreproducible | Request ID in responses, slice errors by pod/version/tenant, traces, change log |
+| Alerting | RED + saturation dashboards; page on SLO burn; tickets for slow trends |
+| Incident start | Declare, assess, what changed?, roll back first, communicate on a cadence |
+| Async tracing | Inject/extract `traceparent` in messages; span links; tail sampling |
+| Log cost | Metrics for counts, no bodies, sampling, retention tiers, redaction |
+| Alert fatigue | Audit, delete, burn-rate paging, deduplicate, weekly review |
+| Postmortem | Blameless, timeline, contributing factors, owned automated actions |

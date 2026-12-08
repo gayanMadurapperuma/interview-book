@@ -12,8 +12,9 @@ import InterviewAnswer from '../../components/InterviewAnswer.astro';
 import KeyTerms from '../../components/KeyTerms.astro';
 import Output from '../../components/Output.astro';
 import DemoLink from '../../components/DemoLink.astro';
+import Scenario from '../../components/Scenario.astro';
 
-const mdxComponents = { Diagram, Callout, Analogy, InterviewAnswer, KeyTerms, Output, DemoLink };
+const mdxComponents = { Diagram, Callout, Analogy, InterviewAnswer, KeyTerms, Output, DemoLink, Scenario };
 
 export async function getStaticPaths() {
   const all = await allChapters();
@@ -57,6 +58,9 @@ const href = (c: Chapter) => withBase(`/${subjectOf(c)}/${slugOf(c)}/`);
             <span><b>{minutes} min</b> read</span>
             <span>Level: <b>{entry.data.level}</b></span>
             {demo && <span>Has a <a href={withBase(`/demos/${demo.id}/`)}>live demo</a></span>}
+            {subject === 'scn' && (
+              <button type="button" class="sc-toggle-all" data-pagefind-ignore aria-pressed="false">Show all answers</button>
+            )}
           </div>
           <span data-pagefind-meta="subject" hidden>{s.short}</span>
         </header>
@@ -132,6 +136,15 @@ const href = (c: Chapter) => withBase(`/${subjectOf(c)}/${slugOf(c)}/`);
       }
     }).observe(pager);
   }
+
+  // scenario chapters: show or hide every model answer at once
+  const toggleAll = document.querySelector<HTMLButtonElement>('.sc-toggle-all');
+  toggleAll?.addEventListener('click', () => {
+    const open = toggleAll.getAttribute('aria-pressed') !== 'true';
+    document.querySelectorAll<HTMLDetailsElement>('details.sc-answer').forEach((d) => { d.open = open; });
+    toggleAll.setAttribute('aria-pressed', String(open));
+    toggleAll.textContent = open ? 'Hide all answers' : 'Show all answers';
+  });
 
   // close the mobile drawer when tapping the scrim
   document.body.addEventListener('click', (e) => {

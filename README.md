@@ -16,7 +16,8 @@ A plain-English, animated reference for backend and full-stack interviews. Every
 | VI | APIs | HTTP, REST, GraphQL, gRPC, WebSockets and SSE |
 | VII | Security | authentication, OAuth/OIDC, authorisation, web vulnerabilities, secrets |
 | VIII | Kubernetes | containers, Docker, Kubernetes core, running Node in production |
-| IX | AWS | IAM, VPC, EC2, ECS, EKS, Lambda, S3, RDS, DynamoDB, messaging, a production platform end to end |
+| IX | AWS | IAM, VPC, EC2, ECS, EKS, Lambda, S3, RDS, DynamoDB, messaging, WAF and Shield, a production platform end to end |
+| X | Scenarios | hard production scenarios with model answers: migrations, Postgres, caching, jobs, idempotency, the event loop, memory, deploys, scaling, integrations, incidents, multi-tenancy, security, refactoring, API evolution, JS/TS bugs, testing, Kubernetes, AWS |
 
 There's also an interactive **Demo Lab** that animates the JavaScript and Node.js event loops.
 
@@ -33,7 +34,8 @@ npm run build      # static site + search index in book/dist
 ## Writing
 
 - Chapters are MDX files in `book/src/content/<volume>/NN-slug.mdx`. The frontmatter is `title`, `part`, `order`, `level` and `summary`. Volumes and their parts are defined in `book/src/lib/subjects.ts`.
-- Components available in every chapter: `<Diagram>`, `<Analogy>`, `<Callout>`, `<InterviewAnswer>`, `<KeyTerms>`, `<Output>`, `<DemoLink>`.
+- Components available in every chapter: `<Diagram>`, `<Analogy>`, `<Callout>`, `<InterviewAnswer>`, `<KeyTerms>`, `<Output>`, `<DemoLink>`, `<Scenario>`.
+- `<Scenario>` is for the Scenarios volume: a production question with a folded model answer (**What's going on / The fix / How you'd prove it**), optional `followups` slot, `difficulty` (`core`, `hard`, `staff`), `common`, `tags` and `see` cross-links. `npm test` checks that every `see` link points at a real chapter and that no question is repeated.
 - `<Diagram>` renders Mermaid. Flowcharts can be stepped through with `steps`, sequence diagrams with `sequence` + `notes`, and architecture diagrams use AWS icons (`aws:lambda`, `aws:s3`, …). Read the layout rules at the top of `book/src/components/Diagram.astro` before drawing an architecture diagram.
 - AWS icons come from `@iconify-json/logos` (CC0). To regenerate them: `node scripts/build-aws-icons.mjs` (run inside `book/`).
 
