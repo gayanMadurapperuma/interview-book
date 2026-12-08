@@ -1,0 +1,212 @@
+---
+title: Testing hard things
+part: Design & code
+order: 18
+level: advanced
+summary: Testing race conditions like duplicate jobs and tenant leaks, a flaky test suite, contract tests between services, testing migrations, load-testing before a launch, testing time-dependent code, and a test strategy for a new microservice.
+---
+
+"How would you prove it?" usually ends in a test. The scenarios that matter in senior interviews aren't about unit-testing a pure function. They're about testing **concurrency, time, data migrations, integrations between services, and load**: the things that cause real incidents and that a mocked unit test can't catch.
+
+<Callout type="note" title="Core idea">
+  **Test invariants against real dependencies.** Use real Postgres and real queues in containers for integration tests, assert properties that must always hold (one claim per job, no cross-tenant rows), and keep the suite deterministic.
+</Callout>
+
+## Scenarios
+
+### 1. Testing a race condition
+
+<Scenario
+  question="You fixed two bugs: duplicate job processing across workers, and a tenant leak under concurrency. Unit tests with mocks passed before and after the fix. How do you write tests that would actually have caught them?"
+  difficulty="hard"
+  common
+  tags={['testing', 'concurrency', 'postgres']}
+  see={[['/db/mvcc-locks-deadlocks/', 'MVCC, locks and deadlocks']]}
+>
+
+**What's going on.** Races come from interleavings of real concurrent operations against real shared state (database locks, connection reuse, async context). A mock has no locks and no interleaving, so it can't reproduce them.
+
+**The fix.**
+- **Real dependencies:** Testcontainers (or Docker Compose in CI) with real Postgres and Redis, same versions as production.
+- **Force concurrency:** start many workers (separate pools, ideally separate processes) against thousands of jobs; for tenant leaks, fire hundreds of interleaved requests for two tenants with `Promise.all`, adding small random delays (or hooks) inside the critical sections to widen the race window.
+- **Assert invariants, not examples:** "every job's effect row count is exactly 1", "no response contains a row whose `tenant_id` differs from the caller's". Use unique constraints in the test schema as tripwires.
+- **Repeat:** run the test many times (loop it in CI nightly) since races are probabilistic. Verify the test **fails** on the old code before trusting it.
+
+**How you'd prove it.** The test fails reliably against the buggy commit (checked by reverting) and passes on the fix over many runs.
+
+<Fragment slot="followups">
+
+- **Deterministic alternative?** Inject hooks or barriers at specific points (pause worker A after SELECT, let B run) to reproduce one exact interleaving every time.
+
+</Fragment>
+</Scenario>
+
+### 2. A flaky test suite
+
+<Scenario
+  question="About 15% of CI runs fail on tests that pass when re-run. Developers now hit 'retry' by reflex, and last month a real bug got merged because its failure looked like flakiness. How do you fix the suite?"
+  difficulty="core"
+  tags={['testing', 'ci', 'flaky-tests']}
+>
+
+**What's going on.** Flaky tests usually come from: shared state between tests (database rows, module-level variables, test order dependence), real time and timers (`setTimeout`, `Date.now()`), unawaited promises, port or resource conflicts in parallel runs, network calls to real external services, and tight timeouts on slow CI machines.
+
+**The fix.**
+- **Measure:** record pass/fail per test across runs to find the flaky ones (most CI tools or a small script can). Quarantine known-flaky tests into a non-blocking job with an owner and a deadline, so the main suite is trustworthy again.
+- **Fix the causes:** isolate data (a transaction per test that rolls back, or a unique schema or tenant per test), fake timers (`vi.useFakeTimers()`) and an injectable clock, `await` everything (lint `no-floating-promises`), random ports, no real external calls (contract tests instead), randomise test order to expose dependencies.
+- **Policy:** a retry hides flakiness; allow it only in quarantine.
+
+**How you'd prove it.** The flaky-failure rate per week trends to near zero. Quarantine size is tracked and shrinks.
+
+<Fragment slot="followups">
+
+- **Why is flakiness dangerous beyond annoyance?** It trains people to ignore red builds, which is exactly how real failures get merged.
+
+</Fragment>
+</Scenario>
+
+### 3. Contract tests between services
+
+<Scenario
+  question="Service A calls service B. Each has good unit tests and B's API tests pass, but deploys of B keep breaking A because a field was renamed or made nullable. End-to-end tests are slow and flaky. How do you catch this before deploy?"
+  difficulty="hard"
+  common
+  tags={['contract-testing', 'microservices']}
+  see={[['/sd/coupling-microservices/', 'Coupling and microservices']]}
+>
+
+**What's going on.** Each side tests against its **own idea** of the contract. B's tests don't know what A relies on, and A's tests mock B with what A *thinks* B returns.
+
+**The fix.**
+- **Consumer-driven contract tests (Pact):** A's tests record the interactions it depends on (request, response fields it reads) into a pact. B's CI verifies every consumer's pact against the real B. If B breaks a field that A uses, B's build fails before deploy.
+- A **broker** (Pact Broker) stores pacts per version, and a `can-i-deploy` check gates deploys on compatibility with what's currently in production.
+- For events, the same idea with message pacts, or schema registry compatibility rules (Avro/Protobuf with backward compatibility enforced).
+- Keep a few end-to-end smoke tests for critical journeys, not for contract coverage.
+
+**How you'd prove it.** A deliberately breaking change to B fails its CI with the consumer named. Production incidents from contract breaks go to zero.
+
+<Fragment slot="followups">
+
+- **Contract tests vs schema checks (OpenAPI diff)?** Schema diffs catch structural breaks. Consumer-driven tests also show which changes actually matter to whom.
+
+</Fragment>
+</Scenario>
+
+### 4. Testing a migration
+
+<Scenario
+  question="A data migration on a production table must be correct and safe: it transforms data, adds a constraint and runs during live traffic. How do you test it before running it for real?"
+  difficulty="hard"
+  tags={['migrations', 'testing', 'postgres']}
+  see={[['/db/schema-design/', 'Schema design']]}
+>
+
+**What's going on.** A migration can be wrong in three ways: **logic** (transforms data incorrectly), **compatibility** (breaks the running app version), and **operation** (locks, takes too long, overloads the database).
+
+**The fix.**
+- **Logic:** unit-test the transform on fixtures, including nulls, edge cases and real anonymised samples. Run the migration on a copy and compare before/after with validation queries (counts, checksums, invariants).
+- **Compatibility:** in CI, run the **previous** app version's tests against the **new** schema (and the new version against the old schema where rollouts overlap).
+- **Operation:** rehearse on a **production-sized** snapshot: measure duration, locks taken (`pg_locks` while it runs), WAL generated, and replica lag. Lint for dangerous DDL.
+- **Up and down:** test that rollback or forward-fix steps work on the copy.
+
+**How you'd prove it.** A rehearsal report with duration, lock profile and validation results is attached to the migration PR and reviewed before running it in production.
+
+<Fragment slot="followups">
+
+- **How do you get production-sized data safely?** A restored snapshot with personal data anonymised in a controlled pipeline, or a generator matching production's volume and skew.
+
+</Fragment>
+</Scenario>
+
+### 5. Load-testing before a launch
+
+<Scenario
+  question="Before a big launch you're asked to load-test the system. What do you test, how do you make the results meaningful, and what's the output?"
+  difficulty="hard"
+  tags={['load-testing', 'performance']}
+  see={[['/sd/estimation/', 'Estimation'], ['/sd/queueing-theory/', 'Queueing theory']]}
+>
+
+**What's going on.** Load tests often give false confidence: hitting one cached endpoint with identical requests from one machine, against a small staging database, measuring averages.
+
+**The fix.**
+- **Realistic mix:** derive the traffic model from production (endpoints, ratios, think time, payload sizes, tenants of different sizes) and use realistic, varied data so caches and indexes behave like production.
+- **Realistic environment:** production-sized data and the same instance types, autoscaling settings and limits. Generate load from enough machines (k6, Artillery, Locust) so the generator isn't the bottleneck.
+- **Test shapes:** a ramp to the expected peak, a **spike**, a **soak** (hours, for leaks and pool exhaustion), and a **break test** (keep ramping until something fails).
+- **Watch everything:** p95/p99 and error rate per endpoint, plus saturation (DB CPU and connections, pool waits, event-loop delay, queue age).
+- **Output:** the maximum sustainable load, the first bottleneck and at what point it breaks, and the actions with owners. Turn the key test into a recurring run.
+
+**How you'd prove it.** The report lists the capacity, the bottleneck and its headroom, and after fixes the re-test shows the bottleneck moved.
+
+<Fragment slot="followups">
+
+- **Coordinated omission?** Tools that wait for a response before sending the next request under-report latency when the system slows. Use open-model (arrival-rate) load generation.
+
+</Fragment>
+</Scenario>
+
+### 6. Testing code that depends on time
+
+<Scenario
+  question="You need to test a subscription renewal job: trials end after 14 days, renewal retries after 1, 3 and 7 days, and invoices are due at the end of the month in the customer's time zone. The current tests use real `setTimeout` and `Date.now()` and are slow and flaky. How do you test it?"
+  difficulty="core"
+  tags={['testing', 'time', 'fake-timers']}
+  see={[['/js/event-loop/', 'Event loop']]}
+>
+
+**What's going on.** Code that reads the clock directly can't be tested without waiting or hoping. Real timers make tests slow and fail at month or DST boundaries depending on when CI runs.
+
+**The fix.**
+- **Inject a clock:** business logic takes `now` as an argument or reads it from a `Clock` interface. The production clock returns the real time; tests use a fixed or controllable clock.
+- **Fake timers** for code that schedules (`vi.useFakeTimers()`, `vi.setSystemTime(...)`, `vi.advanceTimersByTimeAsync()`).
+- Make the job a **pure function of state and time** ("given subscriptions and now, which renewals are due?"), so tests are table-driven: one row per edge case (trial ending at midnight in Tokyo, month end in February, the DST change day, retry day 7 then success).
+- Persist schedule times as timestamps rather than in-memory timers, so the job is restartable and testable.
+
+**How you'd prove it.** The suite runs in milliseconds, with explicit cases for each boundary, and passes regardless of the real date it runs on (run it in CI with a randomised system time to check).
+
+<Fragment slot="followups">
+
+- **Why not just mock `Date`?** Fake timers do that, but an explicit clock dependency also documents that the logic depends on time.
+
+</Fragment>
+</Scenario>
+
+### 7. A test strategy for a new microservice
+
+<Scenario
+  question="You're starting a new Node microservice that owns a Postgres database, consumes and publishes events, and exposes a REST API to two other services. What's your testing strategy, and what runs on every pull request?"
+  difficulty="core"
+  common
+  tags={['testing', 'strategy', 'ci']}
+>
+
+**What's going on.** You want fast feedback and confidence where bugs actually hide: business rules, database queries, message handling and contracts. Over-mocked unit tests and many slow end-to-end tests both miss the point.
+
+**The fix.**
+- **Unit tests** (many, milliseconds): pure business logic and rules, no mocks needed if the logic is pure.
+- **Integration tests** (the core): the real HTTP layer and repositories against real Postgres in a container; consumers fed real messages via a real broker container or a local equivalent. Each test owns its data.
+- **Contract tests:** consumer pacts for the services you call, and provider verification for the services that call you; schema compatibility for events.
+- **A few end-to-end smoke tests** in a deployed environment for critical journeys, run after deploy.
+- **Non-functional:** migration rehearsal for risky migrations, a periodic load test, dependency and security scanning.
+- **On every PR:** lint and type check, unit, integration, contract verification, and migration safety checks. Keep it under about 10 minutes, or developers start skipping it.
+
+**How you'd prove it.** Escaped defects (bugs found in production) by type tell you which layer is missing coverage. Track PR pipeline duration and flakiness.
+
+<Fragment slot="followups">
+
+- **Coverage target?** Coverage is a hint, not a goal. Mutation testing on core logic says more about test quality.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Hard thing | How to test it |
+|---|---|
+| Races | Real DB in containers, forced concurrency, invariant asserts, repeat; prove it fails on old code |
+| Flakiness | Measure, quarantine, isolate data, fake time, await everything |
+| Service contracts | Consumer-driven contracts + `can-i-deploy`; schema compatibility for events |
+| Migrations | Transform fixtures, old-app-vs-new-schema CI, production-sized rehearsal |
+| Load | Realistic mix and data, spike/soak/break tests, find the first bottleneck |
+| Time | Injected clock, fake timers, table-driven edge cases |
+| New service | Unit for logic, integration with real deps at the core, contracts, few E2E |

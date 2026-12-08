@@ -1,0 +1,218 @@
+---
+title: Refactoring, code design and error handling
+part: Design & code
+order: 15
+level: advanced
+summary: A 600-line pricing method that keeps regressing, repositories throwing HTTP errors, sharing DTOs between services, a NestJS god service, swallowed async errors, circular module dependencies, and replacing a legacy module while it's in use.
+---
+
+Design questions in senior interviews are rarely "draw a class diagram". They're "this code is hurting us, what do you do?" The interviewer is listening for **safety first** (pin behaviour with tests before changing it), **separation** (pure logic apart from side effects and transport), and **small steps** (each change deployable and reversible).
+
+<Callout type="note" title="Core idea">
+  **Pin behaviour, then separate concerns, then change in small steps.** Business logic is pure and transport-agnostic; side effects are at the edges; errors are domain errors, translated at each boundary.
+</Callout>
+
+## Scenarios
+
+### 1. The 600-line pricing method
+
+<Scenario
+  question="A 600-line method calculates pricing and eligibility using nested conditionals, and in the middle it also updates the database and sends notifications. Regressions keep happening whenever anyone touches it. How do you refactor it without changing behaviour?"
+  difficulty="hard"
+  common
+  tags={['refactoring', 'testing', 'nestjs']}
+  see={[['/ts/interfaces-and-solid/', 'Interfaces and SOLID'], ['/ts/inheritance-and-composition/', 'Inheritance and composition']]}
+>
+
+**What's going on.** It mixes three things: **decisions** (pricing rules), **effects** (DB writes, notifications) and **orchestration**. Nobody knows all the rules, there are no tests that pin them, and the side effects make it impossible to test the rules in isolation.
+
+**The fix.**
+1. **Pin current behaviour:** characterisation (golden-master) tests. Capture real inputs from production (anonymised) and record current outputs, including the side effects requested (mock the DB and notifier and record calls). Hundreds of cases, including edge cases from bug history. Now any change in behaviour is visible.
+2. **Separate decisions from effects:** extract a **pure** function `calculatePrice(input): PriceDecision` that returns what to charge and **which effects to perform** (a list: update record, send notification), without performing them. The original method becomes: load data → `calculatePrice` → apply effects.
+3. **Break up the rules:** each rule becomes a small, named, unit-tested function or strategy (`volumeDiscount`, `regionTax`, `eligibilityForPromo`), composed in an explicit order. A rule table works when rules are data-like.
+4. **Run old and new side by side** (shadow mode) behind a flag: compute both, use the old result, log differences. Switch when differences are zero.
+5. Effects at the end, ideally in one transaction, with notifications via an outbox event.
+
+**How you'd prove it.** Characterisation tests pass unchanged at every step. The shadow-comparison mismatch rate is zero before the flag flips. Mutation testing on the rule functions shows the tests are meaningful.
+
+<Fragment slot="followups">
+
+- **How do you justify the time?** Regression count and time spent per change on this code. The refactor is paid back in a few incidents.
+- **Big rewrite instead?** Rewrites lose undocumented rules. Incremental extraction with pinned behaviour keeps them.
+
+</Fragment>
+</Scenario>
+
+### 2. Repositories throwing HTTP errors
+
+<Scenario
+  question="Repositories and services throw NestJS `NotFoundException` and `BadRequestException`. The same services are now called by scheduled jobs and queue consumers, where HTTP exceptions make no sense and retries behave badly. Redesign the error handling."
+  difficulty="hard"
+  common
+  tags={['nestjs', 'errors', 'architecture']}
+  see={[['/node/errors-and-resilience/', 'Errors and resilience'], ['/js/error-handling/', 'Error handling']]}
+>
+
+**What's going on.** Transport concerns leaked into the domain. The data layer decides on a **status code**, which only means something for HTTP. A job runner can't tell a permanent failure (not found, invalid) from a transient one (DB timeout), so it retries everything or nothing.
+
+**The fix.**
+- **Domain errors** in the domain and data layers: `EntityNotFoundError`, `ConflictError`, `ValidationError`, `PermissionDeniedError`, each with a stable code and safe details. Infrastructure errors stay as they are, or are wrapped as `TransientError` where it helps.
+- **Translate at each boundary:**
+  - HTTP: a Nest **exception filter** maps domain errors to status codes and a consistent problem-details body (RFC 9457), and maps unknown errors to 500 without leaking internals.
+  - Jobs/consumers: an error policy maps `ValidationError` and `NotFound` → fail permanently (DLQ), `TransientError` → retry with backoff, unknown → retry a few times then DLQ.
+- Keep the **cause chain** (`new DomainError(msg, { cause })`) so logs show the original error.
+
+**How you'd prove it.** Unit tests per mapping. An integration test where a job hits a not-found entity goes straight to the DLQ without retries, while a simulated DB timeout is retried.
+
+<Fragment slot="followups">
+
+- **Result types instead of exceptions?** For expected failures (validation), returning `Result<T, E>` makes them explicit in the types. Exceptions remain fine for unexpected failures.
+
+</Fragment>
+</Scenario>
+
+### 3. Sharing DTOs between services
+
+<Scenario
+  question="Two teams propose sharing request/response DTOs between microservices through a common package, and one proposal even passes DTOs through a shared middleware layer. Should DTOs be shared, and how?"
+  difficulty="hard"
+  common
+  tags={['api-contracts', 'microservices', 'typescript']}
+  see={[['/sd/coupling-microservices/', 'Coupling and microservices'], ['/api/rest-design/', 'REST design']]}
+>
+
+**What's going on.** Sharing **code** between services couples their release cycles: change the package and every service must upgrade together, which brings back a distributed monolith. Passing DTOs through middleware as shared hidden state couples them at runtime too, and blurs who owns the contract.
+
+**The fix.**
+- **Share the contract, not the implementation:** the providing service owns a versioned schema (OpenAPI, GraphQL SDL, protobuf, or JSON Schema for events). Consumers **generate** their types and clients from it. Breaking changes require a new version.
+- A shared types package is acceptable if it's **generated** from that schema, semver-versioned, and backward-compatible changes only (additive fields).
+- **Validate at the edge** of each service (Nest `ValidationPipe` with class-validator, or zod) even though the types match. Types don't exist at runtime.
+- Keep **internal domain models separate** from transport DTOs, so internal refactors don't break the contract.
+- **Consumer-driven contract tests** (Pact) in CI catch breaking changes before deploy.
+
+**How you'd prove it.** CI fails when the provider changes the schema in a breaking way without a version bump, and when a consumer's pact isn't satisfied.
+
+<Fragment slot="followups">
+
+- **Shared utilities (logging, auth middleware)?** Fine as versioned libraries: they're infrastructure, not domain contracts.
+
+</Fragment>
+</Scenario>
+
+### 4. A NestJS god service
+
+<Scenario
+  question="`OrdersService` is 4,000 lines, injects 23 other providers, and every feature touches it. Tests take minutes because each one builds half the app. How do you break it up?"
+  difficulty="hard"
+  tags={['nestjs', 'architecture', 'refactoring']}
+  see={[['/ts/interfaces-and-solid/', 'Interfaces and SOLID'], ['/ts/backend-patterns/', 'TypeScript backend patterns']]}
+>
+
+**What's going on.** One class owns too many responsibilities (creation, payment, fulfilment, notifications, reporting). Every change risks every feature, and the dependencies make it untestable without wiring the world.
+
+**The fix.**
+- **Find the seams by use case:** group methods by which callers use them and which data they touch. Typically each group is a use case (`PlaceOrder`, `CancelOrder`, `RefundOrder`) or a sub-domain (fulfilment, invoicing).
+- **Extract one use case at a time** into its own provider with only the dependencies it needs, and have the old service delegate to it, so callers don't change yet. Then move callers over and delete the delegate.
+- **Replace direct calls across domains with events** where the reaction doesn't need to be synchronous (order placed → fulfilment, notifications).
+- Depend on **interfaces** (injection tokens) for infrastructure (payment gateway, mailer) so use cases can be tested with simple fakes, without a Nest testing module.
+- Enforce boundaries with module structure and a lint rule (eslint-plugin-boundaries / dependency-cruiser).
+
+**How you'd prove it.** Characterisation tests stay green throughout. Test runtime and the number of dependencies per provider drop. The dependency rule fails CI when someone reaches across a boundary.
+
+<Fragment slot="followups">
+
+- **Hexagonal / clean architecture?** The same idea with names: use cases in the middle, ports (interfaces) for infrastructure, adapters at the edges.
+
+</Fragment>
+</Scenario>
+
+### 5. Errors that vanish
+
+<Scenario
+  question="A data sync 'succeeds' every night according to the logs, but customers say data is missing. Looking at the code, you find `try { … } catch (e) { console.log(e) }` around batches, and several `async` calls inside `forEach`. What's wrong, and how do you make errors impossible to lose?"
+  difficulty="core"
+  tags={['async', 'errors', 'javascript']}
+  see={[['/js/async-await/', 'async/await'], ['/js/error-handling/', 'Error handling']]}
+>
+
+**What's going on.** Two classic bugs. `array.forEach(async (x) => …)` doesn't wait for the callbacks: the function returns immediately, the job reports success, and rejected promises become unhandled (or get swallowed). The broad `catch` that only logs turns every failure into success, without context.
+
+**The fix.**
+- Use `for … of` with `await` (sequential), or `Promise.all` / `allSettled` with a concurrency limit, so the job actually waits and sees failures.
+- **Catch only to add context or handle:** either rethrow with a cause, or record the failure as a result (failed batch IDs). Never log-and-continue silently.
+- **Report the outcome honestly:** the job's final status counts succeeded and failed items, and fails (or alerts) above a threshold.
+- Lint: `@typescript-eslint/no-floating-promises`, `no-misused-promises` (catches async callbacks to `forEach`), and a ban on empty or log-only catches.
+
+**How you'd prove it.** A test with an injected failure in one batch asserts that the job reports it and its metric shows failures. Lint rules fail CI on the old patterns.
+
+<Fragment slot="followups">
+
+- **When is swallowing OK?** Best-effort side work (a metric, a cache write) with an explicit comment and a counter, never core data.
+
+</Fragment>
+</Scenario>
+
+### 6. Circular dependencies
+
+<Scenario
+  question="NestJS startup fails with 'Nest can't resolve dependencies' between `UsersModule` and `BillingModule`, and someone fixed it with `forwardRef()` everywhere. Now some imported values are `undefined` at runtime. What's the real problem and fix?"
+  difficulty="core"
+  tags={['nestjs', 'modules', 'architecture']}
+  see={[['/js/modules/', 'Modules'], ['/node/modules-cjs-esm/', 'CommonJS and ES modules']]}
+>
+
+**What's going on.** A **dependency cycle**: users needs billing and billing needs users. `forwardRef` hides it in DI, but at the module-loading level a cycle means one module evaluates before the other has finished, so an import is `undefined` at the time it's used (common with barrel `index.ts` files that re-export everything).
+
+**The fix.**
+- **Break the cycle by direction:** decide which module is lower level. Often both depend on a piece that should be its own module (for example `AccountsCore`), so extract it and make both depend on it.
+- **Invert with events:** billing doesn't call users directly. Users emits `user.deleted`, and billing reacts.
+- **Invert with an interface:** the lower module defines a port (an injection token) that the higher one implements.
+- Avoid barrel files inside a module's internals. Detect cycles in CI (`madge --circular`, dependency-cruiser).
+
+**How you'd prove it.** `forwardRef` count is zero. CI's cycle check passes, and fails on a new cycle.
+
+<Fragment slot="followups">
+
+- **Is `forwardRef` ever OK?** As a temporary step during a refactor, with a ticket to remove it.
+
+</Fragment>
+</Scenario>
+
+### 7. Replacing a legacy module while it's in use
+
+<Scenario
+  question="The notification module is old, untested and tangled into everything, and it needs to be replaced with a new service that supports more channels. It sends millions of messages a day. How do you replace it without a big-bang cutover?"
+  difficulty="hard"
+  tags={['strangler-fig', 'migration', 'architecture']}
+  see={[['/sd/coupling-microservices/', 'Coupling and microservices'], ['/sd/notification-service/', 'Notification service design']]}
+>
+
+**What's going on.** A rewrite-and-switch puts all the risk in one day and freezes features until then. You need to move traffic gradually and keep the ability to go back.
+
+**The fix.** The **strangler fig pattern**:
+1. Put a **facade** (an interface, `NotificationSender`) in front of the old module, and move all callers to it. No behaviour change.
+2. Build the new service behind the same interface.
+3. Route **one notification type at a time** (or a percentage, or internal users first) to the new implementation behind a flag. Compare delivery and error metrics.
+4. Use **shadow mode** where safe (render with both, compare the output, send only from the old).
+5. When all traffic has moved and stayed stable, delete the old module.
+
+**How you'd prove it.** Per-type delivery rate, latency and complaint metrics on the new path match or beat the old one. The flag allows instant rollback per type.
+
+<Fragment slot="followups">
+
+- **Data owned by the old module?** Migrate it with the same expand-contract approach, or let the new service read the old store until migration completes.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Problem | Approach |
+|---|---|
+| Tangled method | Characterisation tests → pure decision function → effects at the edge → shadow compare |
+| HTTP errors in the domain | Domain errors + boundary translation (exception filter, job error policy) |
+| Shared DTOs | Share versioned schemas, generate types, validate at the edge, contract tests |
+| God service | Extract use cases one by one, delegate, events across domains, enforce boundaries |
+| Lost errors | No async `forEach`, no log-and-continue, honest job outcomes, lint rules |
+| Circular deps | Extract the shared core, invert with events or ports, detect cycles in CI |
+| Legacy replacement | Facade → new implementation → route gradually → delete old |

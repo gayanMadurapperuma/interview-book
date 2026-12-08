@@ -1,0 +1,213 @@
+---
+title: Kubernetes and containers
+part: Platform
+order: 19
+level: advanced
+summary: CrashLoopBackOff only in production, CPU throttling with low average CPU, a node drain that took a service down, the HPA that doesn't scale, a config change that pods don't pick up, pods stuck Pending, and an image that works locally but not in the cluster.
+---
+
+Kubernetes adds its own failure modes on top of the app's: resource limits that throttle or kill, probes that restart healthy pods, scheduling that can't place pods, and disruptions you didn't cause. These scenarios are the ones that show up in on-call rotations for Node services on Kubernetes, and the commands and settings that resolve them.
+
+<Callout type="note" title="Core idea">
+  **`kubectl describe` and events first.** Most Kubernetes mysteries are explained by the pod's events, last state and exit code, then by requests and limits, probes, and disruption budgets.
+</Callout>
+
+## Scenarios
+
+### 1. CrashLoopBackOff, only in production
+
+<Scenario
+  question="A new release goes into CrashLoopBackOff in production. The same image runs fine in staging. `kubectl logs` shows nothing useful. How do you debug it?"
+  difficulty="core"
+  common
+  tags={['kubernetes', 'debugging']}
+  see={[['/k8s/workloads/', 'Workloads'], ['/k8s/config-and-storage/', 'Config and storage']]}
+>
+
+**What's going on.** The container starts and exits (or is killed) repeatedly. If it's the same image, what differs is the **environment**: config and secrets (a missing env var makes the app throw at startup), network access (it can't reach the production DB, or DNS), permissions (IAM role, read-only filesystem, non-root user), resources (OOMKilled at startup with production-sized caches), or probes (liveness kills it before it finishes starting).
+
+**The fix.**
+1. `kubectl describe pod`: **Last State** (reason `Error`, `OOMKilled`, exit code), and events (probe failures, image pull errors, mount failures).
+2. `kubectl logs <pod> --previous` shows the **crashed** container's output (plain `logs` shows the new, just-started one).
+3. Exit code: 1 = app error (often config), 137 = SIGKILL (OOM or probe), 143 = SIGTERM.
+4. Diff config between staging and production (ConfigMaps, Secrets, env, service account).
+5. If needed, run the same image with the same config with a sleep command (or `kubectl debug` with an ephemeral container) and start the app by hand.
+
+Prevention: validate config at startup with a clear error ("missing DATABASE_URL"), use startup probes for slow starts, and make the deploy fail fast and roll back automatically when new pods don't become ready.
+
+**How you'd prove it.** The root cause is visible in the previous logs or events. A config-validation test runs against production manifests in CI.
+
+<Fragment slot="followups">
+
+- **Why do logs sometimes show nothing?** The process died before flushing (async logger), or it logs to a file rather than stdout. Log fatal startup errors synchronously.
+
+</Fragment>
+</Scenario>
+
+### 2. Throttled with low average CPU
+
+<Scenario
+  question="A Node API's average CPU usage is 30% of its 1-core limit, but p99 latency is high and spiky. The `container_cpu_cfs_throttled_periods_total` metric is climbing. Explain and fix."
+  difficulty="hard"
+  tags={['kubernetes', 'cpu', 'performance']}
+  see={[['/k8s/scaling-and-reliability/', 'Scaling and reliability']]}
+>
+
+**What's going on.** **CFS throttling.** A CPU limit of 1 core means 100 ms of CPU time per 100 ms period. Node isn't single-threaded at the process level: GC threads, libuv thread-pool work and JIT compilation run in parallel with the main thread. During a burst (a GC cycle while handling requests), the process uses its 100 ms quota in, say, 40 ms of wall time across several threads, then is **paused for the rest of the period**. Averages look low, but individual requests stall for tens of milliseconds.
+
+**The fix.**
+- Raise or **remove CPU limits** for latency-sensitive services, keeping CPU **requests** accurate for scheduling (a widely used practice: requests for CPU, limits for memory).
+- If limits are required by policy, set them well above the request, and size so bursts fit.
+- Reduce bursts: smaller heaps or fewer allocations (shorter GC), a smaller thread pool if it's oversized.
+
+**How you'd prove it.** The throttling ratio (throttled periods / total periods) drops to near zero, and p99 improves without a change in average CPU.
+
+<Fragment slot="followups">
+
+- **Risk of no CPU limit?** A runaway pod can use spare node CPU, but requests still guarantee each pod its share, so neighbours aren't starved below their request.
+
+</Fragment>
+</Scenario>
+
+### 3. A node drain took the service down
+
+<Scenario
+  question="During a routine node upgrade, the payments service was completely unavailable for 4 minutes. It had 3 replicas. No app changes were made. What happened, and how do you prevent it?"
+  difficulty="hard"
+  common
+  tags={['kubernetes', 'pdb', 'availability']}
+  see={[['/k8s/scaling-and-reliability/', 'Scaling and reliability'], ['/k8s/kubernetes-architecture/', 'Kubernetes architecture']]}
+>
+
+**What's going on.** Draining evicts pods. With no **PodDisruptionBudget**, Kubernetes may evict all three replicas at once, especially if they were scheduled on the same node or the upgrade drains several nodes in parallel. The new pods take time to schedule, pull and start, so there's a window with no ready pods.
+
+**The fix.**
+- **PDB:** `minAvailable: 2` (or `maxUnavailable: 1`), so drains evict one pod at a time and wait for the replacement to become ready.
+- **Spread replicas:** `topologySpreadConstraints` (or anti-affinity) across nodes and availability zones, so losing one node or zone doesn't take out the majority.
+- Graceful shutdown and readiness probes so evictions don't drop requests (see the lifecycle chapter).
+- Enough spare capacity in the cluster for replacement pods during upgrades (surge nodes).
+- Make PDBs mandatory for production Deployments (admission policy with Kyverno or Gatekeeper).
+
+**How you'd prove it.** A drain test in staging under load shows zero errors. `kubectl get pdb` shows allowed disruptions of 1. The policy rejects a production Deployment without a PDB.
+
+<Fragment slot="followups">
+
+- **PDB pitfall?** `minAvailable` equal to the replica count blocks drains forever, and the upgrade stalls.
+
+</Fragment>
+</Scenario>
+
+### 4. The autoscaler won't scale
+
+<Scenario
+  question="Traffic doubled and latency climbed, but the HPA stayed at 3 replicas. `kubectl get hpa` shows the target as `<unknown>/70%`. What's wrong?"
+  difficulty="core"
+  tags={['kubernetes', 'hpa']}
+  see={[['/k8s/scaling-and-reliability/', 'Scaling and reliability']]}
+>
+
+**What's going on.** `<unknown>` means the HPA can't read the metric. For CPU utilisation, the usual causes are: **metrics-server** isn't installed or is failing, or the pods have **no CPU request** (utilisation is a percentage of the request, so without one there's nothing to compute). For custom metrics: the adapter (Prometheus Adapter, KEDA) is misconfigured, or the metric name or labels don't match.
+
+**The fix.**
+- `kubectl describe hpa` shows the exact error in events. Check `kubectl top pods` (metrics-server working?).
+- Set CPU requests on every container (including sidecars, since utilisation is computed across containers).
+- For an I/O-bound Node service, consider scaling on request rate or concurrency via custom metrics or KEDA instead of CPU.
+- Also check `maxReplicas` (already at max?), cluster capacity (new pods Pending?), and quotas.
+
+**How you'd prove it.** The HPA shows a real current value. A load test triggers scale-out within the expected time.
+
+<Fragment slot="followups">
+
+- **Why might scaling on CPU be wrong for Node?** An I/O-bound service can be overloaded (high latency, long queues) at low CPU.
+
+</Fragment>
+</Scenario>
+
+### 5. Config changed, pods didn't notice
+
+<Scenario
+  question="You updated a ConfigMap to change a feature setting and a Secret to rotate an API key. Hours later, the pods are still using the old values, and some pods have the new value and others don't. Why, and what's the right way to roll out config?"
+  difficulty="core"
+  tags={['kubernetes', 'configmaps', 'secrets']}
+  see={[['/k8s/config-and-storage/', 'Config and storage']]}
+>
+
+**What's going on.** Values injected as **environment variables** are read when the container starts and never change. Values **mounted as files** are updated by the kubelet after a delay (up to about a minute or more), but only if the app re-reads the file, and `subPath` mounts never update. Pods restarted for other reasons pick up the new value, which is why the fleet is mixed.
+
+**The fix.**
+- **Treat config changes as deploys:** include a hash of the ConfigMap/Secret in the pod template annotations (Helm `checksum/config`, Kustomize's generated names), so changing config triggers a normal rolling update, with probes and rollback.
+- For secrets that rotate: an operator (Reloader) or the External Secrets Operator with a rollout trigger, or apps that read secrets from the secret manager with caching and refresh.
+- Keep the old secret valid until all pods have the new one (overlap during rotation).
+
+**How you'd prove it.** Changing config produces a new ReplicaSet and a rollout. A config-version label or metric per pod shows the fleet converging.
+
+<Fragment slot="followups">
+
+- **Feature flags vs ConfigMaps?** Runtime-changeable, per-tenant settings belong in a flag service. ConfigMaps are for deploy-time configuration.
+
+</Fragment>
+</Scenario>
+
+### 6. Pods stuck in Pending
+
+<Scenario
+  question="During a traffic spike, the HPA asked for 20 more pods, but 14 of them have been Pending for 10 minutes. What could cause this, and how do you prevent it from being the bottleneck next time?"
+  difficulty="hard"
+  tags={['kubernetes', 'scheduling', 'capacity']}
+  see={[['/k8s/kubernetes-architecture/', 'Kubernetes architecture'], ['/aws/eks/', 'EKS']]}
+>
+
+**What's going on.** The scheduler can't place them. `kubectl describe pod` events say why: **insufficient CPU or memory** on all nodes (requests don't fit), node selectors, taints or affinity rules that too few nodes satisfy, topology spread or a volume tied to one zone, or the cluster autoscaler can't add nodes (it's at its max size, the instance type isn't available in the AZ, an account limit, or **no free IP addresses** in the subnets, a common EKS issue with VPC CNI).
+
+**The fix.**
+- Fix the specific blocker from the events (raise node group max, add instance types, more subnets or prefix delegation for IPs, relax a constraint).
+- **Make scale-out faster:** Karpenter (provisions right-sized nodes directly, many instance types), **overprovisioning** with low-priority placeholder pods that get evicted to make room instantly, and smaller images for faster starts.
+- **Right-size requests**, since inflated requests waste capacity, and scheduled scaling for known peaks.
+
+**How you'd prove it.** Time from HPA decision to pod Ready is measured, and stays under a target (for example 60 s) in a spike test. Alerts fire on Pending pods older than a few minutes.
+
+<Fragment slot="followups">
+
+- **What do overprovisioning pods do?** They hold spare capacity; real pods preempt them immediately, and the autoscaler then adds nodes for the evicted placeholders in the background.
+
+</Fragment>
+</Scenario>
+
+### 7. Works locally, fails in the cluster
+
+<Scenario
+  question="A Node image runs fine with `docker run` on a laptop. In the cluster it fails with `EACCES` writing to `/app/tmp`, takes 3× longer to start, and doesn't shut down cleanly. What's different, and how do you build the image properly?"
+  difficulty="core"
+  tags={['docker', 'containers', 'security']}
+  see={[['/k8s/production-images/', 'Production images'], ['/k8s/containers-and-docker/', 'Containers and Docker']]}
+>
+
+**What's going on.** The cluster applies a stricter security context: **non-root user** and a **read-only root filesystem**, so writing into the image fails. The laptop built for `arm64` while the cluster runs `amd64` (or the image is emulated or rebuilt). Start time: a huge image with dev dependencies, or `npm install` or TypeScript compilation at startup. Shutdown: the `CMD` runs `npm start` (or a shell), so Node isn't PID 1 and never receives `SIGTERM`.
+
+**The fix.**
+- **Multi-stage build:** build stage compiles TypeScript and installs all deps; runtime stage copies only `dist` and production deps (`npm ci --omit=dev`), on a slim or distroless base.
+- `USER node` (non-root). Write only to mounted `emptyDir` volumes (for `/tmp`). Works with `readOnlyRootFilesystem: true`.
+- `CMD ["node", "dist/main.js"]` in exec form (or `tini` as init), so signals reach Node.
+- Build multi-arch images (`docker buildx --platform linux/amd64,linux/arm64`) and pin the base image by digest.
+- Scan the image for vulnerabilities in CI.
+
+**How you'd prove it.** CI runs the image with the production security context. Image size and startup time are tracked. A `SIGTERM` test shows a graceful exit.
+
+<Fragment slot="followups">
+
+- **Why not `npm start`?** npm becomes PID 1 and may not forward signals, so your shutdown handler never runs and the pod is SIGKILLed.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Symptom | First command / setting | Usual fix |
+|---|---|---|
+| CrashLoopBackOff | `describe pod`, `logs --previous`, exit code | Config validation, startup probes, environment diff |
+| Spiky p99, low CPU | Throttled periods metric | Remove or raise CPU limits, keep requests |
+| Outage on drain | `get pdb`, pod placement | PDB, topology spread, spare capacity |
+| HPA `<unknown>` | `describe hpa`, `top pods` | metrics-server, CPU requests, custom metrics |
+| Stale config | Env vs file mounts | Config hash annotation → rollout; Reloader |
+| Pending pods | Pod events | Node group limits, IPs, Karpenter, overprovisioning |
+| Image issues | Security context, arch, PID 1 | Multi-stage, non-root, exec-form CMD, multi-arch |

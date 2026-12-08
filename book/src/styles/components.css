@@ -51,6 +51,53 @@
 .iv-deeper[open] summary::before { content: '–'; }
 .iv-deeper > div { padding-top: 0.6em; }
 
+/* ---------- scenario question ---------- */
+.scenario {
+  margin: 1.1em 0 2.2em;
+  padding: 1.1em 1.4em 0.2em;
+  border: 1px solid var(--rule-strong);
+  border-left: 3px solid var(--subj, var(--accent));
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+.sc-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 0.6em; font-family: var(--font-ui); }
+.sc-badge, .sc-tag {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+  padding: 2px 8px; border-radius: 999px; line-height: 1.6;
+}
+.sc-core { color: var(--note); background: var(--note-bg); }
+.sc-hard { color: var(--tip); background: var(--tip-bg); }
+.sc-staff { color: var(--pitfall); background: var(--pitfall-bg); }
+.sc-common { color: var(--subj, var(--accent)); background: var(--subj-bg, var(--surface)); }
+.sc-tag { color: var(--muted); border: 1px solid var(--rule-strong); font-weight: 600; text-transform: none; letter-spacing: 0; }
+.sc-q { font-size: 1.06em; font-weight: 600; color: var(--ink); line-height: 1.5; margin: 0 0 0.9em !important; }
+.sc-answer { border-top: 1px dashed var(--rule-strong); margin: 0 -1.4em; padding: 0.7em 1.4em 0.5em; }
+.sc-answer summary {
+  cursor: pointer; list-style: none;
+  font-family: var(--font-ui); font-size: 13px; font-weight: 600; color: var(--accent);
+}
+.sc-answer summary::-webkit-details-marker { display: none; }
+.sc-answer summary::before { content: '+'; display: inline-block; width: 1.1em; font-weight: 500; }
+.sc-answer[open] summary::before { content: '–'; }
+.sc-answer .sc-hide, .sc-answer[open] .sc-show { display: none; }
+.sc-answer[open] .sc-hide { display: inline; }
+.sc-a { padding-top: 0.7em; }
+.sc-a > :last-child { margin-bottom: 0.6em; }
+.sc-follow { border-top: 1px solid var(--rule); padding-top: 0.6em; margin-top: 0.4em; }
+.sc-follow-label {
+  margin: 0 0 0.3em !important;
+  font-family: var(--font-ui); font-size: 11.5px; font-weight: 700;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+}
+.sc-see { font-family: var(--font-ui); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0.5em 0 0.4em !important; }
+.sc-see span { color: var(--muted); font-weight: 600; }
+.sc-toggle-all {
+  margin-left: auto; cursor: pointer;
+  font-family: var(--font-ui); font-size: 12.5px; font-weight: 600;
+  color: var(--subj, var(--accent)); background: var(--subj-bg, var(--surface));
+  border: 1px solid var(--rule-strong); border-radius: 999px; padding: 3px 12px;
+}
+
 /* ---------- key terms ---------- */
 .keyterms { margin: 1.2em 0 1.6em; padding: 0; display: grid; gap: 0; }
 .keyterms > div {

@@ -1,0 +1,204 @@
+---
+title: Streams, memory and large data
+part: Node runtime
+order: 8
+level: advanced
+summary: A CSV export that OOM-kills the pod, a 5 GB upload, a slow memory leak, a proxy that ignores back-pressure, RSS growing while the heap is flat, OOMKilled below the heap limit, and a fan-out that buffers everything.
+---
+
+Memory problems in Node come in two flavours: **holding too much at once** (loading a whole dataset, buffering a whole file) and **never letting go** (leaks). The first is solved with streams and back-pressure, the second with heap snapshots and bounded data structures. In containers, there's a third: Node's idea of available memory doesn't match the container's limit.
+
+<Callout type="note" title="Core idea">
+  Memory use should depend on the **batch size**, not the **data size**. Stream with `pipeline`, respect back-pressure, bound every cache and queue, and size the heap to the container.
+</Callout>
+
+## Scenarios
+
+### 1. The CSV export that kills the pod
+
+<Scenario
+  question="An export endpoint loads all of a tenant's rows into memory, converts them to CSV and returns the result in the HTTP response. For large tenants it causes OOM restarts and heavy DB load. Redesign it."
+  difficulty="hard"
+  common
+  tags={['streams', 'export', 'postgres']}
+  see={[['/node/streams-and-backpressure/', 'Streams and back-pressure']]}
+>
+
+**What's going on.** Memory grows with the data: all rows as JS objects (several times their size on disk), plus the whole CSV string, plus the response buffer. One query scans everything at once, and concurrent exports multiply all of it.
+
+**The fix.**
+- **Stream end to end:** read rows with a server-side cursor (`pg-query-stream`) or keyset-paginated batches, pipe through a CSV transform, into the response, using `stream.pipeline` so back-pressure from a slow client slows the DB reads and errors clean up all stages. Memory is now constant per export.
+- **For big exports, make it a job:** return 202 with an export ID; a worker streams to S3 (multipart upload, gzip); notify the user with a time-limited **presigned URL**. This survives pod restarts and doesn't tie up API pods.
+- Run export queries against a **read replica** and limit concurrent exports per tenant and globally.
+- Handle client disconnects: `pipeline` destroys the DB stream when the response closes.
+
+**How you'd prove it.** Export a 10-million-row tenant: pod memory stays flat (graph it). DB load stays bounded. Killing the client mid-download releases the DB cursor (no lingering query in `pg_stat_activity`).
+
+<Fragment slot="followups">
+
+- **Why `pipeline` instead of `.pipe()`?** `.pipe()` doesn't forward errors or destroy the other streams, so a failed response can leak the DB cursor.
+- **Consistency across a long export?** Use one `REPEATABLE READ` transaction for a consistent snapshot, at the cost of holding back vacuum while it runs.
+
+</Fragment>
+</Scenario>
+
+### 2. A 5 GB upload
+
+<Scenario
+  question="Customers need to upload files of up to 5 GB that you then parse and import. How do you handle the upload so the API stays healthy?"
+  difficulty="core"
+  tags={['uploads', 's3', 'streams']}
+  see={[['/aws/s3/', 'S3'], ['/sd/object-storage-cdn/', 'Object storage and CDN']]}
+>
+
+**What's going on.** Buffering the upload (multer's memory storage, `req.body` as a buffer) needs 5 GB of RAM per upload. Even streaming through the API ties up a pod and its bandwidth for minutes, and a deploy kills the upload.
+
+**The fix.**
+- **Best:** the client uploads **directly to S3** with a presigned URL (multipart for large files, with resumable parts). The API only issues the URL and receives an "upload complete" notification (or an S3 event).
+- If it must pass through the API: stream it (`busboy`) straight to S3 or to a parser with back-pressure, never to memory, and enforce size and type limits while streaming.
+- **Process asynchronously:** an S3 event triggers a job that stream-parses line by line, validates, imports in batches with checkpoints and reports progress.
+- Scan untrusted files (malware, zip bombs) before processing.
+
+**How you'd prove it.** Uploading 5 GB doesn't change API pod memory. An interrupted upload resumes. An import job killed midway resumes from its checkpoint.
+
+<Fragment slot="followups">
+
+- **Validating content type?** Check the magic bytes after upload. The client's `Content-Type` is just a claim.
+
+</Fragment>
+</Scenario>
+
+### 3. Memory grows until the pod restarts
+
+<Scenario
+  question="A service's heap grows by about 50 MB an hour, regardless of traffic, until the pod is OOM-killed roughly once a day. Restarting 'fixes' it. How do you find and fix the leak?"
+  difficulty="hard"
+  common
+  tags={['memory-leak', 'heap', 'profiling']}
+  see={[['/node/profiling-and-diagnostics/', 'Profiling and diagnostics'], ['/js/garbage-collection/', 'Garbage collection']]}
+>
+
+**What's going on.** Something keeps references alive. The usual suspects: an in-memory cache or `Map` with no size or TTL limit (memoising by request ID or user ID); event listeners added per request and never removed (`emitter.on` inside a handler, and Node warns with `MaxListenersExceededWarning`); timers or intervals never cleared; closures that capture large objects stored in long-lived structures; a module-level array used as a log or queue.
+
+**The fix.**
+1. Confirm it's the heap: graph `heapUsed` vs `rss`. A rising sawtooth floor after each GC means retained objects.
+2. **Compare two heap snapshots** some time apart (`v8.writeHeapSnapshot()`, or `--heapsnapshot-signal=SIGUSR2` in production on one pod out of rotation). In Chrome DevTools, use the comparison view sorted by size delta, and follow the **retainers** of the growing object types to the code that holds them.
+3. Fix it with bounded structures: LRU with max size and TTL, `WeakMap` for per-object metadata, `once` or explicit `off()` for listeners, clear timers on shutdown or completion.
+
+**How you'd prove it.** A soak test (hours under steady load) shows the heap floor is flat. Heap metrics carry an alert on the growth slope, not just the absolute level.
+
+<Fragment slot="followups">
+
+- **Snapshot cost?** It pauses the process and needs about 2× the heap. Take it on a pod removed from the load balancer.
+
+</Fragment>
+</Scenario>
+
+### 4. A proxy that runs out of memory
+
+<Scenario
+  question="Your Node service proxies large files from an internal storage service to clients. When many clients are on slow mobile connections, memory explodes. The code does `upstream.on('data', (chunk) => res.write(chunk))`. What's wrong?"
+  difficulty="core"
+  tags={['streams', 'backpressure']}
+  see={[['/node/streams-and-backpressure/', 'Streams and back-pressure']]}
+>
+
+**What's going on.** It ignores **back-pressure**. `res.write()` returns `false` when the socket's buffer is full, which means stop sending. This code keeps writing, so everything the fast upstream sends is buffered in memory waiting for the slow client. Many slow clients means many fully buffered files.
+
+**The fix.** `await pipeline(upstream, res)`. It pauses the upstream when the response buffer is full, resumes on `drain`, propagates errors, and destroys the upstream if the client disconnects (otherwise you keep downloading for nobody). If you must write manually: check the return value of `write()` and wait for `'drain'`. Also set timeouts for slow clients and cap concurrent transfers.
+
+**How you'd prove it.** A test with a deliberately slow reader (throttled socket) shows memory per connection bounded by the high-water mark. Disconnecting mid-transfer stops the upstream request.
+
+<Fragment slot="followups">
+
+- **What's `highWaterMark`?** The buffer threshold (bytes or objects) at which a stream signals back-pressure. For byte streams it's 64 KiB by default since Node 22 (16 KiB before that); object-mode streams count objects instead (16).
+
+</Fragment>
+</Scenario>
+
+### 5. RSS grows while the heap is flat
+
+<Scenario
+  question="Container memory (RSS) keeps rising to the limit, but `heapUsed` is stable at 300 MB. Heap snapshots show nothing growing. Where is the memory going?"
+  difficulty="staff"
+  tags={['memory', 'buffers', 'native']}
+  see={[['/js/stack-and-heap/', 'Stack and heap']]}
+>
+
+**What's going on.** Memory outside the V8 heap. **Buffers** live in `external` / `arrayBuffers` memory (check `process.memoryUsage()`): retaining many large Buffers (or small slices of large pooled Buffers, which keep the whole parent alive) grows RSS but not `heapUsed`. Other sources: native addons (image processing, compression, DB drivers), many worker threads (each has its own heap), and the system allocator's **fragmentation**, especially with many threads on glibc.
+
+**The fix.**
+- Graph `external` and `arrayBuffers` next to `heapUsed`. If they grow, find who holds Buffers: copy small slices you keep long-term (`Buffer.from(slice)`), stream instead of accumulating, check native libraries for known leaks.
+- For fragmentation: try `jemalloc` (via `LD_PRELOAD`) or `MALLOC_ARENA_MAX=2` and compare RSS.
+- Bound the number of worker threads.
+
+**How you'd prove it.** After the change, RSS stabilises in a soak test. The external memory metric is flat.
+
+<Fragment slot="followups">
+
+- **Why doesn't a heap snapshot show it?** Snapshots show JS objects, including the small `Buffer` wrapper, but not the native memory behind it.
+
+</Fragment>
+</Scenario>
+
+### 6. OOMKilled with heap to spare
+
+<Scenario
+  question="Pods have a 1 GiB memory limit. They're OOMKilled by Kubernetes, but your heap metrics never showed more than 700 MB, and you never saw a JavaScript 'heap out of memory' error. Explain, and configure it properly."
+  difficulty="hard"
+  tags={['kubernetes', 'memory', 'v8']}
+  see={[['/k8s/config-and-storage/', 'Config and storage'], ['/k8s/deploying-node-on-kubernetes/', 'Deploying Node on Kubernetes']]}
+>
+
+**What's going on.** The container limit applies to the whole process (RSS: heap + external Buffers + code + thread stacks + allocator overhead), and the kernel kills the process with `SIGKILL` the moment the cgroup exceeds it. V8's heap limit is separate. If V8's limit is high (it's derived from available memory, and older Node versions didn't read cgroup limits correctly), the heap is allowed to grow until the **container** dies first, with no JS error and no chance to log anything.
+
+**The fix.**
+- Set `--max-old-space-size` explicitly to about 70–75% of the container limit (for example 700 for 1 GiB), leaving room for non-heap memory. Recent Node versions size the heap from cgroup limits, but setting it explicitly is predictable.
+- Set **requests equal to limits** for memory, so pods aren't scheduled onto nodes that can't hold them.
+- Monitor RSS (container working set), not just the heap, and alert at 80–85% of the limit.
+
+**How you'd prove it.** Under a memory stress test, the process hits V8's heap limit first, producing a JS error with a stack (or GC working harder) instead of a silent kernel kill. `kubectl describe pod` no longer shows `OOMKilled`.
+
+<Fragment slot="followups">
+
+- **Exit code 137?** 128 + 9: killed by `SIGKILL`, usually the OOM killer.
+
+</Fragment>
+</Scenario>
+
+### 7. A fan-out buffers everything
+
+<Scenario
+  question="A nightly job reads 20 million rows and, for each, publishes a message to a queue. It uses `for await` over a DB stream and `publish()` returns a promise, which it doesn't await. Memory climbs to several GB and the job crashes. Why, and what's the fix?"
+  difficulty="core"
+  tags={['streams', 'promises', 'jobs']}
+  see={[['/js/iterators-and-generators/', 'Iterators and generators']]}
+>
+
+**What's going on.** Not awaiting `publish()` removes all back-pressure. The DB stream reads as fast as it can, and millions of pending publish promises and message buffers pile up in memory because the broker is slower than the database. Errors from the un-awaited promises are also lost (or crash the process as unhandled rejections).
+
+**The fix.**
+- **Bounded in-flight work:** keep at most N publishes pending (a semaphore). Wait when the limit is hit, which naturally pauses the `for await` loop and the DB stream behind it.
+- **Batch:** publish in batches (SQS `SendMessageBatch` of 10, Kafka producer batching) and checkpoint after each batch.
+- Handle every promise's rejection.
+
+**How you'd prove it.** Memory is flat during a full run. In-flight count never exceeds N. A killed run resumes from the last checkpoint without republishing the completed batches (or consumers deduplicate).
+
+<Fragment slot="followups">
+
+- **Why does `for await` give back-pressure?** The loop doesn't request the next item until the body finishes, so awaiting inside the body slows the source.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Symptom | Fix |
+|---|---|
+| Export OOM | Cursor / keyset → transform → `pipeline` → response or S3; job + presigned URL |
+| Big uploads | Presigned direct-to-S3 multipart; stream-parse in a job |
+| Heap floor rising | Two heap snapshots, follow retainers; bound caches, remove listeners |
+| Slow clients → memory | Respect `write()` return / `pipeline` |
+| RSS up, heap flat | `external`/`arrayBuffers`, slices retaining parents, allocator fragmentation |
+| OOMKilled, no JS error | `--max-old-space-size` ≈ 75% of limit; monitor RSS |
+| Fan-out blowup | Await with a concurrency limit; batch; checkpoint |

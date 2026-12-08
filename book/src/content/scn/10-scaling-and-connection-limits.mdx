@@ -1,0 +1,221 @@
+---
+title: Scaling and connection limits
+part: Scale & reliability
+order: 10
+level: advanced
+summary: More replicas made latency worse, p99 doubled with flat CPU, fast in staging but slow in production, Lambda exhausting Aurora, protecting the database from spikes, an autoscaler that oscillates, and sizing a service for a launch.
+---
+
+Adding replicas scales the stateless tier. It doesn't scale what they share: the database, its connections, a downstream API, a lock. Every scenario here ends the same way: the bottleneck moved, and you need to **measure where it went** before turning more knobs.
+
+<Callout type="note" title="Core idea">
+  **Total connections = replicas × pool size (× processes per pod).** Size pools from what the database can serve, not from what the app wants. Little's Law (concurrency = throughput × latency) tells you how many you actually need.
+</Callout>
+
+## Scenarios
+
+### 1. More replicas, worse latency
+
+<Scenario
+  question="Traffic grew, so you scaled the API from 6 to 20 replicas. Latency got worse, not better, and the logs show 'remaining connection slots are reserved' and 'too many clients' errors from Postgres. What do you check first, and how do you choose safe pool and concurrency limits?"
+  difficulty="hard"
+  common
+  tags={['postgres', 'pooling', 'scaling']}
+  see={[['/db/orms-pooling-nplus1/', 'ORMs, pooling and N+1'], ['/sd/queueing-theory/', 'Queueing theory']]}
+>
+
+**What's going on.** Each replica has its own pool, say 20 connections. 20 replicas × 20 = 400, more than `max_connections` (or the RDS instance's limit). Even below the limit, Postgres slows down with many active connections: each is a process using memory, and hundreds of concurrent queries contend for CPU, locks and buffers. More replicas meant more concurrency against a fixed-capacity database, so every query got slower.
+
+**What to check first.** DB active vs idle connections and their states, the app's **pool wait time** (time a request waits to get a connection), DB CPU and I/O, lock waits, and the top queries in `pg_stat_statements`. If DB CPU is saturated, the database is the bottleneck and more app replicas can't help.
+
+**The fix.**
+- **Size from the DB down:** the DB can usefully run roughly a small multiple of its CPU cores concurrently. Divide that budget across replicas (budget / replicas = pool per replica), and recompute when the autoscaler's max changes.
+- Use Little's Law to check: 1,000 queries/s × 5 ms per query = 5 connections busy on average. A pool of 10 per pod is plenty.
+- Put a **pooler** in front: PgBouncer (transaction mode) or RDS Proxy, so thousands of client connections share a few hundred server connections.
+- **Cap concurrency at the edge** so excess requests queue briefly or get 503, instead of piling onto the DB.
+- Make queries cheaper (indexes, N+1 fixes), which is the real capacity gain.
+
+**How you'd prove it.** Pool wait time near zero, DB active connections below the budget, and p99 back to baseline, in a load test at peak traffic plus margin.
+
+<Fragment slot="followups">
+
+- **PgBouncer transaction mode gotchas?** No session state between transactions: no session-level `SET`, advisory locks or `LISTEN` (and older versions don't support protocol-level prepared statements).
+- **Why are smaller pools often faster?** Less contention in the DB. Requests queue cheaply in the app instead of expensively in Postgres.
+
+</Fragment>
+</Scenario>
+
+### 2. p99 doubled, CPU is flat
+
+<Scenario
+  question="After Tuesday's release, p99 latency for the main API doubled. Average latency barely moved and CPU looks the same as before. How do you find the cause?"
+  difficulty="hard"
+  common
+  tags={['latency', 'tracing', 'debugging']}
+  see={[['/node/profiling-and-diagnostics/', 'Profiling and diagnostics'], ['/db/orms-pooling-nplus1/', 'ORMs, pooling and N+1']]}
+>
+
+**What's going on.** Flat CPU with worse tail latency means time is spent **waiting**: on a slower query for some inputs, a new external call, a pool wait, a lock, a retry, or an N+1 that only bites for users with lots of data (the tail). The release is the prime suspect.
+
+**The fix.**
+1. **Narrow it down:** compare p99 per endpoint, per tenant and per version (if the canary still runs). Which endpoint and which users?
+2. **Traces:** pull the slowest traces for that endpoint and compare span breakdowns with traces from before the release. The new or longer span names the culprit (a query, an HTTP call, a gap with no span = event-loop or pool wait).
+3. **Diff the release** for new queries, ORM eager-loading changes, new synchronous calls, removed caches, or a logging change (synchronous logging of large objects is a classic).
+4. Check the DB side: `pg_stat_statements` for queries whose mean or max went up, and their plans.
+5. Mitigate with a rollback or flag-off while you fix it.
+
+**How you'd prove it.** The fix brings p99 back for that endpoint and segment. A performance regression test (or a latency budget in the canary analysis) would catch it next time.
+
+<Fragment slot="followups">
+
+- **Why does the average hide it?** If 2% of requests get 10× slower, the mean barely moves but p99 explodes.
+
+</Fragment>
+</Scenario>
+
+### 3. Fast in staging, slow in production
+
+<Scenario
+  question="A new query takes 8 ms in staging and 4 seconds in production. Same code, same indexes, same Postgres version. Why might that be, and how do you test properly?"
+  difficulty="core"
+  common
+  tags={['postgres', 'performance', 'testing']}
+  see={[['/db/explain/', 'Reading EXPLAIN'], ['/db/indexing/', 'Indexing']]}
+>
+
+**What's going on.** Staging isn't production: **data volume** (thousands of rows vs hundreds of millions, so scans that were free aren't), **distribution** (one tenant owns 40% of rows in production, so estimates and plans differ), **stale statistics**, concurrent load and **lock contention**, a cold buffer cache, different configuration (`work_mem`, instance size), and different parameter values hitting different plans.
+
+**The fix.**
+- Run `EXPLAIN (ANALYZE, BUFFERS)` on production (or a production-sized copy), with real parameter values from the slow cases. Compare estimated and actual rows.
+- Fix what it shows: a composite index matching filter and sort, extended statistics for correlated columns, rewriting `OR` / `NOT IN` / function-wrapped columns that prevent index use.
+- Test properly: a staging database restored from an anonymised production snapshot (or a generator matching production's skew), and query-plan checks for critical queries in CI.
+
+**How you'd prove it.** The production plan uses the intended index. The latency of that query in `pg_stat_statements` matches staging within reason.
+
+<Fragment slot="followups">
+
+- **Function on a column?** `WHERE lower(email) = …` can't use a plain index on `email`. Use an expression index.
+
+</Fragment>
+</Scenario>
+
+### 4. Lambda exhausts the database
+
+<Scenario
+  question="A Lambda-based API talks to Aurora Postgres. At peak, Aurora runs out of connections and requests fail, even though the DB CPU is only at 40%. Fix it."
+  difficulty="hard"
+  common
+  tags={['aws', 'lambda', 'aurora']}
+  see={[['/aws/lambda-serverless/', 'Lambda and serverless'], ['/aws/rds-aurora/', 'RDS and Aurora']]}
+>
+
+**What's going on.** Each concurrent Lambda execution environment holds its own connection. At peak, 1,000 concurrent executions want 1,000 connections, more than the instance allows. Connections opened inside the handler (instead of outside) make it worse by reconnecting per invocation, and idle environments keep connections open.
+
+**The fix.**
+- **RDS Proxy** in front of Aurora: it pools and multiplexes connections across Lambda environments and handles failover. This is the standard answer.
+- Create the client **outside the handler** so warm invocations reuse it, with a pool size of 1 per environment.
+- **Reserved concurrency** on the function to cap how many environments (and connections) can exist.
+- For bursty async work, put **SQS between** the trigger and the DB writer, with a capped consumer concurrency.
+- Alternative: the Aurora Data API (HTTP, no persistent connections) for low-volume access.
+
+**How you'd prove it.** `DatabaseConnections` stays below the limit at peak. RDS Proxy metrics show client connections much higher than DB connections. A load test at 2× peak passes.
+
+<Fragment slot="followups">
+
+- **RDS Proxy pinning?** Session state (`SET`, temp tables, some prepared statements) pins a client to a DB connection and reduces multiplexing. Watch the pinning metric.
+
+</Fragment>
+</Scenario>
+
+### 5. Protecting the database from a spike
+
+<Scenario
+  question="A marketing email goes to 2 million users at 9 a.m. and traffic jumps 20× in a minute. Last time, the database fell over and took every feature down with it. How do you protect the database and keep the core features up?"
+  difficulty="hard"
+  common
+  tags={['load-shedding', 'rate-limiting', 'resilience']}
+  see={[['/sd/resilience-patterns/', 'Resilience patterns'], ['/sd/api-design-rate-limiting/', 'API design and rate limiting']]}
+>
+
+**What's going on.** The database is the shared, non-elastic resource. App autoscaling just adds more concurrent queries to it. Without limits, a spike on one feature consumes all DB capacity and every feature fails together.
+
+**The fix.**
+- **Absorb:** cache what the email links to (landing page, product data) at the CDN and in Redis, and pre-warm it before the send.
+- **Limit:** rate limits per user and tenant at the edge (API gateway, WAF), and a **concurrency cap** on DB-heavy endpoints.
+- **Shed:** when queue time or DB latency crosses a threshold, return 429/503 quickly for low-priority traffic (recommendations, analytics) to protect checkout and login. Prioritise by endpoint.
+- **Bulkheads:** separate connection pools (or services) per feature class, so one feature can't take all the connections.
+- **Queue writes** that don't need to be synchronous (events, analytics, emails).
+- Coordinate: stagger the send over an hour, which is the cheapest fix of all.
+
+**How you'd prove it.** A load test replays a 20× spike: checkout's error rate and latency stay within SLO while low-priority endpoints shed. DB CPU stays below its ceiling.
+
+<Fragment slot="followups">
+
+- **Why not just autoscale the DB?** Vertical scaling takes minutes and often a failover. Read replicas help only reads. It's capacity planning, not spike protection.
+
+</Fragment>
+</Scenario>
+
+### 6. The autoscaler keeps flapping
+
+<Scenario
+  question="The HPA scales the service between 4 and 30 pods several times an hour. Each scale-out comes too late (latency spikes first) and each scale-in drops connections. What's wrong and how do you tune it?"
+  difficulty="hard"
+  tags={['kubernetes', 'hpa', 'autoscaling']}
+  see={[['/k8s/scaling-and-reliability/', 'Scaling and reliability']]}
+>
+
+**What's going on.** The metric and the timing are wrong. Scaling on CPU for an I/O-bound Node service is a weak signal: CPU is low while requests wait on the DB, then spikes late. New pods take a minute to become useful (scheduling, image pull, warm-up), so the scale-out lags the spike. Aggressive scale-in removes pods as soon as load dips, then the next burst needs them back. Scale-in without graceful shutdown also drops in-flight requests.
+
+**The fix.**
+- **Scale on a better signal:** requests per second per pod, concurrency, or queue age (KEDA or custom metrics), with a target that leaves headroom.
+- **Stabilisation windows** (`behavior.scaleDown.stabilizationWindowSeconds: 300`) and step limits: scale up fast, scale down slowly.
+- Reduce time-to-useful: small images, warm-up before readiness, and a minimum replica count that covers normal peaks. Scheduled scaling for known daily peaks.
+- Graceful shutdown so scale-in is invisible.
+
+**How you'd prove it.** Replica count follows traffic smoothly on a graph. p99 stays flat during ramps. No 5xx on scale-in.
+
+<Fragment slot="followups">
+
+- **What if the bottleneck is the DB?** Then autoscaling the app should be **capped** at what the DB can take. Beyond that, scaling out makes things worse.
+
+</Fragment>
+</Scenario>
+
+### 7. Will it survive launch day?
+
+<Scenario
+  question="Next month a big customer onboards and expected traffic triples. Your manager asks, 'Will we be fine?' How do you answer with evidence instead of a guess?"
+  difficulty="staff"
+  tags={['capacity-planning', 'load-testing']}
+  see={[['/sd/estimation/', 'Estimation'], ['/sd/slo-sla/', 'SLOs and SLAs']]}
+>
+
+**What's going on.** It's a capacity planning question. You need to know which resource runs out first at 3× and whether you can raise it in time.
+
+**The fix.**
+1. **Model the load:** today's peak requests per second per endpoint, and how the new customer's usage differs (bigger accounts mean heavier queries per request, not just more requests).
+2. **Find the first bottleneck:** for each tier (pods, DB CPU and connections, Redis, queues, third-party rate limits), compare current peak utilisation × 3 against its limit.
+3. **Load-test to break:** replay a realistic traffic mix in a production-like environment, ramping past 3× until something fails, and record which component fails and at what load.
+4. **Plan headroom:** fix or scale the first two bottlenecks, set autoscaling limits, check AWS service quotas, and define the shedding behaviour if you're wrong.
+5. Onboard the customer gradually if possible (a percentage of their users at a time).
+
+**How you'd prove it.** A load-test report: "at 3.5× we hit X at Y% utilisation; after change Z, the first limit is at 5×." Dashboards and alerts are in place for the launch.
+
+<Fragment slot="followups">
+
+- **What's often forgotten?** Third-party rate limits, cloud quotas (ENIs, IPs in the subnet, Lambda concurrency), and batch jobs that also scale with data size.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Problem | First look | Fix |
+|---|---|---|
+| Scaling out made it worse | Pool wait time, DB active connections, DB CPU | Pool budget / replicas, PgBouncer or RDS Proxy, edge concurrency cap |
+| p99 up, CPU flat | Traces by endpoint/tenant/version | Find the waiting span; roll back; fix the query or call |
+| Staging fast, prod slow | `EXPLAIN ANALYZE` on prod-sized data | Right index, statistics, production-like test data |
+| Lambda → DB exhaustion | Concurrent executions vs connections | RDS Proxy, client outside handler, reserved concurrency |
+| Spike protection | Which features share the DB | Cache, rate limit, shed by priority, bulkheads, queue writes |
+| Flapping autoscaler | Metric choice, time-to-useful | RPS/concurrency metric, stabilisation, warm-up, min replicas |

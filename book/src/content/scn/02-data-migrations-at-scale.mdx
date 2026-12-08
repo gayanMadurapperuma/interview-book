@@ -1,0 +1,334 @@
+---
+title: Schema and data migrations at scale
+part: Data
+order: 2
+level: advanced
+summary: Backfills on billions of rows, renames across independently deployed services, lock-queue outages, int-to-bigint, unique constraints on dirty data, partitioning live tables and moving a tenant between databases, all without downtime.
+---
+
+Changing a small table is a one-line migration. Changing a table with billions of rows, live traffic, and old and new code running together during a rolling deploy is a project. Every scenario in this chapter has the same answer underneath: **never change a big live table in one step**. Expand the schema, migrate the data in small resumable batches, switch reads, then contract, and prove each step before the next.
+
+<Analogy>
+  Replacing a bridge while traffic is still crossing it. You build the new span alongside the old one (expand), move lanes over a few at a time (migrate), watch that nothing falls in the river (verify), and only then demolish the old span (contract). Closing the bridge for a weekend is the one option you don't have.
+</Analogy>
+
+<Callout type="note" title="Core idea">
+  **Expand → migrate → contract.** Every step must be safe with both the old and the new code running, every batch must be idempotent and resumable, and every lock must have a timeout.
+</Callout>
+
+## Scenarios
+
+### 1. A required tenant ID on billions of rows
+
+<Scenario
+  question="You need to add a required `tenant_id` to a table with billions of rows. The service runs rolling deployments and takes live traffic all day. How do you backfill it and make it NOT NULL, and how do you validate the migration?"
+  difficulty="staff"
+  common
+  tags={['postgres', 'backfill', 'zero-downtime']}
+  see={[['/db/mvcc-locks-deadlocks/', 'MVCC, locks and deadlocks'], ['/db/schema-design/', 'Schema design']]}
+>
+
+**What's going on.** `ALTER TABLE … ADD COLUMN tenant_id NOT NULL` with a default rewrites or scans the whole table under an `ACCESS EXCLUSIVE` lock, and during a rolling deploy old pods don't know the column exists. So it has to be done in phases where each phase is compatible with the code before and after it.
+
+**The fix.**
+1. **Expand:** add `tenant_id` as a *nullable* column with no default. This is a metadata-only change and instant.
+2. **Dual write:** deploy code that sets `tenant_id` on every insert and update. From here on, no new nulls appear.
+3. **Backfill:** a background job walks the primary key in ranges (say 5–10k rows), runs `UPDATE … SET tenant_id = … WHERE id BETWEEN $1 AND $2 AND tenant_id IS NULL`, commits each batch, stores the last key as a checkpoint, and sleeps to keep replica lag and I/O within a budget.
+4. **Constrain without a long lock:** `ADD CONSTRAINT tenant_id_nn CHECK (tenant_id IS NOT NULL) NOT VALID` (instant), then `VALIDATE CONSTRAINT` (scans, but only takes a lock that lets reads and writes continue). On Postgres 12+, `SET NOT NULL` then uses the validated check and skips the scan; drop the check afterwards.
+5. **Index** with `CREATE INDEX CONCURRENTLY`, then switch reads and queries to filter by tenant.
+
+**How you'd prove it.** `SELECT count(*) WHERE tenant_id IS NULL` reaches zero, and stays there, before the constraint is added. Per-range row counts and checksums match a source of truth (for example the parent table the tenant is derived from). Sampled rows are compared against the derivation logic. Replica lag, lock waits and p99 latency are watched on a dashboard throughout, with a kill switch on the backfill.
+
+<Fragment slot="followups">
+
+- **Why ranges on the primary key and not `LIMIT/OFFSET`?** Offset rescans everything it skips, so each batch gets slower. Key ranges use the index and stay constant.
+- **How do you derive `tenant_id` for old rows?** From the owning parent (join to `accounts`), and log rows that can't be derived to a quarantine table, not silently set to a default.
+- **What would you do on a 2 TB table in MySQL?** Online schema change tools (gh-ost, pt-osc) that copy into a shadow table and swap.
+
+</Fragment>
+</Scenario>
+
+### 2. Renaming a column three services use
+
+<Scenario
+  question="A column `customer_ref` needs to become `account_id`. Three services read and write it and they deploy independently, on their own schedules. How do you do the rename?"
+  difficulty="hard"
+  common
+  tags={['schema', 'microservices']}
+  see={[['/sd/coupling-microservices/', 'Coupling and microservices']]}
+>
+
+**What's going on.** A real `RENAME COLUMN` is instant in the database but breaks every reader and writer that hasn't deployed yet. With independent deploys there's no moment when all three are on new code.
+
+**The fix.** Treat it as add-new, move-everyone, remove-old:
+1. Add `account_id`. Keep both columns in sync, either in every writer or with a trigger during the transition (the trigger copies whichever side was written).
+2. Backfill `account_id` from `customer_ref` in batches.
+3. Move **readers** to `account_id`, one service at a time.
+4. Move **writers** to write only `account_id` (the trigger keeps the old column filled for anyone still reading it).
+5. When no query touches `customer_ref` for a full release cycle, drop the trigger, then the column.
+
+Better long term: services shouldn't share a table at all. One service owns it and the others go through its API or events, which turns a schema change into an API versioning question.
+
+**How you'd prove it.** `pg_stat_statements` (or query logs) shows no statements referencing `customer_ref` before you drop it. A periodic job compares the two columns during the transition and alerts on any mismatch.
+
+<Fragment slot="followups">
+
+- **Why not a view with the old name?** It can work for reads, but writes through views and ORMs get awkward. It's a reasonable trick for a short transition.
+- **Who owns the drop?** The owning team, after a checklist confirms that every consumer has moved.
+
+</Fragment>
+</Scenario>
+
+### 3. A migration took the site down
+
+<Scenario
+  question="A migration that 'just added a column with a default' ran during the day. Within two minutes every API request was timing out, and the outage lasted until someone killed the migration. What happened, and how do you stop it happening again?"
+  difficulty="hard"
+  common
+  tags={['postgres', 'locks', 'incident']}
+  see={[['/db/mvcc-locks-deadlocks/', 'MVCC, locks and deadlocks']]}
+>
+
+**What's going on.** The lock **queue**, not the migration itself. `ALTER TABLE` needs an `ACCESS EXCLUSIVE` lock. A long-running query or open transaction (an analytics query, a forgotten `idle in transaction` session) was holding a weaker lock, so the `ALTER` waited. Every new query on that table then queued *behind* the waiting `ALTER`, because Postgres grants locks in order. A change that takes milliseconds blocked all traffic for as long as the old transaction lived. Other classic causes are a default that's volatile (forcing a table rewrite), or `CREATE INDEX` without `CONCURRENTLY`.
+
+**The fix.**
+- Every migration sets `SET lock_timeout = '3s'` and a `statement_timeout`, and is retried with backoff. Failing fast and retrying is far better than queuing the whole site.
+- Use `CREATE INDEX CONCURRENTLY`, `NOT VALID` then `VALIDATE` for constraints and foreign keys, and constant defaults (instant in PG 11+).
+- Check `pg_stat_activity` for long transactions before running, and set `idle_in_transaction_session_timeout` globally.
+- Lint migrations in CI (squawk, strong_migrations-style rules) and rehearse on a production-sized copy.
+
+**How you'd prove it.** The CI linter blocks the bad pattern. Rehearsal timings are recorded on a production-sized snapshot. In production, alert on lock-wait time and on the count of sessions blocked by a lock.
+
+<Fragment slot="followups">
+
+- **How do you see who blocks whom?** `pg_blocking_pids(pid)` joined with `pg_stat_activity`.
+- **What did you do in the moment?** Cancel the migration (`pg_cancel_backend`), not the victims. The queue drains instantly.
+
+</Fragment>
+</Scenario>
+
+### 4. The ID column is about to overflow
+
+<Scenario
+  question="The `events` table's primary key is a 32-bit `integer` and the sequence is at 1.9 billion. At current growth you have about six weeks before inserts start failing. Plan the change."
+  difficulty="staff"
+  tags={['postgres', 'bigint', 'zero-downtime']}
+  see={[['/db/schema-design/', 'Schema design']]}
+>
+
+**What's going on.** `ALTER COLUMN id TYPE bigint` rewrites the whole table and every index under an exclusive lock, which means hours of downtime at this size. Foreign keys in other tables that reference `events.id` have the same problem.
+
+**The fix.**
+1. Add `id_new bigint`. A trigger sets `id_new = id` on insert and update.
+2. Backfill `id_new` in key-range batches. Build a unique index on it `CONCURRENTLY`.
+3. Do the same for the referencing foreign-key columns.
+4. In one short transaction (with `lock_timeout`): rename the columns, attach the sequence to the new column (`ALTER SEQUENCE … OWNED BY`, set the default), and swap the primary key using the prebuilt index (`ADD CONSTRAINT … PRIMARY KEY USING INDEX`). Re-add foreign keys as `NOT VALID`, then validate.
+5. Fix the application side as well: anything parsing IDs as 32-bit (JS `number` is fine to 2^53; Java `int` or a protobuf `int32` field is not).
+
+As a short-term buffer while this ships: alert on sequence usage and know the emergency option (restart the sequence at negative numbers), which buys time but is ugly.
+
+**How you'd prove it.** Mismatch query `WHERE id_new IS DISTINCT FROM id` returns zero before the swap. Rehearse the swap on a snapshot and time it. Afterwards, an insert test with an ID above 2^31 passes end to end, including in every consumer.
+
+<Fragment slot="followups">
+
+- **How would you have caught this earlier?** A scheduled check of every sequence's percentage used, alerting at 50%.
+- **UUID instead?** For new tables, yes (UUIDv7 keeps index locality). Converting this one is the same multi-step dance.
+
+</Fragment>
+</Scenario>
+
+### 5. Running a backfill without hurting production
+
+<Scenario
+  question="Your backfill job crashed at 60%. While it ran, replica lag climbed to several minutes and users saw stale data. How do you make it restartable and safe to run alongside production traffic?"
+  difficulty="core"
+  tags={['backfill', 'replication', 'jobs']}
+  see={[['/db/replication/', 'Replication']]}
+>
+
+**What's going on.** Two problems. The job had no checkpoint, so a restart means starting over (or worse, double-applying non-idempotent changes). And it wrote as fast as it could: big batches generate a lot of WAL, which replicas must replay, and each batch's dead tuples add vacuum work.
+
+**The fix.**
+- **Idempotent batches:** each `UPDATE` includes the "not done yet" predicate (`WHERE tenant_id IS NULL`), so running a range twice is harmless.
+- **Checkpoints:** store the last completed key in a table after each batch commits. On restart, resume from there.
+- **Throttle on feedback:** before each batch, check replica lag (`pg_stat_replication`) and DB CPU, and back off when they cross a threshold. Use small batches with a pause.
+- **Operate it:** a kill switch (a flag the loop checks), a progress metric (rows done / estimated total), and run heavy phases off-peak.
+
+**How you'd prove it.** Kill the job mid-run in staging and confirm it resumes without duplicate effects. In production, the replica-lag graph stays under the budget for the whole run.
+
+<Fragment slot="followups">
+
+- **Why not one big `UPDATE`?** One long transaction holds row locks, blocks vacuum, bloats the table and can't be resumed.
+- **Where should the job run?** As its own deploy or job, not inside the API pods, so scaling the API doesn't run it many times.
+
+</Fragment>
+</Scenario>
+
+### 6. A unique constraint on dirty data
+
+<Scenario
+  question="Duplicate user records keep causing bugs, so you want a unique constraint on `(tenant_id, lower(email))`. The table already has thousands of duplicates and new ones arrive every hour. How do you get the constraint in place?"
+  difficulty="hard"
+  tags={['postgres', 'data-quality']}
+  see={[['/db/indexing/', 'Indexing']]}
+>
+
+**What's going on.** You can't build a unique index while duplicates exist, and if you clean up first, new duplicates arrive before the index finishes. The source of duplicates is usually a check-then-insert race in the application.
+
+**The fix.**
+1. **Stop new duplicates first:** change the write path to `INSERT … ON CONFLICT` against a temporary guard (an advisory lock keyed on tenant and email), or serialise sign-up on that key.
+2. **Decide the merge rule with the product owner** (keep the oldest? the most recently active?) and how to re-point child rows (orders, sessions) at the surviving record. Run the merge in batches with an audit table of what was merged into what, so it can be reversed.
+3. `CREATE UNIQUE INDEX CONCURRENTLY`. If a duplicate slips in, the build fails and leaves an `INVALID` index: drop it, clean up, retry.
+4. Switch the write path to rely on the index (`ON CONFLICT (tenant_id, lower(email))`).
+
+**How you'd prove it.** A duplicate-finding query (`GROUP BY … HAVING count(*) > 1`) returns zero. The index is valid (`pg_index.indisvalid`). A concurrency test running 50 parallel sign-ups with the same email creates exactly one user.
+
+<Fragment slot="followups">
+
+- **Why is check-then-insert racy?** Two requests both check, both see nothing, both insert. Only a database constraint closes the window.
+- **Case-insensitive alternative?** The `citext` type, or store a normalised column.
+
+</Fragment>
+</Scenario>
+
+### 7. Partitioning a live table
+
+<Scenario
+  question="One 4 TB table holds every tenant's audit events. Queries, vacuum and deletes of old data are all getting slow. You want to partition it by time (or tenant) without downtime. How?"
+  difficulty="staff"
+  common
+  tags={['postgres', 'partitioning']}
+  see={[['/db/partitioning-sharding/', 'Partitioning and sharding']]}
+>
+
+**What's going on.** You can't convert an existing table into a partitioned one in place. You build a new partitioned table and move to it. Pick the key from the access pattern: **time** if retention and recent-data queries dominate (old partitions can be dropped instantly instead of deleted), **tenant** (hash or list) if queries are always per-tenant and you might move big tenants out later.
+
+**The fix.**
+1. Create `audit_events_p` partitioned by the chosen key, with partitions created ahead of time (pg_partman or a scheduled job).
+2. **Dual write** new events to both tables, or write to the new one and attach the old table as a partition for its range if the data allows it (attach with a pre-validated `CHECK` constraint to avoid the scan).
+3. Backfill history in batches, oldest first, with checkpoints.
+4. **Compare** counts and checksums per partition range.
+5. Switch reads behind a feature flag, per tenant or a percentage at a time.
+6. Stop dual writes, keep the old table read-only for a while, then drop it.
+
+**How you'd prove it.** Per-range counts match. `EXPLAIN` shows partition pruning for the main queries. Retention becomes `DROP TABLE` of an old partition. Vacuum time per partition is a fraction of the old table's.
+
+<Fragment slot="followups">
+
+- **Downside of partitioning?** Every unique constraint must include the partition key, and queries without the key scan every partition.
+- **When to shard instead?** When one node's write throughput or storage is the limit, not just table size.
+
+</Fragment>
+</Scenario>
+
+### 8. The deploy pipeline hangs on a migration
+
+<Scenario
+  question="Tonight's deploy has been stuck for 40 minutes on a migration that adds a foreign key. Nothing is erroring, the migration is just waiting. Pods from the previous version are still serving. What do you look at, and what do you do?"
+  difficulty="hard"
+  tags={['postgres', 'vacuum', 'incident']}
+  see={[['/db/mvcc-locks-deadlocks/', 'MVCC, locks and deadlocks']]}
+>
+
+**What's going on.** It's waiting on a lock. Look at `pg_stat_activity` with `pg_blocking_pids` for the migration's session. Two common blockers: a long transaction (a report, a stuck worker, `idle in transaction`) or an **anti-wraparound autovacuum** on the table. Normal autovacuum gets cancelled when someone needs a conflicting lock; the anti-wraparound kind does **not**, because it's protecting the database from transaction-ID wraparound. Adding a foreign key needs locks on **both** tables, which doubles the chances.
+
+**The fix.**
+- Now: cancel the migration (it should have had a `lock_timeout`; without one, it also blocks everyone queued behind it). If the blocker is a stuck app transaction, kill that. **Never kill an anti-wraparound vacuum**: let it finish and re-run the migration afterwards.
+- Properly: migrations use `lock_timeout` and retries. Foreign keys are added `NOT VALID` then `VALIDATE`d separately. The deploy pipeline treats "migration couldn't get a lock" as retry later, not as fail and roll back.
+- Watch transaction-ID age (`age(relfrozenxid)`) so wraparound vacuums are expected, not a surprise.
+
+**How you'd prove it.** The migration lint enforces `lock_timeout`. A dashboard shows the oldest transaction age and the oldest XID age per table, with alerts on both.
+
+<Fragment slot="followups">
+
+- **What is wraparound?** Transaction IDs are 32-bit. Rows must be frozen before the counter wraps, or Postgres stops accepting writes to protect data.
+- **Why could old pods keep serving?** The migration hadn't committed, and the change was backward compatible, which is exactly why expand-contract matters.
+
+</Fragment>
+</Scenario>
+
+### 9. Moving one tenant to its own database
+
+<Scenario
+  question="Your largest customer requires its data in a dedicated database (in a specific region) for compliance. It's 800 GB inside the shared multi-tenant database and it's in use 24/7. How do you move it with near-zero downtime?"
+  difficulty="staff"
+  tags={['multi-tenancy', 'cdc', 'migration']}
+  see={[['/db/cdc-outbox/', 'CDC and outbox'], ['/db/replication/', 'Replication']]}
+>
+
+**What's going on.** You need to copy a filtered subset (one tenant's rows across many tables) while it keeps changing, then switch that tenant's traffic over with only a short write pause.
+
+**The fix.**
+1. **Routing first:** add a tenant → database lookup (a "tenant directory") that every service uses to pick its connection. Today it points everyone at the shared DB.
+2. **Initial copy plus change stream:** logical replication with row filters (PG 15+), or CDC (Debezium) filtered by `tenant_id`, to stream the snapshot and then ongoing changes into the new database.
+3. **Verify while live:** per-table counts and checksums for that tenant on both sides, until the lag is near zero.
+4. **Cutover:** put that tenant briefly into read-only mode (seconds to minutes), wait for the replication lag to reach zero, run the final verification, flip the directory entry, and lift read-only. Jobs and caches must also read the directory.
+5. Keep reverse replication or a frozen copy for a rollback window, then delete the tenant's rows from the shared database.
+
+**How you'd prove it.** The checksums match at cutover. The rehearsal on a staging copy of the tenant is timed. After cutover, there are no queries for that tenant on the shared DB (tagged in `application_name` or logs), and an error-rate dashboard filtered to the tenant stays flat.
+
+<Fragment slot="followups">
+
+- **Sequences and IDs?** If IDs are global (UUIDs or a central sequence), there are no collisions. With per-DB sequences, you must set the new DB's sequences above the copied max.
+- **What about the cache?** It's keyed by tenant, so flush that tenant's keys at cutover.
+
+</Fragment>
+</Scenario>
+
+### 10. Rolling back a data migration
+
+<Scenario
+  question="A release that included a data migration went out an hour ago and a serious bug has appeared. Can you roll back? What decides whether you roll back or fix forward?"
+  difficulty="core"
+  common
+  tags={['release', 'rollback']}
+>
+
+**What's going on.** Code rolls back in minutes. Data doesn't: any rows written by the new code since the release live only in the new shape. That's why rollback-ability has to be designed in before the release.
+
+**The fix.**
+- **Designed in:** expand-contract means the old column or table still exists and is still being written (dual write), so rolling the code back is safe and the data migration can just be paused. Destructive steps (drop, overwrite) come in a later release, after the new path has been proven.
+- **If it was destructive:** a snapshot or point-in-time recovery restores the old data, but you then have to replay the hour of new writes. That's usually worse than fixing forward.
+- **Decision rule:** roll back if the old code is compatible with the current schema and data. Fix forward if the migration was one-way, behind a flag you can turn off if there is one.
+
+**How you'd prove it.** Every release that includes a migration runs a CI test that exercises the previous app version against the new schema. That's the guarantee the rollback actually works.
+
+<Fragment slot="followups">
+
+- **What's a reversible migration?** One whose down-migration doesn't lose data written in the meantime. Most data migrations aren't, which is the point.
+
+</Fragment>
+</Scenario>
+
+### 11. Who runs the migrations?
+
+<Scenario
+  question="Your NestJS service runs database migrations on startup. After moving to 10 replicas, deploys sometimes fail with 'relation already exists' and once left the schema half-migrated. How should migrations run?"
+  difficulty="core"
+  tags={['deploy', 'kubernetes', 'migrations']}
+  see={[['/k8s/deploying-node-on-kubernetes/', 'Deploying Node on Kubernetes']]}
+>
+
+**What's going on.** Ten pods start together and all try to run the same migrations at once. Even with the tool's own lock table, some tools race, and a migration that fails halfway in one pod while others continue leaves the schema in a mixed state. It also couples app startup to the migration's duration, so health checks fail and pods restart mid-migration.
+
+**The fix.** Run migrations **once, as a separate step** before the new version rolls out: a Kubernetes `Job` or pipeline stage that runs with one replica, takes an advisory lock, wraps each migration in a transaction where possible (Postgres DDL is transactional, except `CONCURRENTLY`), and blocks the rollout if it fails. Because old pods keep running during and after the migration, every migration must be backward compatible with the previous app version (expand-contract).
+
+**How you'd prove it.** The pipeline shows a single migration run per deploy. The CI step runs the previous version's test suite against the new schema.
+
+<Fragment slot="followups">
+
+- **What about the `CONCURRENTLY` index?** It can't run inside a transaction, so put it in its own migration step with retry-safe `IF NOT EXISTS` logic.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Situation | Reach for |
+|---|---|
+| New required column | Nullable → dual write → batched backfill → `CHECK NOT VALID` → `VALIDATE` → `SET NOT NULL` |
+| Rename / retype | Add new column, sync with trigger, backfill, move readers then writers, drop last |
+| Any DDL on a hot table | `lock_timeout`, retry, `CONCURRENTLY`, `NOT VALID`, check for long transactions first |
+| Backfill | Key-range batches, idempotent predicate, checkpoint, throttle on replica lag, kill switch |
+| Unique on dirty data | Stop new duplicates → merge with audit → `CREATE UNIQUE INDEX CONCURRENTLY` |
+| Validation | Null counts, per-range counts and checksums, sampled comparisons, `pg_stat_statements` for old-column usage |

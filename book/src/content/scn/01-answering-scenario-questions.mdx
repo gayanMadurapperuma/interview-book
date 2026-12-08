@@ -1,0 +1,90 @@
+---
+title: Answering scenario questions
+part: How to answer
+order: 1
+level: core
+summary: How senior interviews use production scenarios, a 90-second structure (cause, design, proof) that works for all of them, the clarifying questions worth asking, and a fully worked example.
+---
+
+A scenario question describes something that broke in production, or is about to, and asks what you would do. "We scaled to eight replicas and latency got *worse*." "A tenant saw another tenant's invoice." "The export endpoint OOM-kills the pod." There is no single right answer. The interviewer wants to see whether you have run real systems: whether you look before you change things, know the usual causes, design a fix that survives retries and concurrency, and can prove it worked.
+
+<Analogy>
+  A doctor in A&E. A good one doesn't prescribe straight away: they ask a few targeted questions, check the vital signs, name the most likely causes in order, treat the one the evidence points to, and then watch to see whether the patient improves. A scenario answer has the same shape: **triage, diagnose, treat, monitor**.
+</Analogy>
+
+## Why it matters
+
+These questions separate people who have read about distributed systems from people who have been paged about them. They are often recorded (one-way video, about 2–3 minutes per answer) or asked live as the core of a senior backend loop. Every chapter in this volume uses the same structure, so learn it once here.
+
+## The 90-second structure
+
+| Step | Time | What you say |
+|---|---|---|
+| **1. Restate and scope** | ~10 s | One sentence playing back the problem, plus one or two assumptions ("I'll assume Postgres and Kubernetes"). |
+| **2. What's going on** | ~25 s | The most likely cause, *why* it produces exactly these symptoms, and what you'd check first to confirm it. |
+| **3. The fix / design** | ~35 s | The immediate mitigation, then the proper fix. Name the mechanism (`SKIP LOCKED`, outbox, `AsyncLocalStorage`), not just "make it scalable". |
+| **4. How you'd prove it** | ~20 s | The metric that should move, the test that pins the behaviour, and the guardrail (alert, invariant check) that catches a regression. |
+
+The last step is the one most candidates skip, and the one interviewers remember. "Duplicate jobs drop to zero, and here's the integration test that runs 50 workers against one queue and asserts each job was claimed once" beats "and then it works".
+
+<Callout type="tip" title="Mitigate, then fix">
+  In incident-shaped questions, separate **stop the bleeding** (roll back, scale down, flip a flag, shed load) from **the real fix** (redesign, migrate, add a constraint). Saying "first I'd roll back, because we're losing data right now" shows judgement that a perfect redesign alone doesn't.
+</Callout>
+
+## Clarifying questions worth asking
+
+You don't need many. Pick the one or two that change your answer:
+
+- **Scale:** rows, requests per second, tenants. A backfill on 10 million rows and one on 10 billion are different problems.
+- **What changed:** a deploy, a traffic shift, a dependency, a data shape. Most incidents start with a change.
+- **Consistency needs:** can a user see stale data for a few seconds? Is a duplicate email annoying or is a duplicate payment unacceptable?
+- **Constraints:** zero downtime? Rolling deploys with old and new code running together? Regulated data?
+
+If the interviewer says "your call", state the assumption out loud and move on.
+
+## Words that signal experience
+
+- **Trade-offs, named:** "A Postgres job table keeps the job in the same transaction as the data, but at around a few thousand jobs per second I'd move to a queue."
+- **Failure first:** "What happens if the worker dies halfway?", "What if this runs twice?", "What if old code is still running?"
+- **Measurement before change:** "Before touching pool sizes I'd look at pool wait time and DB active connections."
+- **Order of operations:** "Expand, migrate, contract." "Fail readiness, drain, close, exit."
+
+## A worked example
+
+<Scenario
+  question="After a release, users of one customer start seeing a few rows belonging to another customer, but only under heavy load. It's rare and you can't reproduce it locally. Walk me through it."
+  difficulty="hard"
+  tags={['multi-tenancy', 'concurrency']}
+  see={[['/node/what-is-node/', 'What is Node'], ['/sec/authorization/', 'Authorization']]}
+>
+
+**Restate.** Cross-tenant data appears only under concurrency, so this is almost certainly shared mutable state, not a bad query. I'll assume a NestJS API on shared Postgres tables with a `tenant_id` column.
+
+**What's going on.** One request's tenant context is being read by another request. In Node, every request shares one process, so anything stored in a module variable, a singleton service field, or a cache key without the tenant ID can be overwritten by a parallel request between two `await`s. It only shows under load because that's when requests interleave. First check: diff the release for new singletons, module-level state, or cache keys, and search the logs for responses whose `tenant_id` doesn't match the token's.
+
+**The fix.** Immediately: roll back and disable the cache if it's involved. Properly: carry tenant context in `AsyncLocalStorage` (or request scope), never in shared fields; enforce `tenant_id` in the repository layer so a query can't be built without it; add Postgres row-level security as a second wall, set per transaction with `SET LOCAL`; put the tenant ID in every cache key.
+
+**How you'd prove it.** An integration test that fires hundreds of interleaved requests for two tenants and asserts no response contains the other tenant's rows; RLS denies a deliberately unscoped query in CI; a production audit log check that alerts on any tenant mismatch.
+
+<Fragment slot="followups">
+
+- **Why doesn't `async/await` protect you?** It doesn't isolate anything; it only yields, which is exactly when another request runs.
+- **RLS with a connection pool?** Set the tenant with `SET LOCAL` inside each transaction, never a session-level `SET`, or the next borrower inherits it.
+- **Do you notify the customer?** Yes. It's a data incident: scope who saw what from the logs and follow the disclosure process.
+
+</Fragment>
+</Scenario>
+
+## How to use this volume
+
+Each chapter is one area. Read the question, answer out loud for about 90 seconds, then open the model answer and compare. The **Commonly asked** badge marks questions that come up again and again in real senior backend interviews; **Core**, **Hard** and **Staff+** show depth. Use **Show all answers** at the top of a chapter for a quick revision pass.
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Mitigation", "The quick action that limits damage now: roll back, flip a flag, scale, shed load."],
+  ["Root cause", "The underlying reason the system could fail this way, which the real fix removes."],
+  ["Invariant", "A property that must always hold, such as 'each job is claimed once'. The best tests assert invariants."],
+  ["Guardrail", "An alert, constraint or check that catches the same failure if it comes back."],
+  ["Blast radius", "How many users, tenants or systems a failure or change can affect."],
+]} />

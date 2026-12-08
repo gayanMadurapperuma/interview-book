@@ -1,0 +1,220 @@
+---
+title: External APIs and integrations
+part: Scale & reliability
+order: 11
+level: advanced
+summary: Syncing millions of records under a strict rate limit, a slow and flaky third party, incremental sync with deletes, OAuth tokens expiring mid-job, backing up and restoring SaaS data, delivering webhooks to customers, and a partner changing their API without notice.
+---
+
+Integrations fail in ways you don't control: rate limits, timeouts, expired tokens, changed fields, partial outages. Good integration code assumes all of these will happen and makes progress anyway, resumably, within the partner's limits, and without letting a sick dependency make your own service sick.
+
+<Callout type="note" title="Core idea">
+  **Timeout, limit, retry with backoff, checkpoint, reconcile.** Every external call has a timeout, every integration has a rate budget per tenant, and every long sync can resume from where it stopped.
+</Callout>
+
+## Scenarios
+
+### 1. Millions of records, 100 requests per minute
+
+<Scenario
+  question="An external CRM API allows 100 requests per minute per customer org. You need to sync millions of records for each customer, initially and then continuously. Design the sync."
+  difficulty="hard"
+  common
+  tags={['rate-limiting', 'sync', 'integrations']}
+  see={[['/sd/rate-limiter/', 'Rate limiter design'], ['/sd/api-design-rate-limiting/', 'API design and rate limiting']]}
+>
+
+**What's going on.** At 100 requests/minute with 200 records per page, that's 20,000 records a minute: 3 million records take 2.5 hours **if you use every request perfectly**. Anything wasteful (retries, small pages, parallel workers ignoring each other) burns the budget and gets you throttled or blocked.
+
+**The fix.**
+- **Use bulk APIs** where they exist (bulk export or query jobs that return files): one request kicks off a server-side job, saving thousands of paged calls.
+- **One rate limiter per customer org, shared by all workers:** a token bucket in Redis (or a per-tenant queue with a single consumer) so 10 workers together still send 100 requests a minute. Leave headroom for the customer's own usage of their quota.
+- **Respect 429s:** back off using `Retry-After`, and read the quota headers to slow down before hitting the limit.
+- **Checkpoints:** store the cursor or page token after each page, so a crash or deploy resumes, not restarts.
+- **Then incremental:** after the initial load, only fetch records modified since a high-water mark (scenario 3).
+- Show progress and an ETA to the customer, and prioritise interactive requests over background sync within the budget.
+
+**How you'd prove it.** The 429 rate stays near zero. Requests per minute per org never exceed the budget (a metric per tenant). A sync killed at 40% resumes and finishes with correct counts compared with the source.
+
+<Fragment slot="followups">
+
+- **Several of your features share the same customer quota?** Put them all behind the same per-org limiter with priorities, otherwise background sync starves interactive features.
+
+</Fragment>
+</Scenario>
+
+### 2. A slow, flaky third party
+
+<Scenario
+  question="A third-party tax API is used during checkout. It's usually 200 ms, but several times a week it slows to 30 seconds or goes down for a few minutes, and your checkout pods get stuck and stop serving other requests. Make your service resilient to it."
+  difficulty="hard"
+  common
+  tags={['resilience', 'circuit-breaker', 'timeouts']}
+  see={[['/sd/resilience-patterns/', 'Resilience patterns']]}
+>
+
+**What's going on.** No timeout (or a long default) means every checkout request holds its resources (sockets, memory, an event-loop slot, maybe a DB transaction) for 30 s. Concurrency piles up until the pod can't serve anything, including endpoints that don't use the tax API. One sick dependency takes down unrelated features.
+
+**The fix.**
+- **Timeouts on every call** (`AbortSignal.timeout(800)` with `fetch`), based on the dependency's normal p99, not on hope.
+- **Circuit breaker:** after a failure-rate threshold, fail fast for a cool-down period instead of waiting for timeouts, then probe with a few requests.
+- **Bulkhead:** a separate connection pool and concurrency limit for this dependency, so it can't use up all the pod's capacity.
+- **Fallback:** a cached tax rate for the region, or an estimate with a later correction, or a clear "try again" error, depending on the business rule. Ask the business what's acceptable.
+- Never call it inside a DB transaction.
+- Limited retries with jitter, only on idempotent calls.
+
+**How you'd prove it.** A chaos test injects 30 s latency into the dependency: checkout returns the fallback or a fast error within the timeout, other endpoints are unaffected, and the breaker metric shows open/half-open transitions.
+
+<Fragment slot="followups">
+
+- **How do you choose the timeout?** Slightly above the dependency's healthy p99, and inside the caller's overall deadline.
+
+</Fragment>
+</Scenario>
+
+### 3. Incremental sync that misses deletes
+
+<Scenario
+  question="Your incremental sync fetches records where `LastModifiedDate > last_sync_time`. Customers report that records deleted in the source still show up in your app, and that a few updated records are occasionally missed. Fix both."
+  difficulty="hard"
+  tags={['sync', 'cdc', 'data-quality']}
+  see={[['/db/cdc-outbox/', 'CDC and outbox'], ['/sd/time-and-clocks/', 'Time and clocks']]}
+>
+
+**What's going on.** **Deletes:** a deleted record no longer matches any "modified since" query, so you never hear about it. **Missed updates:** timestamp watermarks are fragile. A transaction that commits late can have a modification timestamp *earlier* than your saved watermark (it started before your last sync but committed after). Clock skew and second-level timestamp precision make it worse.
+
+**The fix.**
+- **Deletes:** use the source's deleted-records or recycle-bin API, a change-event stream (CDC or platform events), or tombstones. As a backstop, a periodic **full ID reconciliation** (fetch all IDs, compare with yours, mark the missing ones as deleted).
+- **Watermark overlap:** query from `last_sync_time - overlap` (a few minutes) and upsert idempotently by ID and version, so re-reading records is harmless.
+- Store the watermark as the **max modified time actually seen** in the batch, not the time the sync ran.
+- Prefer a source change token or log position (replay ID, change tracking token) over timestamps when the API offers one.
+
+**How you'd prove it.** Reconciliation reports zero missing and extra records per tenant (it's a metric, and an alert above a threshold). A test with late-committing updates and deletes passes.
+
+<Fragment slot="followups">
+
+- **Why not always do full syncs?** Cost and rate limits. Incremental with periodic reconciliation is the usual balance.
+
+</Fragment>
+</Scenario>
+
+### 4. Token expires in the middle of a long job
+
+<Scenario
+  question="A sync job runs for 3 hours using a customer's OAuth access token, which expires after 1 hour. Midway, calls start failing with 401. When you add refreshing, several workers for the same customer refresh at once and the customer gets disconnected. Design token handling."
+  difficulty="hard"
+  common
+  tags={['oauth', 'concurrency', 'integrations']}
+  see={[['/sec/oauth-oidc/', 'OAuth and OIDC']]}
+>
+
+**What's going on.** Access tokens are short-lived. The fix is refreshing, but many providers **rotate** refresh tokens: each refresh returns a new refresh token and invalidates the old one. Two workers refreshing at the same time both use the old refresh token. One succeeds, the other's attempt fails (or is seen as token theft, and the provider revokes the whole grant).
+
+**The fix.**
+- A **token service** that owns tokens per connection: it hands out a valid access token, refreshing **proactively** before expiry (for example when less than 5 minutes remain).
+- **Single-flight refresh:** a distributed lock per connection (Redis lock or a `SELECT … FOR UPDATE` on the token row) so only one refresh happens. Others wait and then read the new token.
+- Store the new refresh token **atomically** with the access token, encrypted.
+- On an unexpected 401: refresh once and retry once. If the refresh fails with `invalid_grant`, mark the connection as needing re-authorisation, stop the job cleanly (checkpointed), and notify the customer.
+
+**How you'd prove it.** A test with 20 concurrent workers and an expiring token shows exactly one refresh call. The job crosses several expiries without failing.
+
+<Fragment slot="followups">
+
+- **Where do you store tokens?** Encrypted (envelope encryption with KMS), with access audited and never logged. See the security chapter.
+
+</Fragment>
+</Scenario>
+
+### 5. Backing up and restoring a customer's SaaS data
+
+<Scenario
+  question="You're building backup and restore for customers' data in a SaaS platform (records plus attachments, with relationships between objects). How do you take reliable backups, and how do you restore without breaking relationships?"
+  difficulty="staff"
+  tags={['backup', 'restore', 's3']}
+  see={[['/aws/s3/', 'S3']]}
+>
+
+**What's going on.** A backup is only as good as its restore. The hard parts: extracting a lot of data within API limits; a consistent point in time across objects; storing it safely; and restoring in an order that satisfies relationships, while new IDs are assigned by the platform on insert.
+
+**The fix.**
+- **Extract:** bulk APIs, streamed in chunks per object type, incremental after the first full backup (as in scenario 3), with checkpoints.
+- **Store:** S3, encrypted per tenant (KMS), **versioned and with Object Lock** (immutable retention), so ransomware or a bug can't delete backups. Keep a manifest per backup: object counts, checksums, schema version.
+- **Verify** every backup: counts against the source, checksums, and a scheduled **test restore** into a sandbox.
+- **Restore:** build the dependency graph of object types and restore parents before children. Keep an **old ID → new ID map** to rewrite foreign references. Handle circular references with two passes (insert without the reference, then update). Restore idempotently using an external ID field, so a failed restore can be re-run.
+- Let users restore a subset (one object, a date range) and preview the changes before applying them.
+
+**How you'd prove it.** Automated test restores with integrity checks (counts and relationship checks) on a schedule. The time to restore a typical tenant is measured against the promised RTO.
+
+<Fragment slot="followups">
+
+- **Point-in-time consistency?** Mostly approximate on SaaS APIs. Record the backup window and reconcile references that point outside it.
+
+</Fragment>
+</Scenario>
+
+### 6. Sending webhooks to customers
+
+<Scenario
+  question="You now need to send webhooks to customers' endpoints when events happen. Some endpoints are slow, some are down for days, and one customer's endpoint returning 500s shouldn't affect anyone else. Design the delivery system."
+  difficulty="hard"
+  tags={['webhooks', 'queues', 'multi-tenancy']}
+  see={[['/sd/notification-service/', 'Notification service design']]}
+>
+
+**What's going on.** You're now the partner other people integrate with. Delivery has to be reliable (at least once), isolated per customer, secure, and not able to drag down your core service.
+
+**The fix.**
+- Write events to an outbox in the business transaction. A dispatcher creates a **delivery** per subscribed endpoint.
+- **Per-endpoint queues or concurrency limits**, so a slow endpoint only delays its own deliveries.
+- Short timeouts (a few seconds). Retries with exponential backoff over roughly 24–72 hours. Then mark it failed, and **disable the endpoint** after sustained failure, with an email to the customer.
+- **Sign** each payload (HMAC with a per-endpoint secret, timestamp included) and include an event ID so receivers can deduplicate.
+- **SSRF protection:** resolve the customer's URL and block private, loopback and metadata IPs, re-checking on every delivery (DNS can change). Send from a dedicated egress with fixed IPs customers can allow-list.
+- A delivery log UI and manual "redeliver" for customers.
+
+**How you'd prove it.** A test with one endpoint down and one slow shows other endpoints' delivery latency unaffected. A metric records delivery success rate and lag per endpoint.
+
+<Fragment slot="followups">
+
+- **Ordering guarantees?** Usually none across retries. Tell receivers to use the event timestamp or version, or to re-fetch the resource.
+
+</Fragment>
+</Scenario>
+
+### 7. The partner changed their API
+
+<Scenario
+  question="Overnight, a partner started returning a field as a string instead of a number and renamed another one. Your sync silently wrote nulls and wrong values into thousands of customer records before anyone noticed. How do you make integrations robust to this?"
+  difficulty="core"
+  tags={['validation', 'integrations', 'typescript']}
+  see={[['/ts/backend-patterns/', 'TypeScript backend patterns']]}
+>
+
+**What's going on.** TypeScript types for the partner's response are only compile-time promises. At runtime the code trusted whatever came back, coerced it, and wrote it. Nothing failed loudly, so the damage spread.
+
+**The fix.**
+- **Validate at the boundary:** parse every external response with a runtime schema (zod, valibot). Unknown or changed shapes fail **that record** loudly instead of writing garbage.
+- **Quarantine:** invalid records go to a dead-letter store with the raw payload. The sync continues for valid records and alerts on the failure rate.
+- **Circuit-break on anomalies:** if the validation failure rate for an integration jumps (for example above 5%), pause the sync for that integration and alert, rather than continuing.
+- Pin API versions where the partner supports it, and run contract tests against their sandbox in CI on a schedule.
+- Keep raw payloads for a while, so you can re-process after the fix and repair the corrupted records.
+
+**How you'd prove it.** Schema-violation counts per integration are a metric with alerts. A test feeds a changed payload and asserts that nothing is written and the sync pauses.
+
+<Fragment slot="followups">
+
+- **Strict or lenient parsing?** Strict for fields you use. Ignore unknown extra fields, so additive changes don't break you.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Problem | Fix |
+|---|---|
+| Tight rate limit, huge dataset | Bulk APIs, one shared token bucket per org, honour `Retry-After`, checkpoints |
+| Slow or flaky dependency | Timeouts, circuit breaker, bulkhead, fallback, no calls inside transactions |
+| Incremental sync gaps | Deleted-records API or CDC, overlapping watermark, idempotent upserts, reconciliation |
+| Token expiry, rotation races | Token service, proactive refresh, single-flight lock, `invalid_grant` → re-auth |
+| Backup / restore | Immutable encrypted storage, manifests, test restores, ID maps, dependency order |
+| Outgoing webhooks | Outbox, per-endpoint isolation, backoff, signing, SSRF guards |
+| Partner schema change | Runtime validation, quarantine, anomaly circuit breaker, raw payload retention |

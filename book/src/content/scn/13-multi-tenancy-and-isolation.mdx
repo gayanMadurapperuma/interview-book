@@ -1,0 +1,217 @@
+---
+title: Multi-tenancy and isolation
+part: Security & tenancy
+order: 13
+level: advanced
+summary: Tenant data leaking under concurrency, choosing between shared tables, schemas and databases, row-level security with a connection pool, noisy neighbours, per-tenant encryption keys, deleting all of a tenant's data, and enforcing data residency.
+---
+
+In a multi-tenant system, a bug that shows one customer another customer's data is not a normal bug: it's a security incident, possibly a regulatory one, and the end of trust. These scenarios are about building isolation in **layers**, so a single mistake in one layer is caught by the next, and about keeping one tenant's load or size from hurting the others.
+
+<Callout type="note" title="Core idea">
+  **Defence in depth for data, isolation for resources.** Tenant context comes from the verified token, travels in request-scoped context, is enforced in the data layer and again by the database (RLS), and appears in every cache key, queue message, log line and metric.
+</Callout>
+
+## Scenarios
+
+### 1. Tenant data leaks under concurrency
+
+<Scenario
+  question="Under load testing, responses occasionally contain another tenant's records. It never happens with a single user. What typically causes this in a Node service, and how do you redesign so it can't happen?"
+  difficulty="hard"
+  common
+  tags={['multi-tenancy', 'concurrency', 'nestjs']}
+  see={[['/sec/authorization/', 'Authorization'], ['/js/closures/', 'Closures']]}
+>
+
+**What's going on.** Tenant context is stored in **shared mutable state** that concurrent requests overwrite: a module-level `let currentTenant`, a field on a singleton NestJS service (`this.tenantId = …` in a default-scoped provider), a reused DB connection with a session-level `SET app.tenant`, or a cache key missing the tenant. Request A sets the tenant, awaits a query, and in the meantime request B overwrites it.
+
+**The fix.**
+- **Request-scoped context** with `AsyncLocalStorage` (for example `nestjs-cls`): set the tenant once from the verified JWT in middleware, and read it anywhere in that request's async chain. No tenant in singleton fields, ever.
+- **Enforce in the repository layer:** every query is built through a tenant-scoped repository that adds `tenant_id = $tenant` automatically. Raw queries without the scope fail code review or a lint rule.
+- **Database backstop:** Postgres **row-level security** policies on `current_setting('app.tenant_id')`, set with `SET LOCAL` inside each transaction.
+- Tenant in every cache key, message and job payload (and re-validated in the worker).
+
+**How you'd prove it.** A concurrency test interleaves hundreds of requests from two tenants with artificial delays and asserts zero cross-tenant rows. An RLS test proves an unscoped query returns nothing. Production audit sampling checks response tenant IDs against the token.
+
+<Fragment slot="followups">
+
+- **Why not request-scoped providers in Nest (`Scope.REQUEST`)?** They work, but they re-create the whole dependency chain per request (slow) and don't reach code outside DI. ALS is cheaper and universal.
+
+</Fragment>
+</Scenario>
+
+### 2. Shared tables, schemas, or databases?
+
+<Scenario
+  question="You're designing a new multi-tenant SaaS for regulated enterprise customers. A few customers are huge, most are small. Do you use shared tables, a schema per tenant, or a database per tenant?"
+  difficulty="staff"
+  common
+  tags={['multi-tenancy', 'architecture']}
+  see={[['/db/partitioning-sharding/', 'Partitioning and sharding'], ['/db/schema-design/', 'Schema design']]}
+>
+
+**What's going on.** It's a trade-off between isolation, cost and operational complexity.
+
+| | Shared tables + `tenant_id` | Schema per tenant | Database per tenant |
+|---|---|---|---|
+| Isolation | Logical (needs RLS + discipline) | Better (separate objects) | Strongest (separate instance or cluster) |
+| Cost per tenant | Lowest | Medium | Highest |
+| Migrations | Once | Once per schema (thousands is painful) | Once per DB, fleet tooling needed |
+| Noisy neighbour | Highest risk | Shared instance | Isolated |
+| Compliance asks (residency, own keys) | Hard | Hard | Natural |
+
+**The fix.** A **hybrid (pooled + silo)**: small tenants in shared tables with RLS, and a **tenant directory** that routes each tenant to a "cell" (a database or cluster). Large or regulated tenants get a dedicated cell, often a premium tier. The code is the same everywhere; only routing differs. Moving a tenant between cells is then a supported operation (see the migrations chapter).
+
+**How you'd prove it.** Isolation tests run against both modes. Per-tenant cost and load metrics decide when to move a tenant to a dedicated cell.
+
+<Fragment slot="followups">
+
+- **Why not schema per tenant?** It's fine for hundreds of tenants, but migrations, connection handling and catalogue bloat get painful in the thousands.
+
+</Fragment>
+</Scenario>
+
+### 3. Row-level security behind a connection pool
+
+<Scenario
+  question="You turned on Postgres row-level security with `SET app.tenant_id = …` at the start of each request. In production, with a connection pool and PgBouncer, a request occasionally sees the previous request's tenant data. Why?"
+  difficulty="staff"
+  tags={['postgres', 'rls', 'pooling']}
+  see={[['/db/orms-pooling-nplus1/', 'ORMs, pooling and N+1']]}
+>
+
+**What's going on.** `SET` is **session-level**. Pooled connections are reused, so if a request sets the tenant and another request later borrows the same connection without setting it (an error path, a code path that skips the middleware, a background job), it inherits the previous tenant. With PgBouncer in transaction mode, consecutive statements of one request may even land on **different** server connections, so a session `SET` doesn't reliably apply to the next query.
+
+**The fix.**
+- Set context **per transaction** with `SET LOCAL` (or `set_config('app.tenant_id', $1, true)`), as the first statement inside every transaction. It resets automatically on commit or rollback. Wrap it in the data-access layer so all queries run inside a tenant transaction.
+- Make the policy **fail closed**: if the setting is missing, `current_setting('app.tenant_id', true)` returns null and the policy matches nothing.
+- The application role must not be the table owner and must not have `BYPASSRLS` (owners bypass RLS unless you `FORCE ROW LEVEL SECURITY`).
+
+**How you'd prove it.** A test borrows a connection without setting the tenant and asserts zero rows. A test runs sequential requests for different tenants on a pool of one connection.
+
+<Fragment slot="followups">
+
+- **Performance?** Policies are added to every query's WHERE clause. Index `tenant_id` first in composite indexes.
+
+</Fragment>
+</Scenario>
+
+### 4. The noisy neighbour
+
+<Scenario
+  question="One tenant runs huge reports and bulk API imports. Whenever they do, every other tenant sees slow pages. You can't just block them: they're your biggest customer. What do you do?"
+  difficulty="hard"
+  tags={['multi-tenancy', 'rate-limiting', 'fairness']}
+  see={[['/sd/api-design-rate-limiting/', 'API design and rate limiting']]}
+>
+
+**What's going on.** Shared resources (DB CPU and I/O, worker pools, the event loop, Redis) are consumed first-come, first-served. One tenant's heavy usage saturates them for everybody.
+
+**The fix.**
+- **Measure per tenant first:** DB time, requests, job runtime per tenant (tag queries with the tenant in `application_name` or comments, and tag metrics). Now you can see and price it.
+- **Per-tenant limits:** API rate limits and concurrency caps by plan, per-tenant job concurrency and fair queuing (see the jobs chapter).
+- **Move heavy workloads:** reports to read replicas or a warehouse; bulk imports to throttled background lanes.
+- **Isolate when it's structural:** move the tenant to a dedicated cell (their own DB and workers), which also makes a better premium offering.
+
+**How you'd prove it.** The latency SLO for other tenants holds during the big tenant's peak (tested with a replay). Per-tenant resource usage is on a dashboard.
+
+<Fragment slot="followups">
+
+- **What about the big tenant's experience?** Limits should give them predictable throughput, and dedicated capacity is something they can buy.
+
+</Fragment>
+</Scenario>
+
+### 5. Customer-managed encryption keys
+
+<Scenario
+  question="A bank customer requires that their data is encrypted with a key they control, and that they can revoke your access at any time (BYOK). Your data is in shared Postgres tables and S3. How do you design it?"
+  difficulty="staff"
+  tags={['encryption', 'kms', 'compliance']}
+  see={[['/sec/cryptography-and-tls/', 'Cryptography and TLS'], ['/sec/secrets-and-cloud-security/', 'Secrets and cloud security']]}
+>
+
+**What's going on.** Disk encryption at rest uses your keys and protects against stolen disks, not against your own access. The customer wants **cryptographic control**: without their key, their data is unreadable, even to you.
+
+**The fix.**
+- **Envelope encryption per tenant:** each tenant has a data encryption key (DEK), itself encrypted by a key encryption key (KEK) in **their** KMS key (in their AWS account, granted to your role, or in an external key store).
+- Encrypt sensitive fields in the application before writing them (and use SSE-KMS with their key for their S3 objects). Cache decrypted DEKs in memory briefly to limit KMS calls.
+- **Revocation:** when they revoke the grant, you can no longer decrypt the DEK, so their data becomes unreadable. Handle it gracefully: the tenant shows as "key unavailable", not as errors everywhere.
+- Trade-offs: encrypted fields can't be indexed or searched normally (use blind indexes, a keyed hash, for exact-match lookups), and there's added latency and operational dependency on their key.
+
+**How you'd prove it.** A test revokes a key in a sandbox and asserts that reads fail closed. Every decrypt is logged in CloudTrail on the customer's side, so they can audit access.
+
+<Fragment slot="followups">
+
+- **Key rotation?** Rotate the KEK (cheap: re-encrypt the DEKs only), and rotate DEKs by re-encrypting data in the background.
+
+</Fragment>
+</Scenario>
+
+### 6. Delete everything about this customer
+
+<Scenario
+  question="A customer cancels and invokes their right to erasure: all their data must be deleted within 30 days, everywhere. It's in Postgres, S3, Redis, a search index, analytics, logs and backups across several services. Design it."
+  difficulty="hard"
+  common
+  tags={['gdpr', 'deletion', 'compliance']}
+  see={[['/sd/messaging/', 'Messaging']]}
+>
+
+**What's going on.** Data is spread across many systems, each owned by a different service, and some (backups, logs) can't easily delete individual records.
+
+**The fix.**
+- **A deletion workflow:** a `tenant.deletion_requested` event and a deletion record with a deadline. Each service that holds data subscribes, deletes or anonymises its part (DB rows in batches, S3 prefixes, cache keys by prefix, search documents, analytics), and **reports completion**. The workflow tracks every service's status and escalates if one is late.
+- **Data map:** keep a registry of which services store which tenant data, so a new service can't forget to participate (make it part of the service template).
+- **Backups:** you usually can't edit them, so keep retention within the deletion window, or use **crypto-shredding** (delete the tenant's encryption key so the backed-up data becomes unreadable).
+- **Logs:** keep personal data out of logs in the first place, and keep log retention short.
+- Keep an **audit record** that deletion happened (without the deleted data).
+
+**How you'd prove it.** After the workflow completes, an automated check searches every registered store for the tenant ID and finds nothing. Completion time per request is tracked against the deadline.
+
+<Fragment slot="followups">
+
+- **What if legal requires keeping some records (invoices)?** Retain the minimum required in a restricted store, and document the legal basis.
+
+</Fragment>
+</Scenario>
+
+### 7. Data must stay in the EU
+
+<Scenario
+  question="A new European customer requires that their data is stored and processed only in the EU. Today you run everything in one US region. What has to change?"
+  difficulty="staff"
+  tags={['data-residency', 'architecture', 'compliance']}
+  see={[['/aws/designing-a-node-service-on-aws/', 'Designing a Node service on AWS']]}
+>
+
+**What's going on.** "Stored and processed" covers more than the main database: backups, replicas, caches, logs, traces, search indexes, queues, analytics pipelines, third-party processors (email, support tools), and operators' access.
+
+**The fix.**
+- **Regional cells:** deploy a full copy of the stack in an EU region. The tenant directory pins each tenant to a home region.
+- **Global routing:** a thin global layer (DNS or edge) resolves the tenant (subdomain or login) and sends the user to their region. Global services (billing, auth directory) store only the minimum needed, or are split by region too.
+- Audit **every data flow:** logs and traces go to EU destinations, backups stay in the EU, and vendors process data in the EU (data processing agreements).
+- Prevent mistakes: cross-region replication is off for EU stores, IAM and network policies stop EU data from being sent elsewhere, and CI checks configuration.
+
+**How you'd prove it.** A data-flow inventory per region is reviewed regularly. Automated checks verify bucket and database regions and replication settings. Access logs show no EU-data access from other regions.
+
+<Fragment slot="followups">
+
+- **Moving an existing tenant to the EU cell?** The cell-migration process from the migrations chapter, with a verified deletion of the US copy afterwards.
+
+</Fragment>
+</Scenario>
+
+## Cheat sheet
+
+| Risk | Control |
+|---|---|
+| Context overwritten under concurrency | `AsyncLocalStorage` context; never in singletons |
+| Forgotten `WHERE tenant_id` | Tenant-scoped repositories + Postgres RLS (fail closed) |
+| RLS with pools | `SET LOCAL` per transaction; app role without bypass |
+| Isolation model | Pooled for small tenants, dedicated cells for large/regulated, via a tenant directory |
+| Noisy neighbour | Per-tenant metrics, limits, fair queues, dedicated cells |
+| BYOK | Per-tenant DEKs wrapped by the customer's KMS key; revocation fails closed |
+| Erasure | Deletion workflow with per-service completion, crypto-shredding for backups |
+| Residency | Regional cells, tenant home region, audit every data flow |
