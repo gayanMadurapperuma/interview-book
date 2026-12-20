@@ -107,6 +107,10 @@ Never point analytics queries directly at the production database — that's why
 - Access control at table and column level (Lake Formation), encryption, and masking of personal data.
 - A data catalog with ownership and documentation keeps the lake from becoming a "data swamp".
 
+<Callout type="tip" title="Going deeper">
+  The [Data Engineering](/de/) volume builds on this chapter: [file formats and partitioning](/de/file-formats-and-partitioning/), [organising and securing an S3 lake](/de/s3-data-lake/), [Iceberg on AWS](/de/iceberg-on-aws/), [Athena in depth](/de/athena-in-depth/) and [Redshift](/de/redshift-architecture/).
+</Callout>
+
 <Callout type="pitfall" title="Common mistakes">
 
 - Querying raw JSON with `SELECT *` — slow and expensive.

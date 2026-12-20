@@ -27,16 +27,16 @@ Redshift is fast when data is laid out so each slice can work alone and skip mos
 
 <Diagram
   caption="Why distribution keys matter. Co-located joins run on each slice independently; mismatched keys force rows across the network."
-  chart={`flowchart LR
-    subgraph good["DISTKEY customer_id on both tables"]
-      direction TB
-      G1["slice 0<br/>orders + customers 1–1000"] --- G1J["join locally"]
-      G2["slice 1<br/>orders + customers 1001–2000"] --- G2J["join locally"]
+  chart={`flowchart TB
+    subgraph good["Co-located: both tables DISTKEY customer_id"]
+      direction LR
+      G1["slice 0<br/>orders + customers 1–1000<br/>join locally"]
+      G2["slice 1<br/>orders + customers 1001–2000<br/>join locally"]
+      G1 ~~~ G2
     end
-    subgraph bad["orders DISTKEY order_id, customers EVEN"]
-      direction TB
-      B1["slice 0<br/>orders a–m · random customers"] -- "redistribute" --> B2["slice 1<br/>orders n–z · random customers"]
-      B2 -- "redistribute" --> B1
+    subgraph bad["Mismatched: orders by order_id, customers EVEN"]
+      direction LR
+      B1["slice 0<br/>some orders · random customers"] <-- "redistribute rows" --> B2["slice 1<br/>other orders · random customers"]
     end
     good ~~~ bad`}
 />

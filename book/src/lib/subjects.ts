@@ -57,7 +57,7 @@ export const SUBJECTS: Subject[] = [
   },
   {
     key: 'scn', name: 'Scenarios', short: 'Scn', volume: 'X',
-    blurb: 'Hard production scenarios of the kind senior backend interviews ask: something broke, or is about to. For each one: the likely cause, the redesign, and how you would prove the fix works.',
+    blurb: 'Hard production scenarios of the kind senior backend interviews ask: something broke, or is about to. For each one: the likely cause, the redesign, and how you would prove the fix works. Includes data pipeline and analytics scenarios.',
     parts: ['How to answer', 'Data', 'Async work', 'Node runtime', 'Scale & reliability', 'Security & tenancy', 'Design & code', 'Platform', 'Data platform'],
   },
   {

@@ -1,0 +1,173 @@
+---
+title: "Case study: Postgres to a Redshift warehouse"
+part: Case studies
+order: 18
+level: advanced
+summary: Building a warehouse from an Aurora PostgreSQL product database — choosing between zero-ETL, DMS and exports, a near-real-time replica path, nightly modelled marts with dbt and SCD type 2, change history in S3, workload isolation, and how to cut over and run it.
+---
+
+The second case study is the one most backend engineers actually meet: **"Our product runs on Aurora PostgreSQL. Finance and ops want reporting, some of it near real time, without touching production. Build the warehouse."** It's a CDC problem, a modelling problem and an operations problem at once.
+
+<Analogy>
+  A newspaper's archive. The newsroom (production database) is busy writing today's stories and can't be interrupted. A runner copies every page as soon as it's set (**replication**), so the archive always has an up-to-date copy. Overnight, archivists file those copies into indexed volumes by topic and year (**modelled marts**), noting when a story was corrected and what it said before (**SCD type 2** and **change history**). Readers use the archive, never the newsroom.
+</Analogy>
+
+## Requirements
+
+- Source: **Aurora PostgreSQL**, ~200 tables, the busiest with ~5,000 writes/s at peak, ~2 TB total.
+- **Ops dashboards** (orders in the last hour, stuck shipments) within **a minute** of the source.
+- **Finance reporting**: daily, modelled, reproducible, with history ("what was this customer's plan on 1 March?").
+- **Audit**: keep every change to `orders`, `payments` and `subscriptions` for 7 years.
+- **No load** on the production writer from analytics; PII restricted.
+
+## Choosing the replication method
+
+| Option | Latency | Source load | Change history | Operations | Fit |
+|---|---|---|---|---|---|
+| Nightly snapshot export to S3 | ~24 h | none (from snapshot) | no | low | finance only, no ops dashboards |
+| **Aurora zero-ETL to Redshift** | seconds | low (log-based, managed) | no (current state) | very low | ops dashboards and source for marts |
+| **DMS CDC to S3** | minutes | low (logical replication slot) | **yes**, every change | medium | audit history, lake |
+| DMS CDC directly to Redshift | minutes | low | no | medium | when zero-ETL isn't available |
+| Debezium on MSK Connect | seconds | low | yes, as Kafka topics | high | if a Kafka platform already exists |
+
+The design uses **two** of them: **zero-ETL** for an always-current replica in Redshift (fast, nothing to run), and **DMS to S3** only for the handful of tables that need a full change history. Each adds a logical replication consumer on the source, which is cheap but must be monitored.
+
+## Architecture
+
+<Diagram
+  wide
+  caption="Two paths from one source. Zero-ETL keeps a current replica in Redshift for ops and as the input to the nightly marts; DMS keeps the full change history of audited tables in S3."
+  chart={`architecture-beta
+    group platform(cloud)[Warehouse platform]
+    service aurora(aws:aurora)[Aurora PostgreSQL] in platform
+    junction j1 in platform
+    junction j2 in platform
+    service rsetl(aws:redshift)[Redshift ETL workgroup] in platform
+    service rsbi(aws:redshift)[Redshift BI workgroup] in platform
+    service qs(aws:quicksight)[QuickSight] in platform
+    service dms(server)[DMS CDC task] in platform
+    service s3(aws:s3)[S3 change history] in platform
+    service sfn(aws:step-functions)[Nightly dbt run] in platform
+
+    aurora:R -- L:j1
+    j1:R --> L:rsetl
+    rsetl:R --> L:rsbi
+    rsbi:R --> L:qs
+    j1:B -- T:j2
+    j2:R --> L:dms
+    dms:R --> L:s3
+    s3:R --> L:sfn`}
+/>
+
+## Path 1: the near-real-time replica
+
+1. Turn on the **zero-ETL integration** from the Aurora cluster to a **Redshift Serverless ETL workgroup**. Choose the tables (exclude ones with secrets or no analytical value) and create a database from the integration.
+2. Redshift now has `ops_replica.public.*`, updated within seconds. Integration health and lag appear in CloudWatch and the `SVV_INTEGRATION` views.
+3. **Ops views** sit on top: thin, current-state SQL views or **materialized views with auto refresh** (`orders_last_hour`, `stuck_shipments`), used directly by ops dashboards in QuickSight with direct query.
+
+The replica is current state only: an updated row overwrites the old one. That's fine for ops, but not for history.
+
+## Path 2: change history for audited tables
+
+A **DMS** task with CDC for `orders`, `payments` and `subscriptions` writes Parquet to S3 with the operation, commit timestamp and log position on every row, partitioned by date. The bucket has **Object Lock** in compliance mode for 7 years and lifecycle rules to Glacier after 90 days. Athena can query it for audits, and the nightly run reads it to build history-aware models.
+
+```sql
+-- "What did order o-9182 look like over time?" — straight from the change log in S3
+SELECT op, commit_ts, status, total
+FROM history.orders_changes
+WHERE id = 'o-9182'
+ORDER BY commit_ts, seq;
+```
+
+## Path 3: nightly modelled marts
+
+A Step Functions state machine starts at 01:00 UTC and runs **dbt** in an ECS task against the ETL workgroup:
+
+- **Staging models** read `ops_replica` — type casting, renaming, dropping PII columns or hashing them.
+- **dbt snapshots** implement **SCD type 2** for `customers` and `subscriptions`: each run compares with the previous snapshot and closes and opens versions with `dbt_valid_from` / `dbt_valid_to`.
+- **Marts**: `fact_orders`, `fact_payments`, `fact_subscription_days` (one row per subscription per day — the grain finance needs for MRR), and conformed dimensions.
+- **Tests** run as part of `dbt build`; failures stop the run before publishing.
+- **Reconciliation**: total payments per day in the mart against the source's own totals, within a tolerance.
+
+```sql
+-- dbt snapshot: SCD type 2 for subscriptions
+{% snapshot subscriptions_snapshot %}
+{{ config(
+    target_schema='snapshots',
+    unique_key='subscription_id',
+    strategy='timestamp',
+    updated_at='updated_at'
+) }}
+SELECT subscription_id, customer_id, plan, seats, status, updated_at
+FROM {{ source('ops_replica', 'subscriptions') }}
+{% endsnapshot %}
+```
+
+A nightly snapshot only sees the state at run time: if a plan changed twice in one day, the middle state is lost. For the audited tables, the model instead builds versions from the **DMS change history**, which has every change.
+
+```sql
+-- MRR on 1 March, using the version valid on that date
+SELECT SUM(s.monthly_price) AS mrr
+FROM marts.dim_subscription s
+WHERE DATE '2026-03-01' >= s.valid_from
+  AND DATE '2026-03-01' <  s.valid_to
+  AND s.status = 'active';
+```
+
+## Workload isolation
+
+- **ETL workgroup** owns the replica, runs dbt, and writes the marts.
+- **BI workgroup** reads the marts through **data sharing** — a separate Serverless workgroup with its own RPU limits, so a heavy finance query can never slow the nightly build or the replica, and vice versa.
+- Ops dashboards read the ops views from the ETL workgroup (small, current queries) or through another share.
+- Max RPU and usage limits on each workgroup cap spend.
+
+## Security
+
+- PII columns (`email`, `phone`, `address`) are excluded from the zero-ETL integration where possible, or dropped/hashed in staging; marts never contain them.
+- **Redshift RBAC roles** for finance, ops and analysts; **dynamic data masking** on the few columns support needs.
+- QuickSight connects through a VPC connection with a read-only Redshift role per dataset; RLS by region where needed.
+
+## Cutover and backfill
+
+1. **Snapshot first**: zero-ETL does the initial copy itself; for DMS, start the task with full load + CDC.
+2. **Backfill history** that predates CDC from Aurora snapshot exports, marked as "reconstructed".
+3. **Run in parallel** with any old reporting for a few weeks; reconcile key numbers daily and explain every difference.
+4. **Switch dashboards** one domain at a time, then retire the old reports and any analytics access to the production database.
+
+## Running it
+
+| Watch | Why | Alarm |
+|---|---|---|
+| Zero-ETL integration lag and status | ops dashboards depend on it | lag over 5 minutes, status not active |
+| Replication slot lag on Aurora | a stalled DMS task fills the source's storage | `OldestReplicationSlotLag`, free storage |
+| Nightly run finish time | finance reports due at 07:00 | not finished by 05:30 |
+| dbt test and reconciliation results | silent data errors | any failure |
+| RPU usage per workgroup | cost | over budget threshold |
+
+**Source schema changes** are the main operational risk: a new column usually flows through, a renamed or dropped one breaks staging models. Agree with the product team that migrations touching replicated tables are reviewed by the data team (a CODEOWNERS rule on the migrations folder works), and that breaking changes go through an add-then-remove sequence.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Build a warehouse on top of an Aurora PostgreSQL product database, with near-real-time ops dashboards and daily finance reporting.">
+
+I'd use two replication paths. A zero-ETL integration from Aurora into a Redshift Serverless ETL workgroup gives an always-current replica within seconds, with nothing to run, and ops dashboards read materialized views on it. For tables that need a full audit history, like orders and payments, a DMS CDC task writes every change to S3 as Parquet, under Object Lock for seven years, queryable with Athena. Every night, Step Functions runs dbt in Redshift: staging models clean the replica and drop PII, snapshots or the DMS history build SCD type 2 dimensions, and marts like daily subscription facts give finance a reproducible model; tests and a reconciliation against source totals have to pass before anything is published. Finance and BI query the marts from a separate Serverless workgroup through data sharing, so their queries never slow the build. I'd alarm on integration lag, replication slot lag on Aurora and the nightly finish time, and put database migrations on replicated tables through a data-team review, because schema changes are what break this kind of pipeline most often.
+
+<Fragment slot="deeper">
+
+- **Why not just zero-ETL?** It replicates current state; audit and some SCD needs require every change, which DMS to S3 provides.
+- **Why separate workgroups?** Isolation and cost control: ETL and BI don't compete, and each has its own RPU limit.
+- **What breaks first?** Source schema changes and stalled replication slots. Both need alarms and a process.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Zero-ETL integration", "Managed replication from Aurora into Redshift with seconds of latency."],
+  ["Change history", "Every insert, update and delete of a row over time, as captured by CDC."],
+  ["dbt snapshot", "dbt's mechanism for building SCD type 2 tables from changing source rows."],
+  ["Reconciliation", "Comparing totals between source and warehouse to prove completeness."],
+  ["Workload isolation", "Running ETL and BI on separate compute so they don't interfere."],
+  ["Object Lock", "S3 write-once-read-many protection for retention requirements."],
+]} />

@@ -1,0 +1,185 @@
+---
+title: Data pipelines and analytics
+part: Data platform
+order: 21
+level: advanced
+summary: An Athena bill that exploded, a Redshift dashboard that slowed as data grew, duplicate events in the lake, late mobile events that changed yesterday's numbers, a Glue job running out of memory, a replication slot filling the production disk, and two dashboards disagreeing on revenue.
+---
+
+Data platform scenarios test whether you can debug systems where the **job succeeded but the numbers are wrong**, or where the bill grows faster than the data. Good answers start from measurement (query history, table statistics, row counts), fix the cause in the pipeline rather than patching data by hand, and finish with a check that stops it happening again.
+
+<Callout type="note" title="Core idea">
+  **Layout, idempotency and checks.** Most data problems come from file and table layout (cost and speed), non-idempotent steps (duplicates and gaps), or missing checks (silent errors). Name which one it is before proposing a fix.
+</Callout>
+
+## Scenarios
+
+### 1. The Athena bill tripled
+
+<Scenario
+  question="Athena spending went from $2,000 to $6,500 a month in one quarter, while data volume grew only 20%. Analysts say nothing changed. How do you find the cause and fix it?"
+  difficulty="hard"
+  common
+  tags={['athena', 'cost', 'parquet']}
+  see={[['/de/athena-in-depth/', 'Athena in depth'], ['/de/file-formats-and-partitioning/', 'File formats and partitioning']]}
+>
+
+**What's going on.** Athena bills per byte scanned, so cost tracks **what queries read**, not how much data exists. Typical causes: a new dashboard in **direct query** mode re-scanning raw tables on every view; a scheduled query without a partition filter; a table that lost its partitioning or partition projection; or a source that switched from Parquet to JSON.
+
+**The fix.**
+- **Find it:** per-workgroup `DataScannedInBytes` metrics and query history (`ListQueryExecutions` / `GetQueryExecution`) grouped by query text and user. A few queries usually account for most of the bytes.
+- **Fix the layout:** Parquet + ZSTD, partition by date (projection or Iceberg hidden partitioning), compact small files, select only needed columns.
+- **Fix the access pattern:** dashboards read **pre-aggregated** tables through **SPICE**, not raw events through direct query. Turn on query result reuse for repeated queries.
+- **Guardrails:** a workgroup per team with a **per-query scan limit**, data usage alarms and cost tags.
+
+**How you'd prove it.** Bytes scanned per day drop on the workgroup graph after each change, and the top 10 queries by bytes scanned are all expected ones.
+
+<Fragment slot="followups">
+
+- **When is reserved capacity better?** When heavy, steady usage remains after fixing layout: per-DPU-hour pricing caps spend and guarantees concurrency.
+
+</Fragment>
+</Scenario>
+
+### 2. A Redshift dashboard got slow as data grew
+
+<Scenario
+  question="A Redshift dashboard query took 3 seconds at launch. A year and 10× more data later, it takes 90 seconds during the day, and 20 seconds at night. What do you look at, and in which order?"
+  difficulty="hard"
+  common
+  tags={['redshift', 'performance', 'wlm']}
+  see={[['/de/redshift-performance/', 'Redshift performance tuning'], ['/de/redshift-architecture/', 'Redshift architecture']]}
+>
+
+**What's going on.** The day/night difference says part of it is **contention**: queueing behind ETL or other dashboards. The rest is **layout** that didn't matter at small scale: a join that redistributes a big table, a sort key that doesn't match the filter, unsorted rows and stale statistics after a year of loads, or distribution skew.
+
+**The fix.**
+1. **Waiting or running?** Query history shows queue time versus execution time. Queueing → WLM priorities for BI, short query acceleration, concurrency scaling, or BI on its own Serverless workgroup through data sharing.
+2. **EXPLAIN** for `DS_DIST_BOTH` / `DS_BCAST_INNER` on large tables → align the fact table's DISTKEY with its main join; small dimensions as DISTSTYLE ALL.
+3. **`SVV_TABLE_INFO`** for `unsorted`, `stats_off`, `skew_rows` → VACUUM, ANALYZE, better key.
+4. **Sort key** leading with the dashboard's time filter, and filter with a plain range, not a function on the column.
+5. **Precompute**: a materialized view with auto refresh for the aggregate the dashboard asks for repeatedly.
+
+**How you'd prove it.** Compare execution and queue time before and after each change for the same query; check that EXPLAIN no longer shows redistribution of the large table.
+
+</Scenario>
+
+### 3. Duplicate events in the lake
+
+<Scenario
+  question="Product analytics shows 4% more purchases than the orders database for the same days. The events come from a Kinesis stream through Data Firehose into S3. Where do the extra events come from, and how do you make the numbers match?"
+  difficulty="hard"
+  common
+  tags={['kinesis', 'firehose', 'deduplication', 'idempotency']}
+  see={[['/de/streaming-kinesis-and-msk/', 'Streaming: Kinesis, MSK and Firehose'], ['/scn/idempotency-retries-and-consistency/', 'Idempotency, retries and consistency']]}
+>
+
+**What's going on.** Every hop is **at-least-once**: client SDKs retry on timeouts, the collector retries `PutRecords` failures, Firehose retries deliveries, and a reprocessed batch may be written twice. Without a stable event ID, a retry looks exactly like a new purchase. A smaller part may be client-side events for purchases that later failed.
+
+**The fix.**
+- Every event gets a **client-generated `event_id`** at creation, kept across all retries.
+- Build the clean table with a **deduplicating `MERGE`** on `event_id` over a sliding window (for example, the last 3 days) on an Iceberg table, so late retries are caught too.
+- For money, use the **server-side source of truth**: purchase metrics come from the orders database (via CDC), and the clickstream is used for funnels and behaviour, joined by order ID.
+- Add a **duplicate-rate check** and a daily **reconciliation** of purchase counts against orders.
+
+**How you'd prove it.** After dedup, the daily difference to the orders table falls to the expected small gap (failed payments), and the reconciliation check stays green.
+
+</Scenario>
+
+### 4. Late events changed yesterday's numbers
+
+<Scenario
+  question="The daily active users figure for Monday was 812,000 on Tuesday morning, and 845,000 when someone looked again on Thursday. Leadership wants to know which number is right and why it moved. What happened, and how should the pipeline handle it?"
+  difficulty="hard"
+  tags={['late-data', 'event-time', 'pipelines']}
+  see={[['/de/stream-processing/', 'Stream processing'], ['/de/orchestration/', 'Orchestration']]}
+>
+
+**What's going on.** Mobile apps queue events while offline and send them later. Events are partitioned by **event time**, so events arriving on Tuesday and Wednesday for Monday were added to Monday's partition, and a later rebuild of the aggregate picked them up. Both numbers were "right" for the data available at the time; nobody had defined when a day is final.
+
+**The fix.**
+- Decide and document a **finality policy**: a day's metrics are provisional for N days (look at the arrival-delay distribution: maybe 99.5% arrive within 48 hours), then final.
+- The pipeline **reprocesses a sliding window** (the last 3 days) each night with idempotent overwrites, so late data is included consistently, not by accident.
+- Show the status on the dashboard ("provisional until Wednesday"), and store snapshots of published figures if reports quote them.
+- Monitor the **arrival-delay distribution**; a sudden shift means an SDK or network problem.
+
+**How you'd prove it.** Plot Monday's DAU by day of computation: it should rise and flatten within the window, and final figures stop moving after it.
+
+</Scenario>
+
+### 5. A Glue job keeps running out of memory
+
+<Scenario
+  question="A nightly Glue Spark job that joins 2 billion events with a users table used to finish in 40 minutes. Now it fails with executor out-of-memory errors after two hours, even after doubling the workers. What's your diagnosis?"
+  difficulty="hard"
+  tags={['glue', 'spark', 'skew']}
+  see={[['/de/glue-etl-and-emr/', 'Batch processing: Glue ETL and EMR']]}
+>
+
+**What's going on.** Doubling workers didn't help, so the work isn't spread evenly: it's **skew**. In the Spark UI, one or a few tasks in the join stage process far more data than the median, usually a key shared by a huge number of rows: `user_id` null for logged-out events, a test account, or a bot.
+
+**The fix.**
+- Confirm in the **Spark UI / job run insights**: compare the max task's input and duration with the median for the join stage.
+- **Handle the hot key**: filter or separately process null keys (they can't match anyway), and remove bot traffic upstream.
+- Turn on **adaptive query execution** skew-join handling; **salt** remaining hot keys.
+- **Broadcast** the users table if it fits in memory, removing the shuffle of the big side entirely.
+- Make the write an idempotent `MERGE` or partition overwrite, so the reruns during debugging don't duplicate data.
+
+**How you'd prove it.** Task durations in the join stage are close to the median, the job finishes on the original worker count, and a data-quality check on null-key share alerts if it grows again.
+
+</Scenario>
+
+### 6. CDC filled the production database disk
+
+<Scenario
+  question="At 2 a.m., the production Postgres database's free storage alarm fires and keeps dropping, though write traffic is normal. A DMS task that feeds the data lake was stopped last week during a migration. Are they related, and what do you do right now?"
+  difficulty="hard"
+  common
+  tags={['dms', 'cdc', 'postgres', 'incident']}
+  see={[['/de/batch-ingestion-and-cdc/', 'Ingestion: batch loads, CDC and zero-ETL'], ['/db/cdc-outbox/', 'CDC and the outbox pattern']]}
+>
+
+**What's going on.** DMS reads Postgres changes through a **logical replication slot**. When the task stopped, the slot stayed, and Postgres keeps every WAL segment the slot hasn't consumed. A week of WAL has piled up. When storage runs out the database stops accepting writes.
+
+**The fix.**
+- **Right now:** check `pg_replication_slots` for inactive slots and their retained WAL. If the task isn't coming back soon, **drop the slot**, accepting that the lake will need a fresh full load for those tables. If storage autoscaling is available, it buys time, but don't rely on it.
+- **Recover the pipeline:** restart DMS with full load + CDC for the affected tables, or backfill from a snapshot export, then let the idempotent merge rebuild curated tables.
+- **Prevent:** alarm on `OldestReplicationSlotLag` / `TransactionLogsDiskUsage`; on newer Postgres versions set `max_slot_wal_keep_size` so a stuck slot is invalidated instead of filling the disk; make "stop the DMS task" in runbooks include "or drop its slot".
+
+**How you'd prove it.** Free storage recovers after the slot is dropped; the slot-lag alarm would have fired days earlier in a replay of the timeline.
+
+</Scenario>
+
+### 7. Two dashboards, two revenue numbers
+
+<Scenario
+  question="The CEO's dashboard says November revenue was €4.12M; finance's report says €3.97M. Both read from the same warehouse. How do you resolve it, and stop it happening again?"
+  difficulty="core"
+  common
+  tags={['metrics', 'modelling', 'governance']}
+  see={[['/de/modelling-for-analytics/', 'Data modelling for analytics'], ['/de/data-quality-and-observability/', 'Data quality and observability']]}
+>
+
+**What's going on.** Almost always a **definition** difference, not a bug in the data: gross versus net of refunds, including tax or not, order date versus payment date, currency conversion at order time or month end, or a timezone boundary (UTC versus local midnight). Each dashboard computed "revenue" in its own SQL.
+
+**The fix.**
+- **Reconcile**: break both figures down by the candidate dimensions (refund status, tax, date basis, timezone) until the gap is explained. Document it.
+- **Define the metric once**: agree definitions with finance (they usually own revenue), implement them in one tested mart table or semantic layer, with clear names (`gross_revenue`, `net_revenue`).
+- **Point both dashboards** at that table; remove metric logic from dashboard calculated fields.
+- Add a **reconciliation test** against the payments system each day.
+
+**How you'd prove it.** Both dashboards show the same number for every month, and the definition is in the data catalog where anyone can read it.
+
+</Scenario>
+
+## Cheat sheet
+
+| Problem | Fix |
+|---|---|
+| Athena bill growing | Query history by bytes; Parquet, partitions, compaction; SPICE + aggregates; workgroup limits |
+| Redshift query slower with growth | Queue vs run time; EXPLAIN for redistribution; vacuum/analyze; sort key; materialized views |
+| Duplicate events | Stable `event_id`, dedup `MERGE` over a window, money from the server-side source |
+| Numbers change after the fact | Event-time partitions + finality window; reprocess last N days; label provisional data |
+| Spark OOM despite more workers | Skew: Spark UI, null/hot keys, AQE, salting, broadcast |
+| CDC fills source disk | Inactive replication slot; drop or resume; slot-lag alarms; `max_slot_wal_keep_size` |
+| Conflicting metrics | Reconcile by definition; one tested metric table; dashboards read only that |
