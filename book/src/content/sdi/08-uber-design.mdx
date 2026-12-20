@@ -1,0 +1,112 @@
+---
+title: "Uber: API, data model and high-level design"
+part: Uber
+order: 8
+level: core
+summary: Rider and driver APIs, persistent connections for location and offers, where each kind of data lives — in-memory location index, trip database, history — and the high-level design built up from fare estimates to matching to live tracking.
+---
+
+Ride hailing has two very different kinds of traffic: a **firehose of location updates** that are only interesting for a few seconds, and **trips** that are low in volume but must be correct and durable. The design keeps them apart: locations flow into an **in-memory geospatial index**, trips live in a **transactional database**, and a matching service sits between them.
+
+## API
+
+```text
+Rider
+POST /fares/estimate            { pickup, destination }         → { estimateId, price, eta, expiresAt }
+POST /rides                     { estimateId }  Idempotency-Key → { rideId, status: 'matching' }
+GET  /rides/{rideId}                                             → status, driver, vehicle, eta
+DELETE /rides/{rideId}                                           → cancel
+
+Driver
+POST /drivers/me/status         { status: 'available' | 'offline' }
+WS   /drivers/me/stream         ← offers, trip updates   → location pings every ~4 s
+POST /offers/{offerId}/accept                                     → { rideId } | 409 (already taken / expired)
+POST /offers/{offerId}/decline
+POST /rides/{rideId}/status     { status: 'arrived' | 'started' | 'completed' }
+
+Both
+WS   /rides/{rideId}/live       ← the other party's location during the trip
+```
+
+- Drivers hold a **persistent connection** (WebSocket, or a mobile push channel plus a socket) to send pings and receive offers instantly.
+- Location pings go over the connection, not one HTTP request each — far less overhead at 500k/s.
+- `POST /rides` uses an **estimateId** so the price the rider saw is the price they get (it expires after a few minutes), and an idempotency key so a retried request doesn't book two rides.
+
+## Where data lives
+
+| Data | Volume | Store |
+|---|---|---|
+| Current driver locations + status | ~2M entries, 500k updates/s | **in-memory geospatial index** (Redis GEO / custom service), sharded by region |
+| Trips, offers | ~10M/day, needs transactions | **sharded relational DB** (Postgres) or DynamoDB with conditional writes, partitioned by city |
+| Location history | TB/day, analytics only | **Kafka → S3** (data lake), not the hot path |
+| Fare estimates | short-lived | Redis with TTL |
+| Maps, routing, ETAs | — | a routing service over a road graph (often a vendor or internal maps team) |
+
+## High-level design
+
+<Diagram
+  caption="Uber's high-level design, built up requirement by requirement."
+  chart={`flowchart LR
+    R["Rider app"] --> GW["API gateway"]
+    D["Driver app"] <--> CG["Connection gateway<br/>WebSockets"]
+    GW --> FS["Fare service"]
+    FS --> RT["Routing / ETA service"]
+    GW --> RS["Ride service"]
+    RS --> DB[("Trips DB<br/>sharded by city")]
+    CG --> LS["Location service"]
+    LS --> GEO[("Geo index<br/>in memory, per city")]
+    LS --> K[("Kafka<br/>location stream")]
+    K --> LAKE[("S3 history")]
+    RS --> MS["Matching service"]
+    MS --> GEO
+    MS --> RT
+    MS --> CG
+    CG -. "live trip location" .-> R`}
+  steps={[
+    { nodes: ["R", "GW", "FS", "RT"], text: "**Fare estimate**: the fare service asks the routing service for distance and time, applies pricing (and surge), and stores the estimate with a short TTL." },
+    { nodes: ["D", "CG", "LS", "GEO"], text: "**Driver locations**: drivers stream pings to a **connection gateway**; the location service updates the **in-memory geo index** for that city." },
+    { nodes: ["K", "LAKE"], text: "Pings are also published to **Kafka** for history, analytics, ETA models and fraud — off the hot path." },
+    { nodes: ["RS", "DB"], text: "**Request a ride**: the ride service creates the trip in the **trips database** (status matching)." },
+    { nodes: ["MS", "GEO", "RT"], text: "**Matching**: the matching service queries nearby available drivers from the geo index, ranks them by ETA from the routing service, and picks the best." },
+    { nodes: ["MS", "CG"], text: "It sends an **offer** to that driver over their connection and waits for accept or timeout." },
+    { nodes: ["CG", "R"], text: "**Live tracking**: once accepted, each party's location is relayed to the other over their live connection." },
+  ]}
+/>
+
+### Walking through a match
+
+<Diagram
+  sequence
+  caption="From ride request to accepted offer."
+  chart={`sequenceDiagram
+    participant R as Rider
+    participant RS as Ride service
+    participant MS as Matching
+    participant G as Geo index
+    participant D1 as Driver 1
+    participant DB as Trips DB
+    R->>RS: POST /rides (estimateId)
+    RS->>DB: insert trip (matching)
+    RS->>MS: match(tripId, pickup)
+    MS->>G: available drivers within 3 km
+    G-->>MS: 25 candidates
+    MS->>MS: rank by ETA, lock best driver (short TTL)
+    MS->>D1: offer (expires in 10 s)
+    D1->>RS: accept
+    RS->>DB: tx: trip.driver = D1 WHERE unassigned; driver on-trip WHERE available
+    RS-->>R: driver assigned, ETA 4 min`}
+  notes={[
+    "The rider requests a ride using the estimate they saw.",
+    "A trip row is created, marked as matching.",
+    "Matching starts asynchronously so the API returns quickly; the rider app shows 'finding your driver'.",
+    "A radius query on the in-memory geo index returns available drivers near the pickup.",
+    "Usually tens of candidates in a city; widen the radius if there are none.",
+    "Rank by estimated time to pickup (road distance, not straight line). Mark the chosen driver as being offered, so parallel matches skip them.",
+    "The offer goes over the driver's open connection with a deadline.",
+    "The driver accepts within the window.",
+    "The assignment is one conditional transaction: the trip must still be unassigned and the driver still available. Otherwise 409, and matching continues.",
+    "The rider sees the driver and their live location from now on.",
+  ]}
+/>
+
+That covers every functional requirement. The interesting depth is in **how the geo index works**, **how matching avoids double assignment at scale**, **how location ingestion scales**, and **surge pricing** — [the deep dives](/sdi/uber-deep-dives/).

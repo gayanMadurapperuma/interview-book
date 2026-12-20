@@ -222,3 +222,4 @@
 .qb-hot { background: var(--pitfall-bg); color: var(--pitfall); }
 .qb-level { background: var(--note-bg); color: var(--note); }
 .qb-staff { background: var(--tip-bg); color: var(--tip); }
+.est-r b, .est-q b { color: inherit; }
