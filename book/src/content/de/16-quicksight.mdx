@@ -1,0 +1,173 @@
+---
+title: "QuickSight: dashboards and embedded analytics"
+part: Serving & BI
+order: 16
+level: core
+summary: Data sources, datasets and analyses, SPICE versus direct query, refresh strategies, row-level and column-level security, embedding dashboards in a Node app for registered and anonymous users, and pricing choices.
+---
+
+**Amazon QuickSight** is AWS's serverless business intelligence service: connect to data (Athena, Redshift, RDS, S3, SaaS sources), shape it into **datasets**, build **analyses** with charts, and publish them as **dashboards** that users view in the browser, in email reports, or **embedded inside your own application**. It also has natural-language Q&A through Amazon Q. In late 2025 AWS grouped QuickSight into **Amazon Quick Suite** as *Quick Sight*; the concepts and APIs in this chapter are unchanged.
+
+<Analogy>
+  A shop window. The warehouse (Redshift, the lake) holds everything. **Datasets** are what's been brought from the warehouse into the stockroom behind the shop, prepared and labelled. **SPICE** is keeping popular items on the shop floor so customers get them instantly, rather than sending someone to the warehouse each time. **Dashboards** are the arranged window display. **Row-level security** makes sure each customer looking through the window sees only their own order.
+</Analogy>
+
+## Why it matters
+
+The last step of every data platform is someone looking at a number. Interviews ask how you'd serve dashboards to many users without hammering the warehouse, how you'd show each customer only their own data, and how you'd put analytics inside a SaaS product.
+
+## The building blocks
+
+<Diagram
+  caption="From data source to dashboard. A dataset either imports into SPICE or queries the source live on every visual."
+  chart={`flowchart LR
+    SRC["Data sources<br/>Athena · Redshift · RDS · S3 · SaaS"] --> DS["Dataset<br/>joins · calculated fields<br/>RLS / CLS rules"]
+    DS -- "import" --> SP["SPICE<br/>in-memory, columnar<br/>scheduled / incremental refresh"]
+    DS -- "direct query" --> LIVE["live SQL to source<br/>on each visual load"]
+    SP --> AN["Analysis<br/>authors build visuals"]
+    LIVE --> AN
+    AN -- "publish" --> DB["Dashboard<br/>readers · email reports · embedding"]`}
+  steps={[
+    { nodes: ["SRC"], text: "A **data source** is a connection: an Athena workgroup, a Redshift workgroup, an RDS database, S3 files, or a SaaS app." },
+    { nodes: ["SRC", "DS"], text: "A **dataset** selects tables or custom SQL, joins them, adds calculated fields, and carries the **security rules**." },
+    { nodes: ["DS", "SP"], text: "**SPICE** imports the data into QuickSight's in-memory engine. Visuals are fast and the source isn't queried by every viewer." },
+    { nodes: ["DS", "LIVE"], text: "**Direct query** sends SQL to the source each time a visual loads. Always fresh, but source load and latency grow with users." },
+    { nodes: ["AN"], text: "Authors build an **analysis**: the working copy with visuals, filters, parameters and calculated fields." },
+    { nodes: ["DB"], text: "Publishing creates a read-only **dashboard** for readers, scheduled email reports, or embedding in your app." },
+  ]}
+/>
+
+## SPICE or direct query?
+
+| | SPICE | Direct query |
+|---|---|---|
+| Speed | fast, in memory | depends on the source |
+| Freshness | as of last refresh | live |
+| Load on source | only at refresh | every visual, every viewer |
+| Cost | SPICE capacity (GB) | source compute (Athena per TB, Redshift RPUs) |
+| Limits | dataset size and row limits per dataset | none from QuickSight; source must cope |
+| Best for | most dashboards, many viewers, Athena sources | real-time operational views, very large data on Redshift |
+
+With **Athena as a source**, direct query means every dashboard view scans S3 and costs money; SPICE is almost always the right default. With **Redshift**, direct query is reasonable for fresh data if you've tuned the tables and use result caching or materialized views.
+
+**Refresh options:** scheduled full refresh, **incremental refresh** (only the last N days, based on a date column), or a refresh **triggered by API** at the end of your pipeline (`CreateIngestion`), so the dashboard updates as soon as the data is ready and never mid-load.
+
+## Security inside QuickSight
+
+- **Users and groups** come from IAM Identity Center, an external IdP via SAML/OIDC, or QuickSight's own users. Roles: **admin**, **author** (builds analyses), **reader** (views dashboards). **Namespaces** isolate groups of users — for example, one per tenant.
+- **Row-level security (RLS)** — a permissions dataset maps users or groups to allowed values (`region = EU`), or **tag-based rules** match session tags passed at embed time. The filter is applied on every query.
+- **Column-level security (CLS)** — restrict sensitive columns to specific users or groups.
+- **Source access** — QuickSight's service role or a per-data-source role reaches Athena/S3 (through Lake Formation if enabled), and a **VPC connection** reaches Redshift or RDS in private subnets.
+
+```text
+# RLS permissions dataset (user-based rules)
+UserName,        GroupName,  region
+ana@acme.com,    ,           EU
+ben@acme.com,    ,           US
+,                finance,             # empty region = all regions
+```
+
+## Embedding in your product
+
+Two kinds of embedding:
+
+- **Registered users** — each viewer has a QuickSight identity (often provisioned automatically through your IdP). Per-user permissions and personalisation; billed per user or by capacity.
+- **Anonymous users** — viewers have no QuickSight identity. Your backend generates an embed URL with **session tags** that drive tag-based RLS, so tenant A only sees tenant A. Needs capacity pricing. This is the usual choice for **customer-facing analytics in a SaaS app**.
+
+<Diagram
+  sequence
+  caption="Embedding a dashboard for a SaaS customer with anonymous embedding and tag-based row-level security."
+  chart={`sequenceDiagram
+    participant B as Browser (your app)
+    participant API as Your Node API
+    participant QS as QuickSight
+    B->>API: GET /analytics (logged in as tenant t-42)
+    API->>API: authorise user, look up tenant
+    API->>QS: GenerateEmbedUrlForAnonymousUser(tag tenant_id = t-42)
+    QS-->>API: short-lived embed URL
+    API-->>B: embed URL
+    B->>QS: load dashboard in iframe via embedding SDK
+    QS-->>B: visuals filtered to tenant_id = t-42`}
+  notes={[
+    "A logged-in user opens the analytics page in your product.",
+    "Your API authenticates them as usual and determines their **tenant**. Never trust a tenant ID sent from the browser.",
+    "The API calls QuickSight with its own IAM role, passing the tenant as a **session tag** and restricting the URL to specific dashboards.",
+    "QuickSight returns a **short-lived URL** (valid for minutes) with the session's tags baked in.",
+    "The API returns the URL to the browser.",
+    "The **embedding SDK** loads the dashboard in an iframe; your page can listen to events and set parameters.",
+    "Tag-based RLS filters every query to `tenant_id = t-42`. The browser never had a way to ask for anything else.",
+  ]}
+/>
+
+```ts
+import { QuickSightClient, GenerateEmbedUrlForAnonymousUserCommand } from '@aws-sdk/client-quicksight';
+
+const qs = new QuickSightClient({ region: 'eu-west-1' });
+const ACCOUNT = process.env.AWS_ACCOUNT_ID!;
+const DASHBOARD = 'f1d2…';   // dashboard id
+
+export async function embedUrlFor(tenantId: string) {
+  const dashboardArn = `arn:aws:quicksight:eu-west-1:${ACCOUNT}:dashboard/${DASHBOARD}`;
+  const { EmbedUrl } = await qs.send(new GenerateEmbedUrlForAnonymousUserCommand({
+    AwsAccountId: ACCOUNT,
+    Namespace: 'default',
+    AuthorizedResourceArns: [dashboardArn],          // only this dashboard
+    ExperienceConfiguration: { Dashboard: { InitialDashboardId: DASHBOARD } },
+    SessionTags: [{ Key: 'tenant_id', Value: tenantId }],   // drives tag-based RLS
+    SessionLifetimeInMinutes: 60,
+    AllowedDomains: ['https://app.acme.com'],
+  }));
+  return EmbedUrl;
+}
+```
+
+On the dataset, enable tag-based RLS with a rule mapping the `tenant_id` tag to the `tenant_id` column. If the tag is missing, users see nothing — the safe default.
+
+## Pricing in brief
+
+- **Authors** and **readers** are priced per user per month, with lower-cost reader options and **capacity pricing** (sessions in bulk) for large or anonymous audiences.
+- **SPICE** capacity is billed per GB beyond what's included.
+- Natural-language Q&A and generative BI features add their own pricing tiers.
+
+Check current prices before quoting numbers; the model has changed several times.
+
+## QuickSight or something else?
+
+QuickSight wins on AWS integration, serverless operation and embedding economics. Tableau, Power BI and Looker have richer authoring or semantic layers and suit organisations already invested in them; open-source **Apache Superset** or **Metabase** suit teams that want to self-host. For embedded customer analytics on AWS, QuickSight's anonymous embedding with session tags is hard to beat on effort.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Direct query on Athena for a dashboard viewed hundreds of times a day, scanning S3 on every view.
+- Scheduled SPICE refreshes that run while the pipeline is still loading, publishing half a day.
+- Trusting a tenant ID from the browser when generating embed URLs.
+- RLS defined on one dataset but not on another used by the same dashboard.
+- Business logic in dozens of calculated fields per dashboard instead of in modelled tables.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Your SaaS product needs customer-facing analytics dashboards. How would you build it on AWS?">
+
+The data side is a curated, tenant-keyed model: facts and aggregates with a tenant_id column, built by the pipeline in Redshift or as Iceberg tables in the lake. QuickSight datasets sit on top, imported into SPICE so viewers don't query the source each time, with an incremental refresh triggered by the pipeline's last step through the API, so dashboards update only when a full load has passed its checks. For security, the dataset uses tag-based row-level security on tenant_id. When a user opens the analytics page, our Node API authenticates them, looks up their tenant on the server, and calls GenerateEmbedUrlForAnonymousUser with a session tag for that tenant, restricted to the allowed dashboards and our domain. The browser loads the short-lived URL with the embedding SDK. Anonymous embedding with capacity pricing avoids creating a QuickSight user per customer user. If a tenant needs very fresh data, that dashboard can use direct query on Redshift with materialized views.
+
+<Fragment slot="deeper">
+
+- **SPICE or direct query on Athena?** SPICE: direct query scans S3 for every visual and viewer.
+- **Registered or anonymous embedding?** Registered for internal users needing personalisation; anonymous with session tags for customer-facing analytics.
+- **How do you avoid half-loaded dashboards?** Trigger the refresh from the pipeline after quality checks pass, not on a fixed schedule.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Dataset", "A prepared view of source data in QuickSight, with joins, fields and security rules."],
+  ["SPICE", "QuickSight's in-memory engine for imported data."],
+  ["Direct query", "Sending SQL to the source each time a visual loads."],
+  ["Analysis", "The editable workspace where authors build visuals."],
+  ["Row-level security", "Rules that filter dataset rows per user, group or session tag."],
+  ["Anonymous embedding", "Embedding dashboards for users without QuickSight identities, using session tags."],
+  ["Namespace", "An isolated set of QuickSight users and groups, such as one per tenant."],
+]} />
