@@ -1,0 +1,105 @@
+---
+title: "YouTube: deep dives"
+part: YouTube
+order: 13
+level: advanced
+summary: The transcoding pipeline as a DAG of chunk-level jobs, adaptive bitrate streaming with HLS and DASH, CDN strategy for popular and long-tail videos, resumable uploads in detail, and counting views at scale without a hot row per viral video.
+---
+
+The upload-process-serve skeleton is simple to draw. The depth is in making processing **fast and parallel**, playback **smooth on any network**, delivery **cheap at petabyte scale**, and counters **correct enough** under viral load.
+
+## Deep dive 1: the processing pipeline
+
+A one-hour 4K video encoded sequentially into ten renditions would take hours. Instead, split it and fan out:
+
+<Diagram
+  caption="The processing DAG. Splitting into chunks lets hundreds of workers encode one video in parallel."
+  chart={`flowchart LR
+    O["Original<br/>in object storage"] --> V["Validate + probe<br/>format, duration, safety"]
+    V --> S["Split into chunks<br/>~10 s at keyframes"]
+    S --> E1["Encode chunk 1<br/>× 10 renditions"]
+    S --> E2["Encode chunk 2<br/>× 10 renditions"]
+    S --> E3["Encode chunk N<br/>× 10 renditions"]
+    E1 --> M["Assemble per rendition<br/>+ package HLS/DASH"]
+    E2 --> M
+    E3 --> M
+    V --> T["Thumbnails"]
+    V --> A["Audio + captions<br/>speech-to-text"]
+    M --> PUB["Publish<br/>manifests · status ready"]
+    T --> PUB
+    A --> PUB`}
+  steps={[
+    { nodes: ["O", "V"], text: "**Validate** the original: decode it, read duration and streams, reject corrupt files, run safety and copyright checks." },
+    { nodes: ["S"], text: "**Split** the video into chunks of a few seconds at keyframes, so each chunk can be encoded independently." },
+    { nodes: ["E1", "E2", "E3"], text: "**Fan out**: every chunk × rendition is a separate job on a worker pool (CPU or hardware encoders), so a long video finishes in minutes." },
+    { nodes: ["M"], text: "**Assemble and package**: per rendition, stitch chunks into segments and write HLS/DASH manifests." },
+    { nodes: ["T", "A"], text: "In parallel: **thumbnails**, audio tracks, automatic captions." },
+    { nodes: ["PUB"], text: "**Publish**: update metadata and status. Low resolutions can publish first so the video is watchable sooner." },
+  ]}
+/>
+
+Implementation notes:
+
+- A **workflow engine** (Step Functions, Temporal, or an in-house DAG scheduler) tracks job state; each job is **idempotent** (output keys derived from video ID + chunk + rendition), so retries overwrite safely.
+- **Job queues by priority**: popular creators and short videos first; huge files on a separate pool.
+- **Per-title encoding**: analyse complexity and choose bitrate ladders per video (a static slideshow needs far fewer bits than a sports match).
+- **Codecs**: H.264 for compatibility, plus VP9/AV1 for efficiency (30–50% fewer bits) — encode the expensive codecs only for videos that get views.
+
+## Deep dive 2: adaptive bitrate streaming
+
+<Diagram
+  sequence
+  caption="Adaptive bitrate: the player measures throughput and picks a rendition per segment."
+  chart={`sequenceDiagram
+    participant P as Player
+    participant CDN as CDN edge
+    P->>CDN: GET master.m3u8
+    CDN-->>P: renditions: 240p … 1080p, 4K
+    P->>CDN: GET 480p/seg_1 (start low, fast)
+    CDN-->>P: 4 s of video
+    P->>CDN: GET 1080p/seg_2 (bandwidth looks good)
+    CDN-->>P: 4 s of video
+    P->>CDN: GET 720p/seg_3 (bandwidth dropped)
+    CDN-->>P: 4 s of video`}
+  notes={[
+    "The player fetches the master manifest listing every rendition with its bitrate and resolution.",
+    "It now knows what's available.",
+    "It starts with a modest quality so the first frame appears fast.",
+    "Each segment is a few seconds long and independently decodable.",
+    "Measured download speed and a healthy buffer let it step up.",
+    "Quality improves without interrupting playback.",
+    "When throughput falls, it steps down before the buffer runs dry, instead of stalling.",
+    "The viewer sees a brief quality dip rather than a spinner.",
+  ]}
+/>
+
+- **HLS** (Apple, `.m3u8`) and **DASH** (`.mpd`) are both manifests + short segments over plain HTTP, so any CDN can cache them.
+- Segment length trades start-up and switching speed (short) against efficiency and request count (long); 2–6 s is typical.
+- **Start-up time**: small first segment, preconnect to the CDN, prefetch the first segment of the next likely video.
+
+## Deep dive 3: delivering petabytes cheaply
+
+- **CDN everything**: manifests and segments are immutable per video version, so they cache for a long time with versioned URLs.
+- **Long tail**: most videos are rarely watched. Keep them in object storage (and colder tiers for old, unwatched renditions); the CDN fetches on demand. A **mid-tier cache** (regional shield) protects the origin from many edges missing at once.
+- **Head**: the few percent of videos that get most views live at the edge. Large platforms place **caches inside ISP networks** (Google Global Cache, Netflix Open Connect) and **pre-position** content expected to be popular (new episodes, trending videos) during off-peak hours.
+- **Signed URLs or tokens** for private or paid videos.
+- Egress cost dominates: better codecs and per-title encoding save more money than almost anything else.
+
+## Deep dive 4: resumable uploads in detail
+
+- Multipart upload with **5–100 MB parts**, uploaded in parallel; part ETags/checksums verify integrity.
+- The **upload session** (upload ID, parts done) lives server-side, so the app can resume after restarts by asking which parts exist.
+- Presigned URLs **expire** (minutes to hours); the client requests fresh ones as it goes.
+- **Lifecycle rules** abort incomplete multipart uploads after a few days, so storage isn't wasted.
+- Optional client-side checks before upload (duration, format) save wasted bandwidth.
+
+## Deep dive 5: view counts
+
+A viral video gets hundreds of thousands of views per second; `UPDATE videos SET views = views + 1` on one row would melt the database.
+
+- Clients send view events (after a few seconds of real watching, deduplicated per session) to a **log** (Kafka).
+- A **stream processor** aggregates counts per video per minute and writes increments to the counts store; the video page reads a cached value that's seconds to minutes behind.
+- **Anti-fraud** filters bots before counts become "official" (the public number may be frozen briefly while validation catches up).
+- The same pipeline produces trending lists — the full pattern is in the [ad-click aggregator](/sdi/ad-click-requirements/).
+
+Next: [failures, the interview script, and the variants](/sdi/youtube-at-scale/).

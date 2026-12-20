@@ -51,8 +51,7 @@ COMMIT;
     "User A's update arrives first and takes the row lock for the duration of a single statement.",
     "User B's identical update waits briefly on that row lock.",
     "A's transaction commits. One row was updated, so A holds the seat.",
-    "When B's update re-evaluates the condition, the status is now held, so zero rows match.",
-    "B gets a clear error immediately. Nobody double-books and nobody waits for long.",
+    "When B's update re-evaluates the condition, the status is now held, so zero rows match. B gets a 409 immediately: nobody double-books and nobody waits long.",
   ]}
 />
 
@@ -134,8 +133,7 @@ The dangerous cases: **charged but no ticket**, or **ticket but no charge**, or 
     "The provider's idempotency key makes retried payment creation return the same payment.",
     "Webhooks are at-least-once. Verify the signature and process idempotently, using the payment ID as the dedupe key.",
     "Confirm in one transaction, conditional on the seats still being held by this hold.",
-    "If the hold expired and someone else took the seat before payment completed, the update finds nothing to confirm.",
-    "Refund automatically and tell the user. This rare case is designed for, not ignored.",
+    "If the hold expired and someone else took the seat before payment completed, the confirm finds nothing to update, so we refund automatically. This rare case is designed for, not ignored.",
     "Record the outcome. Reconciliation jobs compare provider payments with bookings daily.",
   ]}
 />
