@@ -1,0 +1,86 @@
+---
+title: "Docs and Dropbox: at scale, in the interview, and its variants"
+part: Docs & Dropbox
+order: 18
+level: advanced
+summary: Failure modes from lost acknowledgements to session-server crashes, scaling metadata and connections, a 45-minute interview script for either question, level expectations, and how the sync pattern adapts to calendars, Figma, offline-first notes apps and S3-like storage.
+---
+
+Sync systems are judged on one thing above all: **never lose a user's work**. The last part of the interview proves the design keeps that promise through crashes and partitions, scales, and transfers to related questions.
+
+## Failure modes
+
+| Failure | What happens | Design response |
+|---|---|---|
+| Chunk upload interrupted | partial upload | content-addressed chunks are idempotent; retry missing ones only |
+| Commit acknowledged but response lost | client unsure | idempotency key on commit; client re-checks file version |
+| Device offline for weeks | large backlog | cursor-based catch-up in pages; if the journal was compacted, full listing resync |
+| Metadata shard failover | commits fail briefly | synchronous replicas; clients retry with backoff; journal sequence never reused |
+| Session server crash (Docs) | editors disconnect | op log is durable before ack; new owner loads snapshot + log; clients resend pending ops (dedup by client op ID) |
+| Split brain: two servers think they own a doc | divergent revisions | leases with fencing tokens; op log append is conditional on expected revision |
+| Notification service drops a message | device misses a change | periodic catch-up poll from the cursor; notifications are only hints |
+| Buggy client corrupts data | bad versions synced everywhere | version history and point-in-time restore; server-side validation |
+
+## Scaling
+
+- **Metadata** sharded by namespace (Dropbox) or doc ID (Docs). Very large shared namespaces (a whole company) may need splitting by subtree.
+- **Block storage** is object storage with dedup; chunk reference counts updated asynchronously with periodic reconciliation.
+- **Connections**: hundreds of millions of long-polls or sockets → a dedicated, horizontally scaled notification tier with a pub/sub backbone (namespace or doc ID → connected devices).
+- **Multi-region**: data stored in the user's home region for latency and residency; documents' session servers live in one region at a time (where most editors are).
+
+## Monitoring
+
+Sync latency (change on device A → visible on device B), commit conflict rate, upload/download success, notification delivery lag, Docs op round-trip time, session server failovers, op log replication lag, unacknowledged-op counts on clients.
+
+## The 45-minute interview script
+
+1. **0–5 min — Requirements.** Decide: file sync, co-editing, or both. Durability; convergence; offline; sharing; history.
+2. **5–8 min — Estimates.** Dropbox: EB of data, 4 MB chunks, billions of metadata rows, hundreds of millions of connections. Docs: millions of small doc sessions, ~1 op/s per editor.
+3. **8–13 min — API and data.** Dropbox: upload-check → chunk PUTs → commit with base version; journal + cursor. Docs: WebSocket ops with base revisions; op log + snapshots.
+4. **13–23 min — High-level design.** Metadata vs block storage + notifications; or gateway → router → session server → op log.
+5. **23–38 min — Deep dives.** Chunking and dedup; conflicts; OT vs CRDT; session server routing and failover.
+6. **38–43 min — Failures and scale.** Lost acks, fencing, catch-up, sharding namespaces, hot docs.
+7. **43–45 min — Wrap-up.** Trade-offs; extensions (search in files, comments, suggestion mode).
+
+## What's expected by level
+
+- **Mid** — separates metadata from file bytes; chunks files; notifies devices; detects conflicts with versions.
+- **Senior** — content-addressed dedup; journal + cursor sync; conflicted copies; for Docs, a single ordering server per document with OT explained clearly, op log + snapshots, presence.
+- **Staff+** — OT vs CRDT trade-offs tied to product (offline, peer-to-peer); lease and fencing for session ownership; hot documents; residency and multi-region; dedup privacy; migration of a live system between storage backends.
+
+## Apply the pattern
+
+The skeleton — **local-first changes, a single ordering point per unit of data, versions with compare-and-set or automatic merge, an append-only change log with cursors, notifications as hints, durable before acknowledged** — adapts:
+
+- **Calendar and meeting scheduler (Outlook, Google Calendar)** — events in a sharded DB per calendar; sync to devices via change tokens (cursors); invitations fan out to attendees' calendars; conflicts by event version (last-writer-wins per field is often acceptable); free/busy queries across calendars; time zones and recurring events are the hard modelling bits.
+- **Figma / collaborative whiteboard** — objects with properties; a per-document multiplayer server; CRDT-style last-writer-wins per property with unique object IDs (simpler than text); presence and cursors; snapshots + op log.
+- **Offline-first notes (Notion, Apple Notes)** — local database on device, CRDT sync, server for backup, sharing and search; block-level documents.
+- **S3-like object storage** — the block-storage half taken further: metadata service (bucket/key → object version, placement), data nodes with erasure coding, strong read-after-write consistency on the metadata layer; see [Object storage and CDNs](/sd/object-storage-cdn/).
+
+<Diagram
+  caption="The sync skeleton shared by these designs."
+  chart={`flowchart LR
+    L["Local change<br/>applied first"] --> SEND["Send with base version"]
+    SEND --> ORD["Single ordering point<br/>per file / doc / namespace"]
+    ORD --> CHK{"Base current?"}
+    CHK -- "yes" --> LOG[("Append to log<br/>durable, then ack")]
+    CHK -- "no" --> MRG["Merge (OT/CRDT)<br/>or conflict copy"]
+    MRG --> LOG
+    LOG --> NOT["Notify others"]
+    NOT --> CUR["Catch up from cursor"]`}
+/>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Two people edit the same document at the same time. How does your system make sure they both end up with the same result?">
+
+It depends on whether the system understands the content. For opaque files, like Dropbox, each commit carries the version it was based on, and the metadata service does a compare-and-set: the first commit wins and becomes the new version, and the second gets a conflict and is saved as a conflicted copy, so nobody's work is silently overwritten. For a collaborative editor like Google Docs, edits are small operations, and every editor of a document is routed to the same session server, which is the single ordering point. Each operation arrives with its base revision; the server assigns the next revision, transforms the operation against anything concurrent using operational transformation so positions still mean what the author intended, appends it durably to the op log, then acknowledges and broadcasts it. Clients transform incoming ops against their own pending ones, so every copy converges. If offline or peer-to-peer editing mattered most, I'd use a CRDT instead, where operations commute and need no central ordering, and keep the server for persistence and permissions.
+
+<Fragment slot="deeper">
+
+- **OT or CRDT?** OT with a central server is proven and compact; CRDTs suit offline-first and peer-to-peer at some metadata cost.
+- **Why content-defined chunking?** Insertions only change nearby chunks, so small edits upload little.
+- **What if the session server crashes?** Ops are durable before ack; a new owner loads snapshot plus log, and clients resend unacknowledged ops idempotently.
+
+</Fragment>
+</InterviewAnswer>

@@ -1,0 +1,103 @@
+---
+title: "Docs and Dropbox: deep dives"
+part: Docs & Dropbox
+order: 17
+level: advanced
+summary: Fixed versus content-defined chunking and global deduplication, the sync protocol with cursors and conflict copies, operational transformation versus CRDTs for real-time editing, scaling document session servers, offline editing, and permissions.
+---
+
+The deep dives for this family are about **efficiency** (move as few bytes as possible) and **convergence** (every copy ends up the same, without losing anyone's work).
+
+## Deep dive 1: chunking and deduplication
+
+| Approach | How | Pros | Cons |
+|---|---|---|---|
+| Whole-file upload | re-upload the file on every change | simple | a 1-byte edit to a 2 GB file re-uploads 2 GB |
+| **Fixed-size chunks** | split every 4 MB; hash each | simple, parallel, resumable; dedups unchanged regions | an insertion near the start shifts every later chunk → all hashes change |
+| **Content-defined chunking** | boundaries chosen where a rolling hash (Rabin) matches a pattern | insertions only change nearby chunks | variable chunk sizes; more CPU |
+| Binary diff (rsync-style) | send byte deltas against the previous version | minimal bytes | server must reconstruct; harder to dedup across users |
+
+**Content-addressed storage** (key = SHA-256 of the chunk) gives deduplication for free: the same chunk stored by a million users exists once. Keep a **reference count** (or mark-and-sweep garbage collection) so chunks are deleted when no version references them. Encrypt chunks at rest; be aware cross-user dedup can leak whether a file already exists — many services dedup only within a user or team.
+
+## Deep dive 2: the sync protocol and conflicts
+
+<Diagram
+  sequence
+  caption="Two devices edit the same file offline. The second commit fails the version check and becomes a conflicted copy."
+  chart={`sequenceDiagram
+    participant A as Laptop
+    participant S as Metadata service
+    participant B as Phone
+    A->>S: commit report.docx base v7
+    S-->>A: ok → v8 (journal seq 1042)
+    B->>S: commit report.docx base v7
+    S-->>B: 409 conflict (current v8)
+    B->>S: commit "report (Phone's conflicted copy).docx"
+    S-->>B: ok
+    S-->>A: notify: new file appeared
+    B->>S: GET /changes?cursor=1041
+    S-->>B: report.docx v8 + conflicted copy`}
+  notes={[
+    "The laptop reconnects and commits its edit, based on version 7.",
+    "It succeeds and becomes version 8, appended to the namespace journal.",
+    "The phone, edited offline, also commits based on version 7.",
+    "The compare-and-set fails: the file is now at version 8.",
+    "Rather than overwrite, the phone saves its version as a separate conflicted copy. No one's work is lost.",
+    "The copy commits normally.",
+    "The laptop is notified and downloads the conflicted copy.",
+    "The phone catches up from its journal cursor.",
+    "It downloads version 8 of the original. The user decides how to merge the two.",
+  ]}
+/>
+
+- **Cursor-based sync**: each device stores the journal sequence it has applied; catching up is "give me changes after N". Idempotent and resumable.
+- **Optimistic concurrency** on commit (base version) — never last-write-wins on whole files.
+- **Conflicted copies** are the honest answer for opaque files; automatic merging needs to understand the format (which is what Docs does).
+- **Moves and renames** are metadata-only journal entries; deletes are tombstones kept for version history.
+
+## Deep dive 3: OT versus CRDTs
+
+Real-time co-editing needs concurrent edits to merge **automatically** and **identically** everywhere.
+
+<Diagram
+  caption="Why naive merging fails: both edits are applied at their original positions and the copies diverge."
+  chart={`flowchart TB
+    START["Both see: 'cat'"] --> A["Alice: insert 'h' at 1<br/>→ 'chat'"]
+    START --> B["Bob: delete at 0<br/>→ 'at'"]
+    A --> A2["Alice applies Bob's delete at 0<br/>→ 'hat'"]
+    B --> B2["Bob applies Alice's insert at 1<br/>→ 'aht'"]
+    A2 --> X{"Diverged: hat vs aht"}
+    B2 --> X
+    X --> FIX["Fix: transform positions (OT)<br/>or position-independent ids (CRDT)"]`}
+/>
+
+| | Operational transformation (OT) | CRDTs |
+|---|---|---|
+| Idea | transform each incoming op against concurrent ops so positions still mean the right thing | give every character a unique, ordered ID so ops commute regardless of order |
+| Needs a central server? | yes in practice — one ordering point per document | no — peers can merge in any order (great for offline and peer-to-peer) |
+| Used by | Google Docs, many classic editors | Figma (CRDT-inspired), Yjs, Automerge, Apple Notes, Linear |
+| Pros | compact ops; mature; server keeps it simple | offline-first; no server ordering needed; easier to reason about convergence |
+| Cons | transform functions are subtle for rich text; server is a bottleneck per doc | metadata overhead per character (mitigated by modern implementations); garbage collection of tombstones |
+
+A strong interview answer: **"With a central session server per document, OT is proven and efficient — that's Google Docs. If offline editing or peer-to-peer matters most, I'd use a CRDT library like Yjs or Automerge and still route through a server for persistence and permissions."**
+
+## Deep dive 4: scaling session servers
+
+- **One document, one server at a time**: route by doc ID with consistent hashing, or a lease in a coordination store (doc → server, with expiry). Editors reconnect to the new owner if it moves.
+- A server holds thousands of documents in memory; documents with no editors are evicted after a snapshot.
+- **Hot documents** (a company-wide doc with 500 viewers): separate **viewers** (read-only broadcast via fan-out tier) from **editors**; cap editors; batch broadcast every ~50 ms.
+- **Durability**: append the op to the log (replicated) **before** acknowledging. On server failure, the new owner loads the snapshot + op log and clients resend unacknowledged ops (idempotent by client op ID).
+
+## Deep dive 5: offline editing
+
+- Dropbox: local changes queue up; on reconnect, commit with base versions; conflicts become copies.
+- Docs with OT: the client keeps pending ops; on reconnect, they're sent with the old base revision and transformed against everything that happened meanwhile — fine for minutes, awkward for days.
+- CRDT-based editors handle long offline periods naturally: merge the two histories.
+
+## Deep dive 6: sharing and permissions
+
+- **ACLs per namespace / document**, checked by the metadata API and the session router before opening a socket.
+- Shared folders are separate namespaces mounted into each member's tree, so their journals are shared.
+- Revocation: close live sessions, stop notifications, and remove future chunk access (presigned URLs expire quickly).
+
+Next: [failures, the interview script, and the variants](/sdi/docs-dropbox-at-scale/).
