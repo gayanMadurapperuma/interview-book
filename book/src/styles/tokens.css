@@ -39,6 +39,7 @@
   --scn: #6b5b2e;  --scn-bg: #ece6d4;
   --de: #2a6a8a;   --de-bg: #dde9ef;
   --ai: #8a3f8f;   --ai-bg: #efe0ef;
+  --sdi: #3d6b3a;  --sdi-bg: #e1ecdd;
 
   /* syntax */
   --sh-foreground: #3a3631;
@@ -92,6 +93,7 @@
   --scn: #635428;  --scn-bg: #e2d8bd;
   --de: #2f5f78;   --de-bg: #d5d9cc;
   --ai: #7f3d78;   --ai-bg: #e5d2cc;
+  --sdi: #4a6630;  --sdi-bg: #dcdcc4;
 
   --sh-foreground: #4a3c2c;
   --sh-token-keyword: #8c3b4c;
@@ -143,6 +145,7 @@
   --scn: #cdbb84;  --scn-bg: #29261b;
   --de: #7fbad8;   --de-bg: #19252d;
   --ai: #d79ad9;   --ai-bg: #2a1d2b;
+  --sdi: #9acb8c;  --sdi-bg: #1c271b;
 
   --sh-foreground: #c9c4ba;
   --sh-token-keyword: #d79bb3;
@@ -193,3 +196,4 @@
 [data-subject='scn']  { --subj: var(--scn);  --subj-bg: var(--scn-bg); }
 [data-subject='de']   { --subj: var(--de);   --subj-bg: var(--de-bg); }
 [data-subject='ai']   { --subj: var(--ai);   --subj-bg: var(--ai-bg); }
+[data-subject='sdi']  { --subj: var(--sdi);  --subj-bg: var(--sdi-bg); }

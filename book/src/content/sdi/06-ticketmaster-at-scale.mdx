@@ -1,0 +1,85 @@
+---
+title: "Ticketmaster: at scale, in the interview, and its variants"
+part: Ticketmaster
+order: 6
+level: advanced
+summary: Failure modes and how the design handles them, scaling hot events and multi-region, monitoring, a minute-by-minute 45-minute interview script, what's expected at mid, senior and staff level, and how to apply the contended-inventory pattern to flash sales, hotels, payments, auctions and lockers.
+---
+
+The last part of the interview tests whether the design survives reality — failures, growth, attackers — and whether you can **reuse the pattern**. Contended inventory shows up in more interview questions than any other family.
+
+## Failure modes
+
+| Failure | What happens | Design response |
+|---|---|---|
+| Inventory DB primary fails | holds and bookings stop | synchronous replica + automatic failover (RPO ≈ 0); waiting room pauses admission; browsing unaffected (served from cache/search) |
+| Redis seat-map cache lost | seat maps stale or missing | rebuild from Postgres on miss; holds still correct (DB is truth) |
+| Sweeper stops | expired holds still shown as held | lazy expiry keeps holds correct; alert on oldest expired hold age |
+| Payment provider slow/down | bookings stuck pending | extend holds during payment; circuit breaker; second provider for card payments at very large scale |
+| Webhook lost | paid but pending | poll provider for pending bookings older than N minutes; reconciliation |
+| Duplicate webhook | double confirmation attempt | idempotent processing keyed by payment ID |
+| Client retries a hold | duplicate holds | idempotency key on POST /holds |
+| Bot army at on-sale | real fans locked out | waiting-room verification, per-account limits, anomaly detection |
+| Region outage | site down | see multi-region below |
+
+## Scaling
+
+- **Partition inventory by event**: every hold and booking touches one event, so shards never need distributed transactions. A mega event gets a dedicated shard (or its own database).
+- **Hot rows**: the waiting room caps concurrent shoppers so contention stays bounded; "best available" requests can be served by a single-threaded **allocator per event** (a queue consumer that assigns seats in order) instead of many writers racing.
+- **Reads** scale with caches, CDN and search replicas.
+- **Multi-region**: browsing and the waiting room are active-active globally. The **inventory for one event has one home region** (a single writer), which avoids conflicting holds across regions; on region failure, promote the replica in another region (RPO near zero with synchronous or semi-synchronous replication, RTO minutes).
+
+## Monitoring
+
+Holds per second, hold success vs 409 rate, booking conversion, pending bookings older than 5 minutes, webhook lag, waiting-room admission rate and queue length, DB lock waits and replication lag, refunds caused by expired holds (should be near zero).
+
+## The 45-minute interview script
+
+1. **0–5 min — Requirements.** Clarify reserved seating, hold duration, scale, mega on-sales. Write the board. Say: *strong consistency for bookings, availability for browsing*.
+2. **5–8 min — Estimates.** Normal day vs on-sale; the 40-users-per-seat ratio; what it implies (waiting room, push, conditional writes).
+3. **8–13 min — Entities and API.** EventSeat with status and expiry; holds and bookings with idempotency keys.
+4. **13–23 min — High-level design.** Gateway, event + search (CDC to OpenSearch), inventory with Redis seat map, booking with payment provider and webhooks. Walk the happy path.
+5. **23–38 min — Deep dives.** Double booking (conditional update vs locks vs Redis locks), hold expiry, waiting room, payment consistency. Let the interviewer pick the order.
+6. **38–43 min — Failures and scale.** Partition by event, single home region per event, failover, bots, monitoring.
+7. **43–45 min — Wrap-up.** Recap trade-offs; mention extensions (resale, dynamic pricing, GA counters).
+
+## What's expected by level
+
+- **Mid** — a working design with a relational DB and holds with expiry; recognises the race and fixes it with a transaction or lock when prompted.
+- **Senior** — drives to the hard parts unprompted: atomic conditional updates and why distributed locks are risky; lazy plus active expiry; waiting room with admission control; webhook idempotency and the expired-hold refund case; partitioning by event.
+- **Staff+** — frames fairness and bots as product risks; single-writer-per-event across regions; allocator vs racing writers; capacity planning for on-sales with the business; reconciliation and financial controls; what to build vs buy (queue-it-style waiting rooms, payment providers).
+
+## Apply the pattern
+
+The skeleton — **one source of truth with atomic conditional transitions, temporary holds that expire, admission control for spikes, idempotent payments confirmed by webhooks** — transfers directly:
+
+- **Flash sale / limited inventory (Amazon)** — inventory is a counter, not seats: `UPDATE stock SET available = available - 1 WHERE sku = :sku AND available > 0`. For extreme spikes, pre-split stock into buckets (10 rows of 100) to spread row contention, or sell from a Redis counter with `DECR` and reconcile to the DB asynchronously. Waiting room and per-customer limits as before.
+- **Hotel / Airbnb booking** — inventory is **(room, night)**. A booking is a range: hold all nights atomically (`UPDATE … WHERE date BETWEEN … AND status='available'` and check the row count), or use a database exclusion constraint on date ranges. Search is geo + date availability, precomputed per night.
+- **Payment system and ledger (Stripe)** — the "seat" is the money movement: idempotency keys on every API, a state machine per payment (created → authorised → captured → refunded), **double-entry ledger** rows written in one transaction (debits = credits), webhooks with retries, and reconciliation against bank files.
+- **Online auction** — the contended resource is the **current high bid**: `UPDATE item SET high_bid = :bid, high_bidder = :u WHERE id = :id AND high_bid < :bid AND ends_at > now()`. Push updates over WebSockets; handle sniping with soft-close extensions.
+- **Amazon Locker / delivery slots** — inventory is (locker, compartment size, time window); reservation with expiry when the order is placed, confirmed on delivery; release on cancellation.
+
+<Diagram
+  caption="The contended-inventory skeleton that all of these share."
+  chart={`flowchart LR
+    S["Spike of users"] --> A["Admission control<br/>waiting room · rate limits"]
+    A --> H["Atomic conditional hold<br/>UPDATE … WHERE available"]
+    H --> T["Temporary hold<br/>expires automatically"]
+    T --> P["Idempotent payment<br/>webhook = truth"]
+    P --> C["Confirm in one transaction<br/>or refund"]`}
+/>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you guarantee that no seat is ever sold twice when a million people try to buy at once?">
+
+The database row for each event-seat is the single source of truth, and moving a seat from available to held is one atomic conditional update: set it held by this hold with an expiry, only where it's available or its old hold has expired, and check that the number of rows changed equals the number of seats requested, otherwise roll back and return a conflict. Two concurrent requests serialise on the row; the second sees the condition fail. I avoid a separate distributed lock as the authority, because two sources of truth and lock expiry during pauses create exactly the double-booking risk we're preventing. Expiry is lazy in the condition, plus a sweeper to refresh the seat map. For the million people, a virtual waiting room admits users at the rate seats can actually be sold, so only a few thousand are contending at once, and seat maps are cached and pushed over SSE instead of polled. Booking is confirmed by the payment provider's webhook in one transaction that only succeeds if the seats are still held by that hold; if not, we refund automatically. Everything is idempotent, and inventory is partitioned by event with a single home region per event.
+
+<Fragment slot="deeper">
+
+- **Why not Redis locks?** Fast, but a second source of truth whose TTL can expire mid-operation; the database must still check.
+- **What if payment completes after the hold expires?** The conditional confirm fails and we refund; holds are extended while payment is in progress to make it rare.
+- **How do you scale to many events?** Partition by event; every operation stays on one shard.
+
+</Fragment>
+</InterviewAnswer>

@@ -1,0 +1,104 @@
+---
+title: "Ticketmaster: requirements and estimates"
+part: Ticketmaster
+order: 3
+level: core
+summary: Clarifying the ticket-booking problem, functional and non-functional requirements, why consistency matters for bookings but not for browsing, back-of-envelope estimates for a normal day and a stampede on-sale, the core entities, and the seat lifecycle.
+---
+
+**Design Ticketmaster**: users find events, see which seats are free, hold seats while they pay, and get tickets. It looks like a CRUD app until you notice the real problem: when a popular artist goes on sale, **hundreds of thousands of people try to buy the same few thousand seats in the same minute**, and the system must never sell one seat twice, never take money without issuing a ticket, and stay up while it happens. That's the **contended inventory** pattern, and this design is the template for flash sales, hotel and flight booking, auctions and payments.
+
+<Analogy>
+  A box office on the morning a huge concert goes on sale. A crowd forms outside before the doors open. A good box office lets people in a few at a time, gives each customer a few minutes to choose and pay while those seats are set aside, releases seats if someone walks away, and keeps one authoritative seat chart so two clerks never sell the same seat. A bad one lets everyone rush the counter and sells seat A12 twice.
+</Analogy>
+
+## Clarifying questions
+
+Ask before drawing anything. Good questions, with typical answers:
+
+- **Reserved seating or general admission?** Both exist; design for reserved seats (harder), note GA is a counter.
+- **Do users choose specific seats, or "best available"?** Support choosing on a seat map; best-available is a variant.
+- **How long can a user hold seats while paying?** About 10 minutes.
+- **Scale?** ~100M users, tens of thousands of events per day across venues, but a few **mega on-sales** with millions of users waiting.
+- **Payments?** Through a payment provider (Stripe-like); we don't build card processing.
+- **Resale, dynamic pricing, transfers?** Out of scope for now; mention them.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Users can **search and browse** events by name, artist, venue, city and date',
+    'Users can **view an event** and its seat map with live availability',
+    'Users can **hold** specific seats for a limited time (~10 min) while paying',
+    'Users can **book**: pay and receive tickets for held seats',
+  ]}
+  nonFunctional={[
+    '**No double booking** — strong consistency for seat state (correctness over availability for writes)',
+    '**High availability for browsing and search** — eventual consistency is fine there',
+    '**Survives on-sale spikes**: ~1M+ concurrent users for one event, fairly',
+    'Low latency: search < 500 ms, seat map < 1 s, hold confirmation < 1 s (p95)',
+    'Read-heavy: browse : book ≈ 100 : 1 or more',
+  ]}
+  outOfScope={[
+    'Payment processing internals',
+    'Resale marketplace and transfers',
+    'Dynamic pricing',
+    'Venue and event management tools',
+  ]}
+/>
+
+The most important sentence you can say here: **"Bookings need strong consistency; browsing can be eventually consistent."** It splits the system in two and justifies everything that follows (CAP and PACELC in [Volume V](/sd/pacelc-consistency/)).
+
+## Estimates
+
+<Estimate title="A normal day" rows={[
+  ['Users', 'given', '100M registered, ~10M daily'],
+  ['Events', 'given', '~100k active events'],
+  ['Searches/browse', '10M users × ~20 views ÷ 10⁵ s', '≈ **2,000 QPS**, peaks ~10k'],
+  ['Bookings', '~1M tickets/day ÷ 10⁵ s', '≈ **10 bookings/s** average'],
+  ['Seat rows', '100k events × ~10k seats', '≈ **10⁹ event-seat rows**, ~100 B each ≈ **100 GB**'],
+]} note="A normal day is easy: a sharded relational database and caches handle it. The design is driven by the spike." />
+
+<Estimate title="A mega on-sale" rows={[
+  ['Users arriving', 'fans waiting at 10:00', '**~2M** in the first minutes'],
+  ['Seats', 'a stadium', '**~50k** seats'],
+  ['Demand ratio', '2M ÷ 50k', '**~40 users per seat**'],
+  ['Naive seat-map reads', '2M users refreshing every 2 s', '**~1M reads/s** on one event'],
+  ['Hold attempts', 'if everyone clicks at once', '**100k+ writes/s** contending on 50k rows'],
+  ['Admitted shoppers', 'admit at the rate seats can sell', '~**1–5k users/s**, each holding ≤ 8 seats'],
+]} note="Takeaway: we can't let 2M people hit the seat inventory at once. We need a **waiting room** that admits users at a controlled rate, a **cached, pushed** seat map instead of polling, and a hold mechanism that stays correct under contention on hot rows." />
+
+## Core entities
+
+- **Event** — performer, venue, date, on-sale time.
+- **Venue** and **Section / Seat** — the physical layout (shared across events).
+- **EventSeat** (inventory) — one row per seat per event: price tier, **status**, hold owner, hold expiry, version.
+- **Hold** — a user's temporary claim on seats, with an expiry.
+- **Booking / Order** — confirmed purchase, payment reference, tickets.
+- **User**.
+
+## The seat lifecycle
+
+<Diagram
+  caption="The state machine of one seat for one event. Correctness of the whole system is correctness of these transitions."
+  chart={`stateDiagram-v2
+    [*] --> Available
+    Available --> Held: user holds (atomic, only if Available)
+    Held --> Available: hold expires or user releases
+    Held --> Booked: payment succeeds before expiry
+    Held --> Available: payment fails
+    Booked --> [*]`}
+  steps={[
+    { text: "Every seat starts **Available** for an event." },
+    { text: "A hold moves it to **Held**, with an owner and an expiry. This transition must be **atomic and conditional**: only one user can win it." },
+    { text: "If the user doesn't pay in time, or payment fails, the seat returns to **Available** automatically." },
+    { text: "Successful payment before expiry moves it to **Booked** — final." },
+  ]}
+/>
+
+Two rules fall straight out of this diagram, and the deep dives are about enforcing them at scale:
+
+1. **Available → Held** happens for exactly one user, no matter how many try at once.
+2. **Held → Booked** only happens for the holder, only before expiry, and only with a successful payment — and a payment never succeeds without a booking.
+
+Next: [API, data model and high-level design](/sdi/ticketmaster-design/).
