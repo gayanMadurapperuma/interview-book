@@ -1,6 +1,7 @@
 ---
 import { withBase } from '../lib/subjects';
 const pagefindUrl = withBase('/pagefind/pagefind.js');
+const navUrl = withBase('/nav.json');
 ---
 <button class="search-trigger" id="searchOpen" aria-label="Search the book">
   <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -12,7 +13,7 @@ const pagefindUrl = withBase('/pagefind/pagefind.js');
   <div class="sd-box">
     <div class="sd-input-row">
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-      <input id="searchInput" type="search" placeholder="Search chapters — closures, MVCC, backpressure…" autocomplete="off" spellcheck="false" />
+      <input id="searchInput" type="search" placeholder="Jump to a chapter or search — closures, MVCC, Redshift…" aria-controls="searchResults" autocomplete="off" spellcheck="false" />
       <kbd>esc</kbd>
     </div>
     <ol class="sd-results" id="searchResults" role="listbox"></ol>
@@ -20,15 +21,18 @@ const pagefindUrl = withBase('/pagefind/pagefind.js');
   </div>
 </dialog>
 
-<script define:vars={{ pagefindUrl }}>
+<script define:vars={{ pagefindUrl, navUrl }}>
   const dlg = document.getElementById('searchDialog');
   const input = document.getElementById('searchInput');
   const list = document.getElementById('searchResults');
   const empty = document.getElementById('searchEmpty');
-  let pf = null, sel = -1, seq = 0;
+  let pf = null, nav = null, sel = -1, seq = 0;
 
-  async function load() {
-    if (pf) return pf;
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const norm = (t) => t.toLowerCase().normalize('NFKD').replace(/[^\w\s]/g, ' ');
+
+  async function loadPagefind() {
+    if (pf !== null) return pf;
     try {
       pf = await import(/* @vite-ignore */ pagefindUrl);
       await pf.options({ excerptLength: 22 });
@@ -37,36 +41,100 @@ const pagefindUrl = withBase('/pagefind/pagefind.js');
     }
     return pf;
   }
-  function open() { dlg.showModal(); input.value = ''; render([]); input.focus(); load(); }
+  async function loadNav() {
+    if (nav) return nav;
+    try {
+      const data = await (await fetch(navUrl)).json();
+      const vname = Object.fromEntries(data.volumes.map((v) => [v.k, v.n]));
+      nav = {
+        volumes: data.volumes.map((v) => ({ title: v.n, sub: 'Volume ' + v.r, url: v.u, key: norm(v.n) })),
+        chapters: data.chapters.map((c) => ({ title: c.t, sub: vname[c.v], url: c.u, key: norm(c.t) })),
+      };
+    } catch (e) {
+      nav = { volumes: [], chapters: [] };
+    }
+    return nav;
+  }
+
+  // titles first: every word must appear; earlier and word-start matches rank higher
+  function titleMatches(q) {
+    const words = norm(q).split(/\s+/).filter(Boolean);
+    if (!words.length || !nav) return [];
+    const score = (key) => {
+      if (!words.every((w) => key.includes(w))) return -1;
+      const first = key.indexOf(words[0]);
+      return (key.startsWith(words[0]) ? 0 : (key[first - 1] === ' ' ? 1 : 2)) + first / 1000;
+    };
+    return [...nav.volumes.map((v) => ({ ...v, kind: 'vol' })), ...nav.chapters]
+      .map((item) => ({ item, s: score(item.key) }))
+      .filter((x) => x.s >= 0)
+      .sort((a, b) => (a.item.kind === 'vol' ? -1 : 0) - (b.item.kind === 'vol' ? -1 : 0) || a.s - b.s)
+      .slice(0, 6)
+      .map((x) => x.item);
+  }
+
+  function open() {
+    dlg.showModal(); input.value = ''; input.focus();
+    loadNav().then(() => { if (!input.value) renderHome(); });
+    loadPagefind();
+  }
   function highlight(i) {
     const items = list.querySelectorAll('a');
     items.forEach((a, k) => a.setAttribute('aria-selected', String(k === i)));
     sel = i;
     items[i]?.scrollIntoView({ block: 'nearest' });
   }
-  function render(items, q) {
-    list.innerHTML = '';
-    empty.hidden = true;
-    if (q && !items.length) { empty.hidden = false; empty.textContent = pf === false ? 'Search is available on the built site (run npm run build).' : `Nothing found for “${q}”.`; }
-    for (const r of items) {
-      const li = document.createElement('li');
-      const sub = r.meta && r.meta.subject ? `<span class="sd-sub">${r.meta.subject}</span>` : '';
-      li.innerHTML = `<a href="${r.url}">${sub}<span class="sd-title">${r.meta?.title || r.url}</span><span class="sd-ex">${r.excerpt}</span></a>`;
-      list.appendChild(li);
+  function group(label) {
+    const li = document.createElement('li');
+    li.className = 'sd-group'; li.setAttribute('role', 'presentation'); li.textContent = label;
+    list.appendChild(li);
+  }
+  function jumpItem(r) {
+    const li = document.createElement('li');
+    li.innerHTML = `<a href="${esc(r.url)}" class="sd-jump" role="option"><span class="sd-sub">${esc(r.sub)}</span><span class="sd-title">${esc(r.title)}</span></a>`;
+    list.appendChild(li);
+  }
+  function textItem(r) {
+    const li = document.createElement('li');
+    const sub = r.meta && r.meta.subject ? `<span class="sd-sub">${esc(r.meta.subject)}</span>` : '';
+    // excerpts come from Pagefind with <mark> tags already escaped around the text
+    li.innerHTML = `<a href="${esc(r.url)}" role="option">${sub}<span class="sd-title">${esc(r.meta?.title || r.url)}</span><span class="sd-ex">${r.excerpt}</span></a>`;
+    list.appendChild(li);
+  }
+  function finish() { sel = -1; if (list.querySelector('a')) highlight(0); }
+  function renderHome() {
+    list.innerHTML = ''; empty.hidden = true;
+    if (!nav || !nav.volumes.length) return;
+    group('Volumes');
+    nav.volumes.forEach(jumpItem);
+    finish();
+  }
+  function render(jumps, texts, q) {
+    list.innerHTML = ''; empty.hidden = true;
+    const seen = new Set(jumps.map((j) => j.url.replace(/\/?$/, '/')));
+    const rest = texts.filter((t) => !seen.has(String(t.url).replace(/[?#].*$/, '').replace(/\/?$/, '/')));
+    if (jumps.length) { group('Go to'); jumps.forEach(jumpItem); }
+    if (rest.length) { group('In the text'); rest.forEach(textItem); }
+    if (q && !jumps.length && !rest.length) {
+      empty.hidden = false;
+      empty.textContent = pf === false ? 'Full-text search is available on the built site (run npm run build).' : `Nothing found for “${q}”.`;
     }
-    sel = -1;
-    if (items.length) highlight(0);
+    finish();
   }
   input.addEventListener('input', async () => {
     const q = input.value.trim();
     const my = ++seq;
-    if (!q) return render([]);
-    const api = await load();
-    if (!api) return render([], q);
+    if (!q) return renderHome();
+    await loadNav();
+    if (my !== seq) return;
+    const jumps = titleMatches(q);
+    render(jumps, [], q);                         // titles show at once
+    const api = await loadPagefind();
+    if (!api || my !== seq) return;
     const res = await api.debouncedSearch(q, {}, 120);
     if (!res || my !== seq) return;
     const data = await Promise.all(res.results.slice(0, 8).map((r) => r.data()));
-    if (my === seq) render(data, q);
+    if (my === seq) render(jumps, data, q);
   });
   input.addEventListener('keydown', (e) => {
     const n = list.querySelectorAll('a').length;

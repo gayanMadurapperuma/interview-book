@@ -1,5 +1,5 @@
 ---
-import { SUBJECTS, subjectByKey, withBase, type SubjectKey } from '../lib/subjects';
+import { subjectByKey, withBase, type SubjectKey } from '../lib/subjects';
 import { chaptersFor, groupByPart, slugOf } from '../lib/chapters';
 
 interface Props { subject: SubjectKey; currentId?: string }
@@ -10,14 +10,16 @@ const groups = groupByPart(subject, list);
 let n = 0;
 ---
 <nav class="toc" aria-label={`${s.name} contents`} data-pagefind-ignore>
-  <div class="mobile-vols">
-    {SUBJECTS.map((x) => <a href={withBase(`/${x.key}/`)}>{x.name}</a>)}
-    <a href={withBase('/demos/')}>Demo Lab</a>
+  <div class="toc-vol-row">
+    <a class="toc-vol" href={withBase(`/${subject}/`)}>
+      <span class="caps">Volume {s.volume}</span>
+      <strong>{s.name}</strong>
+    </a>
+    <button class="toc-switch" type="button" data-library-open aria-controls="libraryPanel" title="Switch volume">
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M4 5.5 7 2.5l3 3M4 8.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="visually-hidden">Switch volume</span>
+    </button>
   </div>
-  <a class="toc-vol" href={withBase(`/${subject}/`)}>
-    <span class="caps">Volume {s.volume}</span>
-    <strong>{s.name}</strong>
-  </a>
   {groups.map((g) => (
     <section class="toc-part">
       <span class="caps">{g.part}</span>
