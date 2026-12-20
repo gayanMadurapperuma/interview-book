@@ -1,0 +1,172 @@
+---
+title: "Streaming: Kinesis, MSK and Data Firehose"
+part: Ingestion
+order: 5
+level: core
+summary: Shards and partitions, partition keys and ordering, capacity maths, consumers and replay, Kinesis versus managed Kafka, and Data Firehose for landing streams in S3, Redshift and Iceberg without code.
+---
+
+A **stream** is an ordered, durable, replayable log of events. Producers append; any number of consumers read at their own pace, and can rewind. On AWS there are two families: **Kinesis Data Streams** (AWS's own, serverless-ish, priced per shard or per GB) and **Amazon MSK** (managed Apache Kafka). **Amazon Data Firehose** (formerly Kinesis Data Firehose) sits next to both: it reads a stream, or takes records directly, and delivers them in batches to S3, Redshift, OpenSearch, Snowflake or Iceberg tables.
+
+<Analogy>
+  A conveyor belt split into lanes. Each event is placed in a lane chosen by its label (the **partition key**), so all parcels for the same customer travel in order in the same lane. Several teams watch the belt, each with their own bookmark of how far they've read; one team going slow doesn't stop the belt for anyone else. The belt keeps parcels for a set time, so a team that missed something can walk back and look again. **Firehose** is the loading dock at the end that packs parcels into big crates and ships them to the warehouse every few minutes.
+</Analogy>
+
+## Why it matters
+
+Clickstreams, IoT telemetry, application events and CDC feeds all arrive as streams. Interviewers ask how you'd size it, keep per-user ordering, handle a slow consumer, and get it into the lake without a million tiny files. Queues and pub/sub for application messaging are covered in [Messaging](/aws/messaging/); this chapter is about streams as a data pipeline.
+
+## Shards, partitions and ordering
+
+- **Kinesis** splits a stream into **shards**; Kafka splits a topic into **partitions**. Same idea.
+- Each record has a **partition key**. Its hash decides the shard. Records with the same key go to the same shard, **in order**.
+- There's **no ordering across shards**. If you need all of one user's events in order, use the user ID as the key; if you need global ordering, you need one shard, which caps throughput.
+- **Hot keys** — one customer generating half the traffic — overload a single shard while others sit idle. Add a suffix (`customer-42#3`) to spread load when strict per-key order isn't needed.
+
+<Diagram
+  caption="Partition keys pick the shard. Each consumer keeps its own position per shard and reads independently."
+  chart={`flowchart LR
+    P["Producers<br/>web · api · mobile"] -- "key = user_id" --> S1["Shard 1<br/>users hashing 0–33%"]
+    P --> S2["Shard 2<br/>users hashing 33–66%"]
+    P --> S3["Shard 3<br/>users hashing 66–100%"]
+    S1 --> C1["Firehose → S3<br/>(position per shard)"]
+    S2 --> C1
+    S3 --> C1
+    S1 --> C2["Flink fraud job<br/>(own positions)"]
+    S2 --> C2
+    S3 --> C2`}
+  steps={[
+    { nodes: ["P"], text: "Producers send each event with a **partition key**, here the user ID." },
+    { nodes: ["P", "S1", "S2", "S3"], text: "The key's hash decides the **shard**. All of one user's events land in the same shard, in order." },
+    { nodes: ["S1", "S2", "S3", "C1"], text: "Firehose reads every shard and keeps its own **position** (sequence number) in each." },
+    { nodes: ["S1", "S2", "S3", "C2"], text: "A second consumer, a fraud job, reads the same data with its own positions. A slow consumer doesn't slow the other." },
+  ]}
+/>
+
+## Kinesis Data Streams in numbers
+
+| Limit (per shard) | Value |
+|---|---|
+| Write | 1 MB/s **or** 1,000 records/s |
+| Read (shared across standard consumers) | 2 MB/s, 5 `GetRecords` calls/s |
+| Read with **enhanced fan-out** | 2 MB/s **per consumer**, pushed |
+| Retention | 24 hours default, up to 365 days |
+
+- **On-demand mode** scales shards automatically and bills per GB; good for unknown or spiky traffic. **Provisioned mode** bills per shard-hour; cheaper for steady, predictable load.
+- Sizing a provisioned stream: 5,000 events/s × 2 KB = 10 MB/s in → at least 10 shards for writes, plus headroom for peaks. Reads: 10 shards give 20 MB/s of read capacity **shared** by all standard consumers. Two consumers each reading the full 10 MB/s use all of it with no headroom, so a third consumer needs enhanced fan-out or more shards.
+- `ProvisionedThroughputExceededException` means a shard (often a hot key) is over its limit. Retry with backoff and fix the key distribution.
+
+```ts
+// Producing to Kinesis from Node, batched
+import { KinesisClient, PutRecordsCommand } from '@aws-sdk/client-kinesis';
+const kinesis = new KinesisClient({});
+
+export async function publish(events: { userId: string; type: string; at: string }[]) {
+  const res = await kinesis.send(new PutRecordsCommand({
+    StreamName: 'clickstream',
+    Records: events.map((e) => ({
+      PartitionKey: e.userId,                         // per-user ordering
+      Data: Buffer.from(JSON.stringify(e)),
+    })),
+  }));
+  // PutRecords is not all-or-nothing: retry only the records that failed
+  if (res.FailedRecordCount) {
+    const failed = events.filter((_, i) => res.Records?.[i].ErrorCode);
+    throw Object.assign(new Error('partial failure'), { failed });
+  }
+}
+```
+
+## Kinesis or MSK?
+
+| | Kinesis Data Streams | Amazon MSK (Kafka) |
+|---|---|---|
+| Model | AWS API, shards | open-source Kafka, partitions |
+| Operations | almost none | brokers to size (MSK Provisioned) or none (MSK Serverless) |
+| Ecosystem | AWS integrations: Lambda, Firehose, Flink | Kafka Connect, Debezium, Kafka Streams, schema registries, any Kafka client |
+| Retention | up to 365 days | unlimited with tiered storage |
+| Portability | AWS only | the same on any cloud or on-prem |
+| Best when | AWS-native team, simple pipelines | Kafka skills or tooling exist, CDC with Debezium, many topics |
+
+A fair rule: **Kinesis** if you want the least to operate and are all-in on AWS; **MSK** if you already think in Kafka, need its connectors, or want portability. MSK Serverless and MSK Express brokers have narrowed the operational gap.
+
+## Data Firehose: streams into the lake
+
+<Diagram
+  wide
+  caption="The usual landing path. Firehose buffers, optionally transforms with Lambda, converts JSON to Parquet using the Glue schema, partitions by event date and writes large files to S3."
+  chart={`architecture-beta
+    group platform(cloud)[Ingestion]
+    service api(aws:ecs)[Node services] in platform
+    service stream(aws:kinesis)[Kinesis stream] in platform
+    service hose(aws:kinesis)[Data Firehose] in platform
+    service lake(aws:s3)[S3 curated] in platform
+    service cat(aws:glue)[Glue Catalog] in platform
+
+    api:R --> L:stream
+    stream:R --> L:hose
+    hose:R --> L:lake
+    lake:R --> L:cat`}
+/>
+
+What Firehose does for you:
+
+- **Buffering** by size (1–128 MB) and time (0–900 s): whichever comes first triggers a write. Bigger buffers mean fewer, larger files.
+- **Format conversion** from JSON to **Parquet or ORC**, using a table schema from the Glue Data Catalog.
+- **Dynamic partitioning** — extract fields from each record (`event_date`, `tenant`) and use them in the S3 prefix.
+- **Transformation** with a Lambda function for enrichment or cleanup.
+- **Destinations:** S3, Redshift (via S3 and `COPY`), OpenSearch, Splunk, Snowflake, HTTP endpoints, and **Apache Iceberg tables** directly.
+- **Error output** — records that fail conversion go to an error prefix instead of disappearing.
+
+```text
+# Firehose S3 prefix with dynamic partitioning
+events/dt=!{partitionKeyFromQuery:event_date}/
+# error prefix
+errors/!{firehose:error-output-type}/dt=!{timestamp:yyyy-MM-dd}/
+```
+
+Firehose is **at-least-once**: a retry can write a record twice. Deduplicate downstream on an event ID.
+
+## Delivery guarantees, honestly
+
+- Producers retry, so the stream can contain **duplicates**. Give every event a unique `event_id` at creation.
+- Consumers checkpoint after processing, so a crash means **reprocessing** from the last checkpoint.
+- "Exactly-once" is achieved **end to end**, by idempotent writes (upsert on `event_id`) or transactional sinks (Flink with two-phase commit, Kafka transactions), not by the stream alone.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- A partition key with a few very hot values, throttling one shard while others idle.
+- Expecting global ordering across shards.
+- Ignoring partial failures from `PutRecords`, silently dropping events.
+- Firehose with a 1 MB / 60 s buffer on low traffic, writing thousands of tiny files.
+- Retention left at 24 hours, so a consumer outage over a weekend loses data before it can catch up.
+- Assuming the stream gives exactly-once delivery.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design the ingestion for a clickstream of about 5,000 events per second into the data lake.">
+
+Services send events in batches to a Kinesis data stream, using the user ID as the partition key so each user's events stay in order, and each event carries a unique event ID and its client and server timestamps. At around 10 MB a second I'd start in on-demand mode, and move to provisioned shards once traffic is predictable and cheaper that way. Retention goes to seven days so consumers can recover from an outage. Data Firehose reads the stream, converts JSON to Parquet using the Glue table schema, partitions by event date with dynamic partitioning and buffers to 128 MB or five minutes so files are big. Bad records go to an error prefix that we alarm on. Firehose is at-least-once, so a downstream job deduplicates on event ID when it builds the curated table, ideally Iceberg with scheduled compaction. If a real-time use case like fraud scoring comes along, it becomes a second consumer on the same stream with enhanced fan-out, without touching the lake path.
+
+<Fragment slot="deeper">
+
+- **How do you handle a hot key?** Add a random or hashed suffix to spread it across shards, if strict per-key ordering isn't needed.
+- **Why not write straight from the app to S3?** Millions of tiny files, no buffering, no replay, and the app owns batching and retries.
+- **Kinesis or Kafka here?** Kinesis for least operations on AWS; MSK if the team already runs Kafka or needs Kafka Connect.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Shard", "A Kinesis unit of capacity and ordering: 1 MB/s or 1,000 records/s in, 2 MB/s out."],
+  ["Partition key", "Value hashed to choose a record's shard or partition; same key, same order."],
+  ["Enhanced fan-out", "A dedicated 2 MB/s push connection per consumer per shard."],
+  ["Amazon MSK", "Managed Apache Kafka, provisioned or serverless."],
+  ["Data Firehose", "Managed delivery that buffers and loads streams into S3, Redshift, Iceberg and others."],
+  ["Dynamic partitioning", "Firehose feature that builds S3 prefixes from fields inside each record."],
+  ["At-least-once", "Every record is delivered, but some may be delivered more than once."],
+]} />
