@@ -29,33 +29,40 @@ Not every AI feature should be an "agent". There's a spectrum: a **single model 
 ## Workflow patterns
 
 <Diagram
-  caption="Five common workflow patterns. In all of them, your code controls the flow; the model fills in steps."
-  wide
-  chart={`flowchart LR
+  caption="Sequential patterns: chaining, routing and evaluator-optimiser. Your code controls the flow; the model fills in steps."
+  chart={`flowchart TB
     subgraph CH["Prompt chaining"]
-      direction TB
+      direction LR
       c1["Draft"] --> c2{"Check"} --> c3["Polish"]
     end
     subgraph RT["Routing"]
-      direction TB
+      direction LR
       r0["Classify"] --> r1["Billing flow"]
       r0 --> r2["Tech flow"]
     end
+    subgraph EO["Evaluator-optimiser"]
+      direction LR
+      e1["Generate"] --> e2{"Evaluate"}
+      e2 -- "revise" --> e1
+      e2 -- "pass" --> e3["Done"]
+    end
+    CH ~~~ RT ~~~ EO`}
+/>
+
+<Diagram
+  caption="Fan-out patterns: parallelisation when the sub-tasks are known, orchestrator-workers when a model discovers them."
+  chart={`flowchart TB
     subgraph PA["Parallelisation"]
-      direction TB
+      direction LR
       p0["Split"] --> p1["Part A"] & p2["Part B"]
       p1 & p2 --> p3["Combine"]
     end
     subgraph OW["Orchestrator-workers"]
-      direction TB
-      o0["Plan subtasks"] --> o1["Worker"] & o2["Worker"]
-      o1 & o2 --> o3["Synthesise"]
+      direction LR
+      o0["Model plans subtasks"] --> o1["Worker"] & o2["Worker"] & o4["Worker"]
+      o1 & o2 & o4 --> o3["Synthesise"]
     end
-    subgraph EO["Evaluator-optimiser"]
-      direction TB
-      e1["Generate"] --> e2{"Evaluate"}
-      e2 -- "revise" --> e1
-    end`}
+    PA ~~~ OW`}
 />
 
 - **Prompt chaining** — split a task into steps, each a model call, with code checks between them ("draft the email → check tone and facts → format"). Easier to get right and to debug than one giant prompt.

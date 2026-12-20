@@ -17,8 +17,9 @@ A plain-English, animated reference for backend and full-stack interviews. Every
 | VII | Security | authentication, OAuth/OIDC, authorisation, web vulnerabilities, secrets |
 | VIII | Kubernetes | containers, Docker, Kubernetes core, running Node in production |
 | IX | AWS | IAM, VPC, EC2, ECS, EKS, Lambda, S3, RDS, DynamoDB, messaging, WAF and Shield, a production platform end to end |
-| X | Scenarios | hard production scenarios with model answers: migrations, Postgres, caching, jobs, idempotency, the event loop, memory, deploys, scaling, integrations, incidents, multi-tenancy, security, refactoring, API evolution, JS/TS bugs, testing, Kubernetes, AWS, data pipelines |
+| X | Scenarios | hard production scenarios with model answers: migrations, Postgres, caching, jobs, idempotency, the event loop, memory, deploys, scaling, integrations, incidents, multi-tenancy, security, refactoring, API evolution, JS/TS bugs, testing, Kubernetes, AWS, data pipelines, AI features in production |
 | XI | Data Engineering | analytics modelling, file formats, CDC and zero-ETL, Kinesis/MSK/Firehose, the S3 lake with Glue and Lake Formation, Iceberg, Glue/EMR, Flink, Athena, Redshift, orchestration, data quality, governance and cost, QuickSight, two end-to-end case studies |
+| XII | AI Engineering | how LLMs work, choosing models, LLM APIs, streaming, structured outputs, multimodal input, prompt and context engineering, embeddings and vector search, RAG (basic, advanced, evaluation), tool calling, workflows and agents, MCP, multi-agent systems, evals and LLM judges, model migrations, cost and latency, reliability, observability, self-hosting, prompt injection, guardrails and compliance, three case studies |
 
 There's also an interactive **Demo Lab** that animates the JavaScript and Node.js event loops.
 
