@@ -1,0 +1,200 @@
+---
+title: LLM APIs from a backend view
+part: Talking to models
+order: 4
+level: core
+summary: The messages request and response shape, system prompts and roles, stop reasons, conversation state, token usage, errors and retries, rate limits and timeouts, and a thin client module that keeps model calls out of your business logic.
+---
+
+Every major LLM API has converged on the same shape: you send a list of **messages** (and optionally a **system prompt**, **tools** and settings) over HTTPS, and get back the model's **content**, a **stop reason** and **token usage**. The API is **stateless** — the provider doesn't remember the conversation, so you send the relevant history every time. From a backend point of view it's a slow, metered, rate-limited, occasionally failing HTTP dependency, and you integrate it like one.
+
+<Analogy>
+  Sending a letter to a consultant who keeps no files. Every letter must include the whole relevant correspondence, the brief (system prompt) and any documents. They reply with an answer and a note of why they stopped writing ("finished", "ran out of paper", "need you to look something up"). They bill by the word, read and written. Sometimes the post office is busy (rate limits) or a letter goes missing (timeouts), so you need a polite way to resend.
+</Analogy>
+
+## Why it matters
+
+Interviewers check that you can integrate a model safely: handle every stop reason, retry the right errors, respect rate limits, set timeouts, track token usage and keep conversation state correct. These are where demos break in production.
+
+## Request and response
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+
+const client = new Anthropic();   // reads ANTHROPIC_API_KEY (or a signed-in profile)
+
+const response = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 16000,
+  system: 'You are a support assistant for Acme. Answer only questions about Acme products.',
+  messages: [
+    { role: 'user', content: 'How do I reset my password?' },
+  ],
+});
+
+for (const block of response.content) {
+  if (block.type === 'text') console.log(block.text);
+}
+console.log(response.stop_reason, response.usage);   // e.g. 'end_turn' { input_tokens: 41, output_tokens: 112, ... }
+```
+
+- **`system`** — instructions and context that apply to the whole conversation: role, rules, format, background.
+- **`messages`** — alternating `user` and `assistant` turns. Content can be text or blocks (images, documents, tool calls and tool results).
+- **`max_tokens`** — a hard cap on output. Too low truncates answers mid-sentence.
+- **Response `content`** — a list of blocks: text, thinking (for reasoning models), tool calls.
+
+## Stop reasons
+
+Always check **why** the model stopped before using the output:
+
+| Stop reason | Meaning | What your code does |
+|---|---|---|
+| `end_turn` | finished normally | use the answer |
+| `max_tokens` | hit the output cap | answer is truncated: raise the cap, continue, or fail |
+| `tool_use` | wants you to run a tool | run it and send the result back ([Tool calling](/ai/tool-calling/)) |
+| `stop_sequence` | hit a stop string you set | use the answer up to there |
+| `refusal` | declined for safety reasons | show a safe message, log the category, don't retry blindly |
+| `pause_turn` | a long server-side step paused | send the conversation back to continue |
+
+Other providers name these differently (`stop`, `length`, `tool_calls`, `content_filter`), but the cases are the same.
+
+## Conversation state
+
+<Diagram
+  sequence
+  caption="A multi-turn chat. The API holds no state; your service stores the history and sends it on every turn."
+  chart={`sequenceDiagram
+    participant U as User
+    participant S as Your service
+    participant DB as Conversation store
+    participant M as Model API
+    U->>S: "And for the mobile app?"
+    S->>DB: load conversation 42
+    DB-->>S: system + 6 earlier messages
+    S->>M: system + history + new message
+    M-->>S: answer + usage
+    S->>DB: append user + assistant messages
+    S-->>U: answer`}
+  notes={[
+    "A follow-up question only makes sense with the earlier conversation.",
+    "Your service loads the conversation by ID from its own store: Postgres, DynamoDB, Redis.",
+    "The full relevant history comes back, in order.",
+    "Every request carries the system prompt and history. Input tokens grow with each turn.",
+    "The model answers and reports tokens used.",
+    "Both new messages are appended exactly as sent and received, including any tool calls and thinking blocks the API returned.",
+    "The user sees the answer. Long conversations need trimming, summarising or compaction to stay within budget.",
+  ]}
+/>
+
+Store the **assistant content blocks exactly as returned** (not just the text): tool calls, tool results and reasoning blocks must be sent back unchanged for the next turn to work.
+
+## Errors, retries and rate limits
+
+| Status | Meaning | Retry? |
+|---|---|---|
+| 400 | invalid request (bad parameters, too many tokens) | no — fix the request |
+| 401 / 403 | auth or permission | no |
+| 404 | unknown model or resource | no |
+| 413 | request too large | no — shrink it |
+| 429 | rate limited | yes, after `retry-after` |
+| 500 / 529 (overloaded) | provider trouble | yes, with backoff; consider a fallback model |
+| timeout / connection reset | network | yes, with backoff |
+
+- The official SDKs already **retry** 429s, 5xx and connection errors with exponential backoff (twice by default). Configure it; don't wrap your own loop around it.
+- Rate limits are usually per **requests per minute** and **tokens per minute** (input and output separately). Long prompts hit token limits before request limits.
+- **Timeouts** must fit the task: a large reasoning request can run for minutes. Stream long responses (next chapter) so connections don't sit idle.
+- Catch errors by **type**, most specific first, not by matching message strings.
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+
+const client = new Anthropic({ maxRetries: 3, timeout: 120_000 });   // TS timeout is in ms
+
+try {
+  const res = await client.messages.create({ /* … */ model: 'claude-opus-5-5', max_tokens: 4000, messages });
+} catch (err) {
+  if (err instanceof Anthropic.RateLimitError) {
+    // retries already exhausted: shed load, queue the job, or fall back
+  } else if (err instanceof Anthropic.BadRequestError) {
+    // our bug: log the request shape, don't retry
+  } else if (err instanceof Anthropic.APIError) {
+    // other API errors with err.status
+  } else {
+    throw err;
+  }
+}
+```
+
+## Usage and cost
+
+Every response reports token usage (input, output, cached). Record it on every call, with the feature, user or tenant and model, so you can answer "what does this feature cost?" and "which tenant uses most?". Cost per request = input tokens × input price + output tokens × output price, with discounts for cached input and batch jobs. Reasoning tokens count as output.
+
+## A thin client module
+
+Keep model calls out of business logic:
+
+```ts
+// llm.ts — the only file that talks to the provider
+export async function generate(opts: {
+  feature: string;            // for metrics and cost attribution
+  tenantId: string;
+  system: string;
+  messages: Anthropic.MessageParam[];
+  maxTokens?: number;
+}) {
+  const started = Date.now();
+  const res = await client.messages.create({
+    model: config.models[opts.feature] ?? config.models.default,
+    max_tokens: opts.maxTokens ?? 4000,
+    system: opts.system,
+    messages: opts.messages,
+  });
+  metrics.record({
+    feature: opts.feature, tenant: opts.tenantId, model: res.model,
+    inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens,
+    ms: Date.now() - started, stop: res.stop_reason,
+  });
+  if (res.stop_reason === 'refusal') throw new RefusalError(res);
+  if (res.stop_reason === 'max_tokens') throw new TruncatedError(res);
+  return res;
+}
+```
+
+One module means one place for model selection, retries, timeouts, logging, cost tracking, redaction and provider switching.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Reading `content[0].text` without checking the stop reason or block type.
+- Storing only the assistant's text, then sending incomplete history (lost tool calls or reasoning blocks).
+- A `max_tokens` so small that answers get cut off, unnoticed.
+- Retrying 400 errors, or writing a retry loop on top of the SDK's own retries.
+- Default HTTP timeouts that kill long reasoning requests, or none at all.
+- API keys in frontend code. Calls always go through your backend.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you integrate an LLM API into a backend service so it's reliable in production?">
+
+I treat it as a slow, metered, rate-limited external dependency. All calls go through one internal client module that picks the model from config, sets a sensible max_tokens and a timeout that fits the task, and uses the SDK's built-in retries for 429s, overloaded and 5xx errors with backoff, never retrying 400s. The API is stateless, so the service stores conversation history and sends it each turn, keeping the assistant's content blocks exactly as returned so tool calls and reasoning blocks stay valid. Every response's stop reason is checked: end_turn is used, max_tokens means truncation, tool_use means run a tool, refusal gets a safe message. I record token usage, latency and stop reason per call with the feature and tenant, so cost and failure rates are visible. Long responses are streamed, rate-limit errors after retries are shed or queued, and API keys never leave the backend.
+
+<Fragment slot="deeper">
+
+- **What do rate limits measure?** Usually requests and tokens per minute, with input and output tokens counted separately.
+- **How do you keep long conversations affordable?** Trim, summarise or compact history, and cache the stable prefix.
+- **What if the provider is down?** Fall back to another model or provider through the same client module, or degrade the feature gracefully.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["System prompt", "Instructions and context that apply to the whole conversation."],
+  ["Messages", "The ordered list of user and assistant turns sent with each request."],
+  ["Stop reason", "Why the model stopped: finished, hit the token cap, wants a tool, refused."],
+  ["max_tokens", "The hard cap on output tokens for one response."],
+  ["Stateless API", "The provider keeps no conversation; the client sends history every time."],
+  ["Tokens per minute", "A rate limit on how many tokens you may send or receive per minute."],
+]} />

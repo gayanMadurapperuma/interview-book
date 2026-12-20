@@ -1,0 +1,132 @@
+---
+title: Structured outputs
+part: Talking to models
+order: 6
+level: core
+summary: Getting machine-readable results from a model — why "reply in JSON" isn't enough, schema-constrained outputs, Zod schemas in Node, strict tool schemas, validating business rules after the schema, handling refusals and truncation, and designing schemas models fill well.
+---
+
+Most backend uses of an LLM don't show text to a person; they feed a result into code: a category, extracted fields, a list of actions, a score. That code needs **valid, typed data every time**. Asking nicely ("respond only in JSON") works most of the time, which in production means it fails a few times a day. **Structured outputs** fix this at the API level: you pass a JSON Schema, and the provider constrains generation so the output always matches it.
+
+<Analogy>
+  A paper form versus a blank sheet. Ask someone to "write down your details" on a blank sheet and you'll get every layout imaginable, sometimes missing the phone number. Hand them a form with labelled boxes, tick-boxes for allowed answers and "required" marks, and every reply has the same shape. You still check the answers make sense — the form can't stop someone writing a date of birth in the future — but you never have to guess where the phone number is.
+</Analogy>
+
+## Why it matters
+
+"How do you reliably get JSON out of an LLM?" is one of the most common practical questions. The expected answer goes beyond the API flag: schema design, validation of business rules, and what happens on refusal or truncation.
+
+## Three levels of reliability
+
+| Approach | How | Reliability |
+|---|---|---|
+| Prompt only | "Respond with JSON like …" | usually valid; occasional extra text, missing fields, bad escaping |
+| JSON mode | API guarantees syntactically valid JSON | valid JSON, but any shape |
+| **Schema-constrained output** | API guarantees output matches your JSON Schema | valid and the right shape |
+
+Use schema-constrained output whenever code consumes the result. Every major provider now supports it in some form (structured outputs, response schemas, strict tool schemas).
+
+## In Node with Zod
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+import { z } from 'zod';
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+
+const client = new Anthropic();
+
+const Ticket = z.object({
+  category: z.enum(['billing', 'bug', 'account', 'feature_request', 'other']),
+  priority: z.enum(['low', 'normal', 'high', 'urgent']),
+  summary: z.string().describe('One sentence, under 25 words'),
+  customer_sentiment: z.enum(['negative', 'neutral', 'positive']),
+  order_ids: z.array(z.string()).describe('Order IDs mentioned, e.g. ORD-1234; empty if none'),
+});
+
+const res = await client.messages.parse({
+  model: 'claude-opus-5-5',
+  max_tokens: 2000,
+  system: 'You triage customer support emails for Acme.',
+  messages: [{ role: 'user', content: emailBody }],
+  output_config: { format: zodOutputFormat(Ticket) },
+});
+
+if (res.stop_reason !== 'end_turn' || !res.parsed_output) {
+  throw new Error(`triage failed: ${res.stop_reason}`);   // refusal or max_tokens: no valid object
+}
+const ticket = res.parsed_output;   // typed as z.infer<typeof Ticket>
+```
+
+The SDK converts the Zod schema to JSON Schema, sends it, and parses the reply into a typed object — no `JSON.parse` in your code.
+
+## Validate after the schema
+
+A schema guarantees **shape**, not **truth** or **business rules**:
+
+- The `order_ids` might not exist in your database.
+- A refund amount might exceed the order total.
+- A "summary" might be accurate-sounding but wrong.
+
+So after parsing: check references against your data, enforce ranges and cross-field rules in code, and treat the model's output like any other untrusted input. For decisions with consequences (refunds, deletions), the model **proposes** and code (or a human) **approves**.
+
+## When there's no valid object
+
+Even with constraints, you can get no usable object:
+
+- **Refusal** — the model declined (stop reason `refusal`).
+- **Truncation** — `max_tokens` reached before the JSON closed. Size `max_tokens` for the largest realistic output.
+- **"Doesn't apply"** — the input isn't a support email at all. Give the schema a way to say so (`category: 'other'`, or a nullable field with a reason) instead of forcing a guess.
+
+Handle each explicitly: a fallback value, a retry with more tokens, or routing to a human queue.
+
+## Designing schemas the model fills well
+
+- **Enums over free text** for anything you branch on.
+- **Descriptions on fields** — they're part of the prompt. Say format and units ("amount in cents", "ISO 8601 date").
+- **Put reasoning before conclusions** if you want it: a `reasoning` field before `decision` lets the model think in order. (Reasoning models can think internally instead.)
+- **Allow "unknown"** with nullable fields, so the model isn't pushed to invent values.
+- **Keep it flat and small.** Deeply nested, huge schemas are slower and more error-prone; split into steps if needed.
+- **Mind the supported subset** — providers support most of JSON Schema but not everything (some formats, recursive or very large schemas). Check the docs for limits.
+
+## Structured tool inputs
+
+Tool calls ([Tool calling](/ai/tool-calling/)) are structured output too: the model fills your tool's input schema. Marking a tool as **strict** applies the same schema guarantee to its arguments, so your tool handler always receives valid input. If you only want data back and aren't actually calling a function, prefer structured output over a fake tool.
+
+## Extraction at scale
+
+For large batches (thousands of documents), structured output combines well with **batch APIs** (half price, results within hours) and evals that compare extracted fields to a hand-labelled sample. See [Case study: document-processing pipeline](/ai/case-document-pipeline/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Relying on "respond only in JSON" in the prompt and parsing with try/catch.
+- Trusting schema-valid output as correct, with no business-rule validation.
+- No way for the model to say "not applicable", so it invents values.
+- `max_tokens` too small for long lists, producing truncated, unparseable JSON.
+- One giant schema covering every case instead of a few focused calls.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you reliably get structured data out of an LLM in a backend service?">
+
+I use the provider's schema-constrained output rather than asking for JSON in the prompt. In Node I define the shape with Zod, pass it as the output format, and the SDK returns a typed, parsed object, so the result always matches the schema. I design the schema for the model: enums for anything we branch on, field descriptions with formats and units, nullable fields or an "other" category so it doesn't have to invent values, and a size limit that fits within max_tokens. Then I check the stop reason: a refusal or truncation means there's no valid object, and that goes to a fallback, a retry with more tokens, or a human queue. Schema-valid isn't the same as correct, so I validate business rules in code, such as IDs that must exist or amounts within limits, and for actions with consequences the model only proposes and code or a person approves. I measure extraction accuracy against a labelled sample as part of our evals.
+
+<Fragment slot="deeper">
+
+- **JSON mode vs structured outputs?** JSON mode guarantees valid JSON; structured outputs guarantee it matches your schema.
+- **Should the model explain itself?** A reasoning field before the decision can help; with reasoning models it's often unnecessary.
+- **Tool or structured output?** Structured output when you just want data; tools when the model is choosing to call a function.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Structured output", "Model output constrained to match a JSON Schema you provide."],
+  ["JSON mode", "A setting that guarantees syntactically valid JSON, without a fixed shape."],
+  ["Zod", "A TypeScript schema library used to define and validate data shapes."],
+  ["Strict tool", "A tool whose input schema the API guarantees the model's arguments match."],
+  ["Business-rule validation", "Checks in code that schema-valid data is also correct and allowed."],
+]} />

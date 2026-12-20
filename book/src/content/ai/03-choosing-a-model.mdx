@@ -1,0 +1,126 @@
+---
+title: Choosing a model and where to run it
+part: Foundations
+order: 3
+level: core
+summary: Model tiers and what they trade, reasoning effort, context size and modalities, closed versus open-weight models, calling a provider directly versus through Bedrock or Vertex, self-hosting, and a repeatable way to pick by measuring.
+---
+
+Choosing a model is a trade between **quality, latency, cost, context size, data handling and operations**. There is rarely one right answer for a whole product: a support assistant might use a large model for hard questions, a small one for routing and classification, and an embedding model for search. The skill is knowing which knobs exist and measuring on your own tasks instead of trusting leaderboards.
+
+<Analogy>
+  Hiring for a team. A senior specialist is expensive and takes longer per task, but handles the hard cases. A capable generalist does most work well and quickly. A junior is cheap and fast for routine sorting and form-filling. You don't hire only seniors, and you don't give juniors the hardest problems. You also decide whether to hire through an agency (a cloud platform) or directly (the provider), and whether to train your own (self-hosting) — each has paperwork and costs.
+</Analogy>
+
+## Why it matters
+
+"Which model would you use and why?" appears in every AI system design interview. A good answer names the trade-offs, picks per task, and explains how you'd verify the choice and change it later.
+
+## The dimensions
+
+| Dimension | What to ask |
+|---|---|
+| **Capability** | Does it solve *our* tasks well enough? Measured on our eval set. |
+| **Latency** | Time to first token and tokens per second at our input sizes. |
+| **Cost** | Price per million input and output tokens, plus caching and batch discounts. |
+| **Context window** | Will our prompts, documents and history fit with room for output? |
+| **Modalities** | Text only, or images, PDFs, audio? |
+| **Tool use and structured output** | Reliable function calling and JSON schemas? |
+| **Data handling** | Where is data processed, retention, training use, regions, compliance (HIPAA, GDPR)? |
+| **Availability** | Rate limits, regions, SLAs, which clouds offer it. |
+
+## Tiers
+
+Most providers ship families with **large / medium / small** tiers:
+
+- **Large (frontier)** — best reasoning and long agentic tasks; highest cost and latency. Hard questions, complex code, planning.
+- **Medium** — most of the quality at a fraction of the cost; the default workhorse for many products.
+- **Small** — cheap and fast; classification, routing, extraction, summarising short text, high volume.
+
+Modern models also expose an **effort** (reasoning) setting. Raising effort on a smaller or mid model, or lowering it on a large one, is often a better lever than switching tiers. Measure both.
+
+<Callout type="note" title="Check before you quote">
+  As of late 2026, frontier families from Anthropic (Claude Opus, Sonnet and Haiku tiers), OpenAI (GPT), Google (Gemini) and open-weight families (Llama, Mistral, Qwen, DeepSeek and others) compete closely, with context windows up to around a million tokens. Prices per million tokens span roughly two orders of magnitude between the smallest and largest models. These numbers move every few months; look them up.
+</Callout>
+
+## Closed versus open-weight
+
+| | Closed (API) models | Open-weight models |
+|---|---|---|
+| Examples | Claude, GPT, Gemini | Llama, Mistral, Qwen, DeepSeek, Gemma |
+| Access | provider API or cloud platform | download weights, run anywhere (or via a host) |
+| Quality at the top | usually highest | close behind, varies by task |
+| Operations | none | GPUs, serving, scaling, upgrades (unless hosted) |
+| Data control | provider's terms and regions | full control when self-hosted |
+| Customisation | prompts, some fine-tuning | full fine-tuning, quantisation |
+| Cost model | per token | per GPU-hour (cheap at high, steady utilisation) |
+
+## Where to call it from
+
+<Diagram
+  caption="Three ways to reach a model. The API surface is similar; billing, regions, data handling and available features differ."
+  chart={`flowchart LR
+    APP["Your service"] --> D["Provider API directly<br/>newest features first"]
+    APP --> C["Cloud platform<br/>Amazon Bedrock · Google Vertex AI · Azure Foundry"]
+    APP --> S["Self-hosted<br/>vLLM / TGI on your GPUs"]
+    C --> M1["Many providers' models<br/>IAM, VPC, cloud billing"]`}
+/>
+
+- **Directly from the provider** — newest models and features first, the provider's own SDK.
+- **Through a cloud platform** (Amazon Bedrock, Google Vertex AI, Microsoft Foundry) — your cloud's IAM, private networking, regions, billing and compliance programmes; often several providers behind one API. Features can lag or differ, so check availability per feature.
+- **Self-hosted** — open-weight models on your own GPUs; see [Serving and self-hosting](/ai/serving-and-self-hosting/).
+
+Keep the choice reversible: put model calls behind your own small interface (a `generate()` / `complete()` module with logging, retries and model selection), and keep prompts and model IDs in configuration.
+
+## Picking by measuring
+
+1. **Write down the task and the bar**: what does a good answer look like, what latency and cost per request are acceptable?
+2. **Build a small eval set** from real inputs (50–200 examples to start) with a way to grade them. See [Why evals](/ai/why-evals/).
+3. **Try the strongest model first** to learn what's possible. If it can't do the task, prompting a smaller one won't either.
+4. **Step down** in tier or effort until quality drops below the bar. Compare cost **per successful task**, not per request — a cheaper model that needs retries or more turns may cost more.
+5. **Route by difficulty** if one size doesn't fit: a small model classifies, easy cases go cheap, hard cases go to the large model.
+6. **Re-run the evals** whenever a new model ships, before switching.
+
+## Fine-tuning: when it's worth it
+
+Fine-tuning changes a model's weights with your examples. For AI engineers it's a late tool:
+
+- **Try first:** clearer instructions, a few good examples in the prompt, retrieval for knowledge, tools for live data.
+- **Fine-tune when:** you need a consistent narrow format or style at scale, want a small model to match a large one on one task (lower latency and cost), or have proprietary behaviour that prompting can't capture.
+- **Don't fine-tune for knowledge** that changes; that's what retrieval is for.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Picking a model from a public leaderboard instead of your own eval set.
+- Using the largest model for everything, including routing and classification.
+- Comparing price per token instead of cost per completed task.
+- Hard-coding one provider's model ID and SDK throughout the codebase.
+- Fine-tuning to teach facts that will be out of date next month.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you choose which LLM to use for a new feature?">
+
+I'd start from the task and its bar: what a good answer is, the latency users will accept, and the budget per request, plus any data constraints like region or HIPAA. Then I'd build a small eval set from real inputs with a grading method. I'd run the strongest model first to see what's possible, then step down in model tier or reasoning effort until quality drops below the bar, comparing cost per successful task rather than per token. Often the result is a mix: a small model for classification and routing, a mid-tier model for most answers, and a large model or higher effort for the hard cases. I'd decide whether to call the provider directly for the newest features or go through Bedrock or Vertex for IAM, private networking and compliance, and I'd keep model IDs and prompts in config behind our own client module so switching is cheap. Every new model release gets re-evaluated on the same set before we switch.
+
+<Fragment slot="deeper">
+
+- **Open-weight or API?** API by default; open-weight when data must stay in our environment, or volume is high and steady enough that GPUs are cheaper, or we need deep customisation.
+- **When to fine-tune?** For narrow formats or making a small model good at one task, after prompting and retrieval are exhausted.
+- **Why cost per task?** A cheap model that fails or needs more turns can cost more overall.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Model tier", "Large, medium or small variants of a model family, trading quality for cost and speed."],
+  ["Effort", "A setting that controls how much a reasoning model thinks before answering."],
+  ["Open-weight model", "A model whose weights are published so anyone can run or fine-tune it."],
+  ["Model routing", "Sending each request to a different model based on difficulty or type."],
+  ["Fine-tuning", "Further training a model on your examples to change its behaviour."],
+  ["Cost per successful task", "Total spend divided by tasks completed to the quality bar."],
+]} />
