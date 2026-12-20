@@ -1,0 +1,173 @@
+---
+title: "Batch processing: Glue ETL and EMR"
+part: Processing
+order: 8
+level: core
+summary: How Spark splits work, Glue jobs and workers, DynamicFrames and job bookmarks, tuning for skew, shuffles and out-of-memory errors, Flex and auto scaling for cost, and when EMR fits better than Glue.
+---
+
+Most heavy batch transformation on AWS runs on **Apache Spark**: a distributed engine that splits data into partitions and processes them in parallel across many machines. AWS offers it two ways. **AWS Glue** runs Spark (and Python shell and Ray) jobs serverlessly: you write the script, pick a worker type, and pay per second. **Amazon EMR** runs Spark, Hive, Trino, Flink and more on clusters you control, on EC2, on EKS, or as **EMR Serverless**.
+
+<Analogy>
+  A sorting office at Christmas. The supervisor (the Spark **driver**) splits the mountain of post into sacks (**partitions**) and hands them to temporary staff (**executors**). Each person sorts their sacks independently. When post must be regrouped by destination city, everyone passes letters to each other across the room: that's a **shuffle**, and it's the slow, noisy part. If one city gets half the post, the person handling it is still working long after everyone else has gone home: that's **skew**.
+</Analogy>
+
+## Why it matters
+
+"Your Glue job runs out of memory", "the job takes four hours and one task takes three of them", and "Glue or EMR?" are the practical questions for batch roles. Answering them needs a working model of how Spark executes a job.
+
+## How Spark runs a job
+
+<Diagram
+  caption="Spark splits a job into stages at shuffle boundaries. Each stage is many parallel tasks, one per partition."
+  chart={`flowchart LR
+    S3IN["S3 input<br/>400 Parquet files"] --> ST1["Stage 1: read + filter + map<br/>400 tasks in parallel"]
+    ST1 -- "shuffle by customer_id" --> ST2["Stage 2: join + aggregate<br/>200 tasks"]
+    ST2 --> OUT["Write to S3<br/>Iceberg table"]
+    DRV["Driver<br/>plans stages, schedules tasks"] -.-> ST1
+    DRV -.-> ST2`}
+  steps={[
+    { nodes: ["DRV"], text: "The **driver** turns your code into a plan. Transformations are lazy: nothing runs until an action such as a write." },
+    { nodes: ["S3IN", "ST1"], text: "Stage 1 reads input splits. Each file or row group becomes a **partition**, processed by one **task** on an executor core." },
+    { nodes: ["ST1", "ST2"], text: "A join or group-by needs rows with the same key together, so data is **shuffled** across the network. Shuffles are the expensive part." },
+    { nodes: ["ST2", "OUT"], text: "The final stage writes output. The number of partitions here decides how many files you get." },
+  ]}
+/>
+
+Things that make jobs slow or fail:
+
+- **Shuffles** — joins and aggregations move data across the network and spill to disk.
+- **Skew** — one key with far more rows than others makes one task run for hours.
+- **Too few or too many partitions** — too few wastes cores; too many creates tiny tasks and tiny output files.
+- **Driver overload** — `collect()`, `toPandas()` or listing millions of small S3 files on the driver.
+
+## AWS Glue jobs
+
+| Worker type | Resources | Typical use |
+|---|---|---|
+| G.1X | 1 DPU: 4 vCPU, 16 GB | most ETL jobs |
+| G.2X | 2 DPU: 8 vCPU, 32 GB | memory-heavy joins, ML transforms |
+| G.4X / G.8X | 4 / 8 DPU | very large shuffles and wide aggregations |
+| G.025X | 0.25 DPU | small streaming jobs |
+
+- **Pricing** is per DPU-hour, billed per second with a 1-minute minimum. **Flex execution** runs non-urgent jobs on spare capacity at a lower price, accepting that they may start later.
+- **Auto scaling** adds and removes workers during the run up to a maximum you set.
+- **Job types:** Spark (batch ETL), Spark Streaming, **Python shell** (small jobs, no cluster), and **Ray** (Python parallelism).
+- **Glue Studio** provides a visual editor that generates the script; most teams keep scripts in Git and deploy with CDK or Terraform.
+
+```python
+# A Glue Spark job: raw JSON orders -> clean Iceberg table, incremental via bookmarks
+import sys
+from awsglue.context import GlueContext
+from awsglue.job import Job
+from awsglue.utils import getResolvedOptions
+from pyspark.context import SparkContext
+from pyspark.sql import functions as F
+
+args = getResolvedOptions(sys.argv, ['JOB_NAME'])
+glue = GlueContext(SparkContext.getOrCreate())
+spark = glue.spark_session
+job = Job(glue); job.init(args['JOB_NAME'], args)
+
+# transformation_ctx enables the job bookmark: only files not processed before are read
+raw = glue.create_dynamic_frame.from_catalog(
+    database='raw', table_name='orders', transformation_ctx='raw_orders'
+).toDF()
+
+clean = (raw
+  .withColumn('total', F.col('total').cast('decimal(12,2)'))
+  .withColumn('created_at', F.to_timestamp('created_at'))
+  .dropDuplicates(['order_id', 'updated_at']))
+
+clean.createOrReplaceTempView('batch')
+spark.sql("""
+  MERGE INTO glue_catalog.clean.orders t
+  USING (SELECT * FROM batch) s ON t.order_id = s.order_id
+  WHEN MATCHED AND s.updated_at > t.updated_at THEN UPDATE SET *
+  WHEN NOT MATCHED THEN INSERT *
+""")
+
+job.commit()   # advances the bookmark only if the job succeeded
+```
+
+**DynamicFrames** are Glue's wrapper around Spark DataFrames that tolerate messy schemas (a field that's sometimes a string, sometimes a number) and integrate with the catalog and bookmarks. Many teams read with a DynamicFrame and immediately convert to a DataFrame for the transformations.
+
+**Job bookmarks** record what a job has already processed (S3 files by modification time, or JDBC rows by a key column), so each run picks up only new data. They make reruns tricky: rewinding a bookmark or resetting it reprocesses data, so the write must be idempotent, as with the `MERGE` above.
+
+## Tuning the common failures
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| Executor out of memory during a join | skewed key, or joining two huge tables | broadcast the small side; salt the hot key; bigger workers (G.2X) |
+| One task runs far longer than the others | **skew** | enable Spark **adaptive query execution** skew join handling; salt keys; filter nulls before joining |
+| Driver out of memory | `collect()`, or listing millions of small files | never collect large data; compact input; use the Glue S3 lister / `groupFiles` |
+| Thousands of tiny output files | too many shuffle partitions at write | `coalesce`/`repartition` before writing; Iceberg target file size |
+| Job slow reading JDBC source | single connection | partition the read (`hashfield`, `hashpartitions`) or read a snapshot export instead |
+
+```python
+# Broadcast join: ship the small dimension to every executor, no shuffle of the big table
+from pyspark.sql.functions import broadcast
+enriched = orders.join(broadcast(countries), 'country_code')
+
+# Salting a hot key: spread 'customer-42' over 16 tasks, then aggregate twice
+salted = orders.withColumn('salt', (F.rand() * 16).cast('int'))
+partial = salted.groupBy('customer_id', 'salt').agg(F.sum('total').alias('t'))
+result = partial.groupBy('customer_id').agg(F.sum('t').alias('total'))
+```
+
+**Spark UI and metrics** — Glue can write Spark event logs to S3 and show the Spark UI; Glue job metrics and **job run insights** point at the failing line and common causes. Look for the stage with the longest task compared with the median: that's your skew.
+
+## Glue or EMR?
+
+| | AWS Glue | EMR Serverless | EMR on EC2 / EKS |
+|---|---|---|---|
+| Operations | none | none | you manage clusters |
+| Engines | Spark, Python shell, Ray | Spark, Hive | Spark, Hive, Trino, Flink, HBase, Presto… |
+| Control | limited Spark configs, Glue versions | Spark configs, custom images | everything: instance types, Spot, bootstrap |
+| Catalog and bookmarks | built in | Glue Catalog yes, bookmarks no | Glue Catalog yes |
+| Cost at scale | higher per unit of compute | lower than Glue for big jobs | lowest with Spot and Graviton, if well utilised |
+| Best for | most ETL jobs, small teams | large Spark jobs without cluster ops | heavy, constant workloads; special engines |
+
+A sensible path: start with **Glue** for most pipelines, move very large or very frequent jobs to **EMR Serverless** when the bill justifies it, and use **EMR on EC2 or EKS** when you need Spot fleets, custom engines or long-running clusters.
+
+## SQL as the transform
+
+Not every transform needs Spark. If the data is already in Redshift, **ELT in SQL** (stored procedures, `MERGE`, or dbt models) is often simpler. On the lake, **Athena CTAS and `INSERT INTO`** or Iceberg `MERGE` handle moderate volumes cheaply. Reach for Spark when you need complex logic, very large joins, or non-SQL libraries.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Fixing out-of-memory errors by only adding workers, when the real cause is one skewed key.
+- `collect()` or `toPandas()` on a large DataFrame, crashing the driver.
+- Bookmarks on, but a non-idempotent write, so a retried run appends duplicates.
+- Leaving the default 200 shuffle partitions for a tiny dataset (or a huge one).
+- Reading a production database over a single JDBC connection during business hours.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A nightly Glue job that joins orders with customers has started failing with out-of-memory errors. How do you fix it?">
+
+I'd open the Spark UI or job run insights to see where it fails. If one task in the join stage runs far longer and processes far more data than the median, it's skew: probably a key like a guest customer ID or nulls that a huge number of orders share. I'd filter or separately handle nulls, enable adaptive query execution's skew join handling, and if needed salt the hot key so its rows spread across many tasks. If the customer table is small enough, broadcasting it removes the shuffle of the big table entirely. If the failure is on the driver, someone is collecting data or the job is listing millions of tiny input files, so I'd remove the collect and compact the input. Only after that would I try larger workers like G.2X. Then I'd make sure the write is an idempotent merge so a retried run with bookmarks can't create duplicates, and add an alarm on job duration so we see growth before it fails again.
+
+<Fragment slot="deeper">
+
+- **What is a shuffle?** Redistributing rows across executors by key for joins and aggregations; network- and disk-heavy.
+- **Glue or EMR Serverless?** Glue for convenience and bookmarks; EMR Serverless for big Spark jobs where cost per unit of compute matters.
+- **What do job bookmarks track?** Which S3 files or JDBC key ranges have already been processed.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Driver", "The Spark process that plans the job and schedules tasks."],
+  ["Executor", "A worker process that runs tasks on partitions of data."],
+  ["Shuffle", "Moving rows between executors so rows with the same key end up together."],
+  ["Skew", "Uneven data distribution that makes a few tasks much slower than the rest."],
+  ["DPU", "Data processing unit: Glue's billing unit of 4 vCPU and 16 GB memory."],
+  ["Job bookmark", "Glue's record of what input a job has already processed."],
+  ["Broadcast join", "Joining by sending a small table to every executor, avoiding a shuffle."],
+  ["EMR Serverless", "Runs Spark and Hive jobs without managing clusters."],
+]} />

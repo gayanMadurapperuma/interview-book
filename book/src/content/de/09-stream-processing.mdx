@@ -1,0 +1,176 @@
+---
+title: "Stream processing: Flink, Lambda and windows"
+part: Processing
+order: 9
+level: advanced
+summary: Event time versus processing time, tumbling, sliding and session windows, watermarks and late data, state and checkpoints, Managed Service for Apache Flink versus Lambda consumers, and getting results into the lake and warehouse.
+---
+
+**Stream processing** computes results continuously as events arrive: counts per minute, fraud scores per transaction, sessions per user. The hard parts aren't the arithmetic; they're **time** (events arrive late and out of order), **state** (remembering what you've seen across millions of keys) and **failure** (restarting without double-counting). On AWS the main tools are **Amazon Managed Service for Apache Flink** (formerly Kinesis Data Analytics) for stateful processing, **Lambda** for simple per-record work, and Spark Structured Streaming on Glue or EMR for micro-batches.
+
+<Analogy>
+  Counting votes on election night. Ballot boxes arrive at the count from all over the country, not in the order they were cast, and some get stuck in traffic. You report running totals per hour **of voting** (event time), not per hour of counting (processing time). At some point you declare "we're confident all boxes from the 9 pm hour are in" (a **watermark**) and publish that hour's result, while keeping a procedure for any box that turns up after that (**late data**).
+</Analogy>
+
+## Why it matters
+
+Real-time dashboards, fraud detection, alerting and live personalisation are common design questions. Interviewers probe whether you understand event time and late data, and how the system recovers from failure without wrong numbers.
+
+## Event time and processing time
+
+- **Event time** — when the thing happened, stamped by the producer.
+- **Ingestion / processing time** — when the stream or the processor saw it.
+
+A phone that was offline for an hour sends its events late; a retry sends one twice; two shards are read at different speeds. If you group by processing time, a network blip changes your business metrics. **Group by event time**, and handle the fact that you never know for sure that all events for a minute have arrived.
+
+## Windows
+
+| Window | Shape | Example |
+|---|---|---|
+| **Tumbling** | fixed size, no overlap | orders per minute |
+| **Sliding (hopping)** | fixed size, overlapping, advancing by a step | 5-minute average updated every minute |
+| **Session** | per key, closes after a gap of inactivity | a user's browsing session, ending after 30 idle minutes |
+| **Global with triggers** | one window per key, fired on a condition | alert when a card has five declines |
+
+<Diagram
+  sequence
+  caption="Watermarks decide when an event-time window is complete. Late events after that go to a side output instead of silently changing published results."
+  chart={`sequenceDiagram
+    participant Src as Stream
+    participant Op as Flink window 10:00–10:01
+    participant Out as Sink (results)
+    participant Late as Late-data output
+    Src->>Op: event at 10:00:12
+    Src->>Op: event at 10:00:47
+    Src->>Op: event at 10:00:31 (out of order)
+    Src->>Op: watermark 10:01:05
+    Op->>Out: count for 10:00–10:01 = 3
+    Src->>Op: event at 10:00:50 (very late)
+    Op->>Late: route to late-data output`}
+  notes={[
+    "Events carry their **event time**. The first one falls in the 10:00–10:01 window.",
+    "More events arrive for the same window.",
+    "Events can arrive out of order. Windowing by event time puts this one in the right window anyway.",
+    "A **watermark** says: we don't expect events older than 10:01:05 any more. It is usually the max event time seen minus an allowed delay.",
+    "Once the watermark passes the window's end (plus any allowed lateness), the window **fires** and emits its result.",
+    "An event for that window arrives after it closed. It is **late**.",
+    "Instead of dropping it, send it to a **side output** that a batch job uses to correct the result later.",
+  ]}
+/>
+
+The **allowed delay** in the watermark is a trade-off: longer means more complete results but more latency and more state held in memory.
+
+## State, checkpoints and exactly-once
+
+A windowed count or a "last five transactions per card" needs **state** per key. Flink keeps it locally (in RocksDB on disk for large state) and takes periodic **checkpoints**: consistent snapshots of all operator state plus the stream positions, written to S3.
+
+On failure, Flink restarts from the last checkpoint: state is restored and the source rewinds to the matching positions. That gives **exactly-once state**. For **exactly-once output**, the sink must either be idempotent (upsert by key) or transactional (Kafka transactions, Flink's two-phase-commit sinks, Iceberg commits tied to checkpoints). Otherwise, results written since the last checkpoint are written again.
+
+## Managed Service for Apache Flink
+
+- Runs Flink applications (Java, Scala, Python, or **Flink SQL** in Studio notebooks) without managing clusters.
+- Capacity in **KPUs** (1 vCPU, 4 GB each) with automatic scaling on CPU.
+- Sources and sinks: Kinesis Data Streams, MSK, S3, Iceberg, DynamoDB, OpenSearch, JDBC.
+- Checkpoints and **snapshots** are managed; you can update the application from a snapshot to keep state across deploys.
+
+```sql
+-- Flink SQL: orders per country per minute by event time, allowing 30 s of lateness
+CREATE TABLE orders (
+  order_id STRING,
+  country  STRING,
+  total    DECIMAL(12, 2),
+  event_ts TIMESTAMP(3),
+  WATERMARK FOR event_ts AS event_ts - INTERVAL '30' SECOND
+) WITH (
+  'connector' = 'kinesis',
+  'stream.arn' = 'arn:aws:kinesis:eu-west-1:123456789012:stream/orders',
+  'format' = 'json'
+);
+
+INSERT INTO orders_per_minute            -- a sink table, e.g. Iceberg or Kinesis
+SELECT window_start, country, COUNT(*) AS orders, SUM(total) AS revenue
+FROM TABLE(TUMBLE(TABLE orders, DESCRIPTOR(event_ts), INTERVAL '1' MINUTE))
+GROUP BY window_start, window_end, country;
+```
+
+## Lambda as a stream consumer
+
+Lambda reads Kinesis or Kafka through an **event source mapping**: it polls each shard, sends batches to your function, and checkpoints after success.
+
+- **Good for** stateless, per-record work: enrich, filter, route, write to DynamoDB, call an API.
+- **Not good for** windows, joins and large state; you'd be rebuilding Flink badly with DynamoDB.
+- **Settings that matter:** batch size and batching window; **parallelization factor** (up to 10 concurrent batches per shard, still ordered per key); **bisect batch on error** and **report batch item failures** so one bad record doesn't block a shard; **maximum retry attempts** and an **on-failure destination** (SQS/SNS) for records that keep failing.
+
+```ts
+// Lambda consumer for Kinesis: report only the failed records, so the rest are checkpointed
+import type { KinesisStreamEvent, KinesisStreamBatchResponse } from 'aws-lambda';
+
+export const handler = async (event: KinesisStreamEvent): Promise<KinesisStreamBatchResponse> => {
+  const batchItemFailures: { itemIdentifier: string }[] = [];
+  for (const record of event.Records) {
+    try {
+      const order = JSON.parse(Buffer.from(record.kinesis.data, 'base64').toString());
+      await upsertOrderSummary(order);                     // idempotent: keyed by order_id
+    } catch {
+      batchItemFailures.push({ itemIdentifier: record.kinesis.sequenceNumber });
+      break;                                               // keep order: retry from here
+    }
+  }
+  return { batchItemFailures };
+};
+```
+
+## Choosing an engine
+
+| Need | Choose |
+|---|---|
+| Per-record enrich / route / write | Lambda event source mapping |
+| Windows, joins, large keyed state, event time | Managed Service for Apache Flink |
+| Minute-level micro-batches into Iceberg, Spark skills | Glue streaming or EMR with Spark Structured Streaming |
+| Just land the stream in S3 / Redshift / Iceberg | Data Firehose, no code |
+| Sub-second analytics on a stream from the warehouse | Redshift streaming ingestion into a materialized view |
+
+## The lambda and kappa architectures
+
+- **Lambda architecture** — a fast streaming path for fresh, approximate results, plus a batch path that recomputes accurate results from the lake later. Two codebases to keep consistent.
+- **Kappa architecture** — streaming only; to recompute, replay the stream (or the lake) through the same job. Simpler, but needs long retention or replay from S3.
+
+A pragmatic middle: stream results for freshness, and a nightly batch job over the lake that **corrects** yesterday's numbers, including late data.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Windowing by processing time, so outages and replays change business metrics.
+- No watermark or allowed lateness, so windows never close or late events vanish silently.
+- Non-idempotent sinks, so recovery from a checkpoint writes duplicate results.
+- A poison record blocking a Lambda-consumed shard for days because retries are unlimited.
+- Using streaming for a report someone reads once each morning.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Build a real-time dashboard of orders and revenue per minute by country. How do you handle late and duplicate events?">
+
+Orders flow into a Kinesis stream with an order ID and an event timestamp set by the producer. A Managed Service for Apache Flink application reads the stream, deduplicates on order ID using keyed state with a time-to-live, and aggregates in one-minute tumbling windows by event time, not arrival time. The watermark is the maximum event time minus about thirty seconds, so out-of-order events within that bound still land in the right window; anything later goes to a side output in S3 instead of being dropped. Flink checkpoints state and stream positions to S3, so after a failure it resumes without losing or double-counting, and the sink upserts by window and country so rewrites are harmless. Results go to a low-latency store for the dashboard and to an Iceberg table in the lake. A nightly batch job recomputes the previous day from the lake, including late events, and corrects the stored figures, so the real-time view is fast and the historic view is exact.
+
+<Fragment slot="deeper">
+
+- **Event time or processing time?** Event time for business metrics; processing time only for operational metrics about the pipeline.
+- **What does a checkpoint contain?** Every operator's state plus the source positions it corresponds to.
+- **Why not Lambda for this?** Windows, dedup state and event-time handling are what Flink is built for; Lambda would need an external store and custom logic.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Event time", "When an event actually happened, as stamped by its producer."],
+  ["Tumbling window", "Fixed-size, non-overlapping time buckets."],
+  ["Session window", "A per-key window that closes after a gap of inactivity."],
+  ["Watermark", "A marker that event time has progressed past a point, so windows can close."],
+  ["Late data", "Events arriving after their window's watermark has passed."],
+  ["Checkpoint", "A consistent snapshot of operator state and source positions for recovery."],
+  ["KPU", "Kinesis processing unit: 1 vCPU and 4 GB, Managed Flink's unit of capacity."],
+  ["Event source mapping", "Lambda's poller that reads a stream or queue and invokes the function with batches."],
+]} />

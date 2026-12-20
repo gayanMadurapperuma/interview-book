@@ -1,0 +1,179 @@
+---
+title: Redshift performance tuning
+part: Warehouse & query
+order: 12
+level: advanced
+summary: Distribution styles and keys, sort keys and zone maps, reading EXPLAIN for redistribution, VACUUM and ANALYZE, workload management and query priorities, concurrency scaling, materialized views, and the system tables that tell you what's slow.
+---
+
+Redshift is fast when data is laid out so each slice can work alone and skip most blocks. It's slow when every join moves rows between nodes, every filter scans the whole table, and every dashboard competes with ETL for the same queue. Tuning comes down to four things: **where rows live** (distribution), **how they're ordered** (sort keys), **whether stats and storage are healthy** (ANALYZE and VACUUM), and **who gets resources when** (workload management).
+
+<Analogy>
+  A library with branches across the city. **Distribution** decides which branch keeps which books: if books that are always borrowed together sit in the same branch, nobody waits for a courier. **Sort keys** decide the shelf order inside each branch: if books are shelved by year, "everything from 2026" is one aisle, not a search of the whole building. **Workload management** is the queue at the front desk: a quick question shouldn't wait behind someone checking out four hundred books.
+</Analogy>
+
+## Why it matters
+
+"This Redshift query got slow as data grew", "how do you choose a distribution key?" and "dashboards are slow while ETL runs" are standard warehouse questions. The architecture behind them is in [Redshift architecture](/de/redshift-architecture/).
+
+## Distribution styles
+
+| Style | Where rows go | Use for |
+|---|---|---|
+| **AUTO** (default) | Redshift chooses and changes it as the table grows | start here; override only with evidence |
+| **KEY** | rows with the same key value on the same slice | large fact tables and the dimension they're most often joined to on that key |
+| **ALL** | a full copy on every node | small, slowly changing dimensions joined often |
+| **EVEN** | round-robin | large tables with no dominant join, or staging tables |
+
+<Diagram
+  caption="Why distribution keys matter. Co-located joins run on each slice independently; mismatched keys force rows across the network."
+  chart={`flowchart LR
+    subgraph good["DISTKEY customer_id on both tables"]
+      direction TB
+      G1["slice 0<br/>orders + customers 1–1000"] --- G1J["join locally"]
+      G2["slice 1<br/>orders + customers 1001–2000"] --- G2J["join locally"]
+    end
+    subgraph bad["orders DISTKEY order_id, customers EVEN"]
+      direction TB
+      B1["slice 0<br/>orders a–m · random customers"] -- "redistribute" --> B2["slice 1<br/>orders n–z · random customers"]
+      B2 -- "redistribute" --> B1
+    end
+    good ~~~ bad`}
+/>
+
+Choosing a distribution key:
+
+- Pick the column used in the **largest, most frequent join** — usually the fact table's key to its biggest dimension (`customer_id`).
+- It must have **high cardinality and even spread**. A key where 30% of rows are `NULL` or `'guest'` puts 30% of the data on one slice: **distribution skew**.
+- Small dimensions (up to a few million rows) are usually better as **ALL**.
+
+## Sort keys
+
+The **sort key** orders rows on disk so zone maps can skip blocks.
+
+- **Compound sort key** (the default kind) — sorted by the first column, then the second within it. Great for filters on the leading column (`created_at`), useless for filters on only the second.
+- **AUTO** — Redshift picks and adjusts sort keys from your query patterns.
+- **Interleaved** sort keys give equal weight to several columns, but need expensive re-sorting; rarely worth it now.
+
+Most fact tables want the **timestamp** they're filtered by as the leading sort key. Rows loaded since the last sort sit in an **unsorted region** until `VACUUM SORT` (or automatic vacuum) merges them.
+
+```sql
+CREATE TABLE sales.fact_order_line (
+  order_line_id bigint,
+  order_id      bigint,
+  customer_key  int,
+  product_key   int,
+  order_ts      timestamp,
+  quantity      int,
+  amount        decimal(12,2)
+)
+DISTSTYLE KEY DISTKEY (customer_key)       -- co-locate with dim_customer
+COMPOUND SORTKEY (order_ts);              -- range filters on time skip blocks
+
+CREATE TABLE sales.dim_product (product_key int, name varchar(256), category varchar(64))
+DISTSTYLE ALL;                            -- small: copy to every node
+```
+
+## Reading EXPLAIN
+
+Look at the join steps for how data moves:
+
+| Label in plan | Meaning | Cost |
+|---|---|---|
+| `DS_DIST_NONE` | tables co-located, no movement | best |
+| `DS_DIST_ALL_NONE` | inner table is DISTSTYLE ALL | fine |
+| `DS_BCAST_INNER` | inner table broadcast to every node | OK if small, bad if large |
+| `DS_DIST_INNER` / `DS_DIST_OUTER` | one side redistributed by the join key | costly on big tables |
+| `DS_DIST_BOTH` | both sides redistributed | worst |
+
+Also watch for a sequential scan on a large table without a range-restricted filter: the sort key isn't helping. `SVL_QUERY_SUMMARY` and `SYS_QUERY_DETAIL` show actual rows and bytes per step, and `is_diskbased = 't'` means a step **spilled to disk** for lack of memory.
+
+## Keeping the table healthy
+
+- **ANALYZE** updates the statistics the planner uses. Stale stats mean bad join orders. **Automatic analyze** runs in quiet periods; run it yourself after a big load.
+- **VACUUM** reclaims space from deleted and updated rows (an update is a delete plus an insert) and re-sorts unsorted rows. **Automatic vacuum delete** and **automatic table sort** run in the background; run `VACUUM` manually after very large deletes or loads.
+- `SVV_TABLE_INFO` shows per table: `unsorted` %, `stats_off` %, `skew_rows` (distribution skew) and size. It's the first place to look.
+
+```sql
+SELECT "table", diststyle, sortkey1, tbl_rows, unsorted, stats_off, skew_rows
+FROM svv_table_info
+ORDER BY size DESC
+LIMIT 20;
+```
+
+## Workload management (WLM)
+
+- **Automatic WLM** (the default) manages memory and concurrency for you, using **query priorities** (`HIGHEST` … `LOWEST`) assigned through queues or user groups.
+- **Short query acceleration (SQA)** sends predicted-short queries to a fast lane so dashboards don't wait behind long ETL statements.
+- **Query monitoring rules** abort, log or move queries that cross thresholds (rows scanned, run time, spill), stopping runaway queries.
+- On Serverless, set a **max RPU** limit and usage limits; separate workloads with separate workgroups and **data sharing**.
+
+## Concurrency scaling
+
+When queued queries pile up, **concurrency scaling** adds transient clusters that run read queries (and some writes) with the same data. Provisioned clusters earn **one hour of free credits per day**; beyond that it's billed per second. Turn it on for the BI queue, not necessarily for ETL.
+
+## Materialized views and result caching
+
+- **Materialized views** store a query's result; **auto refresh** keeps them current, incrementally where possible. **Automatic query rewrite** lets queries against base tables use a matching view transparently. Ideal for dashboards built on the same aggregates.
+- **Automated materialized views** — Redshift can create and maintain views itself based on workload.
+- The **result cache** returns identical repeated queries instantly when underlying data hasn't changed.
+
+<Diagram
+  caption="A checklist for a slow query, from the cheapest checks to the most invasive changes."
+  chart={`flowchart TB
+    A["Query slow"] --> B["Waiting or running?<br/>SYS_QUERY_HISTORY queue time"]
+    B -- "queued" --> W["WLM: priorities, SQA,<br/>concurrency scaling, separate workgroup"]
+    B -- "running" --> C["EXPLAIN: DS_DIST_BOTH / BCAST of big table?"]
+    C -- "yes" --> D["fix DISTKEY / DISTSTYLE ALL"]
+    C -- "no" --> E["svv_table_info: unsorted, stats_off, skew"]
+    E --> F["VACUUM / ANALYZE / pick even key"]
+    E --> G["full scans? add sort key on filter column"]
+    G --> H["still heavy? materialized view or pre-aggregate"]`}
+  steps={[
+    { nodes: ["A", "B"], text: "First separate **waiting** from **running**. A query that spent 40 seconds in the queue doesn't need a new sort key." },
+    { nodes: ["B", "W"], text: "If it's queueing, it's a **workload** problem: priorities, short query acceleration, concurrency scaling, or moving BI to its own compute." },
+    { nodes: ["C", "D"], text: "If it's running slowly, read **EXPLAIN**. Redistributing or broadcasting large tables means the distribution doesn't fit the join." },
+    { nodes: ["E", "F"], text: "Check table health: unsorted rows, stale statistics, distribution skew. Vacuum, analyze, or choose an evenly spread key." },
+    { nodes: ["G"], text: "Large scans despite a time filter mean the **sort key** doesn't match. Lead with the filtered column." },
+    { nodes: ["H"], text: "For dashboards hitting the same heavy aggregate repeatedly, precompute it with a **materialized view**." },
+  ]}
+/>
+
+<Callout type="pitfall" title="Common mistakes">
+
+- A DISTKEY on a column with many NULLs or one dominant value, putting most data on a single slice.
+- DISTSTYLE ALL on a large, frequently updated table, multiplying storage and write cost.
+- Sorting by a column nobody filters on, or filtering on the second column of a compound sort key.
+- Never checking `stats_off` after big loads, so the planner picks terrible joins.
+- One queue for ETL and dashboards, so a nightly load freezes every chart.
+- Wrapping the sort-key column in a function in `WHERE` (`DATE(order_ts) = …`), which can stop zone maps from being used well. Filter with a range instead.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A Redshift dashboard query that took 3 seconds a year ago now takes 2 minutes. How do you find and fix the cause?">
+
+First I'd check whether it's waiting or running, from the query history. If it spends most of its time queued, it's workload management: dashboards competing with ETL, so I'd give them higher priority, rely on short query acceleration, turn on concurrency scaling for that queue, or move BI to its own Serverless workgroup through data sharing. If it's running slowly, I'd read EXPLAIN. Join steps with DS_DIST_BOTH or broadcasts of large tables mean the distribution keys don't match the join, so the fact table and its main dimension should share a distribution key, with small dimensions as DISTSTYLE ALL. Then svv_table_info: a high unsorted percentage or stale statistics after a year of loads needs VACUUM and ANALYZE, and high skew means the key is badly spread. If the query scans the whole table despite a date filter, the sort key should lead with that timestamp, and the filter should be a plain range. Finally, if the dashboard keeps recomputing the same aggregate, a materialized view with auto refresh fixes it for good.
+
+<Fragment slot="deeper">
+
+- **KEY or ALL for a dimension?** ALL if it's small and joined often; KEY on the join column if it's large.
+- **Why do updates hurt?** They're delete plus insert: deleted rows linger and new rows land unsorted until vacuum.
+- **What does concurrency scaling cost?** One free hour of credits per day per provisioned cluster, then per-second billing.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["DISTKEY", "The column whose value decides which slice a row is stored on."],
+  ["DISTSTYLE ALL", "A full copy of the table on every node, for small dimensions."],
+  ["Distribution skew", "Uneven rows per slice, so some slices do most of the work."],
+  ["Sort key", "The on-disk order of rows, letting zone maps skip blocks."],
+  ["VACUUM", "Reclaims deleted rows' space and re-sorts unsorted rows."],
+  ["ANALYZE", "Refreshes table statistics for the query planner."],
+  ["WLM", "Workload management: queues, memory, concurrency and priorities for queries."],
+  ["Concurrency scaling", "Transient extra clusters that absorb bursts of queued queries."],
+]} />
