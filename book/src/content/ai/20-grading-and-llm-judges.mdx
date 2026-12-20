@@ -1,0 +1,140 @@
+---
+title: Grading outputs and LLM-as-judge
+part: Evals
+order: 20
+level: advanced
+summary: The three kinds of grader — code, model and human — writing rubrics, LLM-as-judge done properly (pairwise versus scoring, reference answers, bias), validating a judge against human labels, grading agents by outcome and trajectory, and tooling.
+---
+
+An eval is only as good as its **grader** — the thing that decides whether an output passed. There are three kinds: **code** (exact checks, fast and objective), **models** (an LLM judges with a rubric, flexible and scalable), and **humans** (slowest, most trusted). Good eval suites use all three: code wherever a check can be written, an **LLM judge** for qualities code can't measure, and humans to calibrate the judges and handle what's left.
+
+<Analogy>
+  Marking exam papers. Multiple-choice answers are marked by a machine — instant and exact. Essays need a marker with a clear mark scheme. With thousands of essays, you train assistant markers on the scheme, then the head examiner re-marks a sample to make sure they agree. A marker who gives longer essays higher marks regardless of content needs retraining.
+</Analogy>
+
+## Why it matters
+
+Interviewers often follow "we'd use evals" with "how do you grade them?" and "can you trust an LLM to grade another LLM?". Good answers show when to use each grader and how to make LLM judges trustworthy.
+
+## Code graders first
+
+Anything checkable in code should be:
+
+- **Exact or set match** — category, extracted fields, yes/no decisions.
+- **Schema and format** — valid JSON, required fields, length limits, no markdown when banned.
+- **Contains / must-not-contain** — required facts ("30 days"), forbidden content (other customers' names, internal URLs).
+- **Execution** — generated code passes tests; generated SQL returns the expected rows.
+- **Retrieval metrics** — expected document in top k.
+- **Citations** — cited passages exist in the sources.
+
+Code graders are cheap, deterministic and unarguable. Write them even when a judge will also run.
+
+## LLM-as-judge
+
+For faithfulness, helpfulness, tone, completeness and reasoning quality, use a model as a grader with a **specific rubric**:
+
+```ts
+import { z } from 'zod';
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+
+const Verdict = z.object({
+  reasoning: z.string().describe('Check each claim in the answer against the sources, briefly'),
+  unsupported_claims: z.array(z.string()),
+  faithful: z.boolean().describe('true only if every factual claim is supported by the sources'),
+});
+
+async function judgeFaithfulness(sources: string, answer: string) {
+  const res = await client.messages.parse({
+    model: 'claude-opus-5-5',
+    max_tokens: 4000,
+    system: `You grade whether a support answer is faithful to its source documents.
+A claim is supported if the sources state it or it follows directly from them.
+General courtesy ("Happy to help!") is not a factual claim. Advice to contact support is always allowed.`,
+    messages: [{ role: 'user', content: `<sources>\n${sources}\n</sources>\n\n<answer>\n${answer}\n</answer>` }],
+    output_config: { format: zodOutputFormat(Verdict) },
+  });
+  return res.parsed_output!;
+}
+```
+
+Practices that make judges reliable:
+
+- **One criterion per judge call.** "Faithful?" and "polite?" as separate checks, not one blended score.
+- **Binary or small scales** with definitions ("pass/fail", or 1–3 with each level described). A 1–10 scale invites noise.
+- **Reasoning before the verdict**, and structured output for the result.
+- **Give it what it needs**: the sources, a reference answer or required facts, the rubric. A judge with a reference answer is much more accurate than one judging from scratch.
+- **Pairwise comparison** ("which of A or B is better for this criterion?") is often more reliable than absolute scores when comparing two versions. **Randomise order**, since judges favour one position.
+- **Use a strong model** as judge, and keep the judge's model and prompt fixed (versioned) so scores are comparable over time.
+
+## Known judge biases
+
+| Bias | Mitigation |
+|---|---|
+| Position bias (prefers first or second) | randomise order; judge both orders |
+| Verbosity bias (longer looks better) | rubric says length doesn't earn credit; length-controlled comparisons |
+| Self-preference (likes its own model's style) | judge with a different model family, or validate carefully |
+| Leniency or harshness drift | calibrate against human labels; fixed examples in the prompt |
+| Rubric ambiguity | refine definitions where judge and humans disagree |
+
+## Validate the judge
+
+An unvalidated judge is just another opinion. Before trusting it:
+
+1. Have humans label 50–200 outputs for the criterion.
+2. Run the judge on the same outputs.
+3. Measure agreement (accuracy, or Cohen's kappa) and look at **every disagreement**.
+4. Refine the rubric until agreement is close to human-to-human agreement.
+5. Re-check periodically and whenever you change the judge model or prompt.
+
+## Grading agents
+
+Agents need two views:
+
+- **Outcome** — did the task succeed? Check the end state: tests pass, the ticket has the right status, the database row is correct, the answer matches. Prefer outcome checks; they don't penalise a different-but-valid path.
+- **Trajectory** — how it got there: number of steps, cost, tools used, any forbidden actions attempted, unnecessary approvals requested. Useful for efficiency and safety, not as the main quality score.
+
+Run agent evals in sandboxed environments that are reset between cases, and run each case several times — agents vary more than single calls.
+
+## Humans in the loop
+
+Humans remain essential for: building the initial labels, validating judges, reviewing a sample of production outputs each week, and judging high-stakes or subjective outputs. Make it efficient: a simple review UI, clear guidelines, and side-by-side comparisons.
+
+## Tooling
+
+Eval frameworks and platforms (promptfoo, Braintrust, LangSmith, Langfuse, Arize Phoenix, DeepEval, Ragas, OpenAI Evals, and provider consoles) handle datasets, running variants, graders, dashboards and CI integration. A small team can start with a script that loads a YAML dataset, runs the feature, applies graders and prints a per-slice table — then adopt a platform when the volume justifies it.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Using an LLM judge for things a regex or schema check could verify.
+- One blended "quality 1–10" score with no definition of each level.
+- Never checking judge verdicts against human labels.
+- Changing the judge prompt or model mid-project, making old and new scores incomparable.
+- Grading agents only by matching an expected sequence of steps.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you grade the outputs of an LLM feature at scale? Can you trust an LLM to judge?">
+
+I use the cheapest reliable grader for each criterion. Anything checkable in code is graded in code: exact labels, schema validity, required or forbidden content, citations that exist, generated code passing tests. For qualities like faithfulness or completeness I use an LLM judge, but a disciplined one: one criterion per call, a pass/fail or small defined scale, reasoning before a structured verdict, and the context it needs, such as the sources and a reference answer. When comparing two versions I prefer pairwise judgements with randomised order to avoid position bias, and the rubric explicitly doesn't reward length. I trust a judge only after validating it: humans label a sample, I measure agreement with the judge, read every disagreement and refine the rubric until agreement is close to human-to-human agreement, and the judge's model and prompt are versioned so scores stay comparable. For agents I grade outcomes, the end state, rather than exact paths, and track trajectory metrics like steps and cost separately.
+
+<Fragment slot="deeper">
+
+- **Pairwise or absolute?** Pairwise is more reliable for comparing versions; absolute pass/fail is better for tracking over time.
+- **What biases do judges have?** Position, verbosity, self-preference and drift.
+- **How many human labels?** Usually 50–200 per criterion to validate a judge, refreshed periodically.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Grader", "Code, model or person that decides whether an output passes."],
+  ["Rubric", "Defined criteria and levels used to grade an output."],
+  ["LLM-as-judge", "Using a model with a rubric to grade another model's outputs."],
+  ["Pairwise comparison", "Judging which of two outputs is better on a criterion."],
+  ["Position bias", "A judge's tendency to favour an output because of its order."],
+  ["Cohen's kappa", "A measure of agreement between graders, adjusted for chance."],
+]} />

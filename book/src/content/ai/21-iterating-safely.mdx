@@ -1,0 +1,117 @@
+---
+title: Iterating safely and migrating models
+part: Evals
+order: 21
+level: advanced
+summary: The improvement loop — error analysis, one change at a time, eval, ship behind a flag — plus prompt and model versioning, shadow and canary releases, A/B tests, rolling back, and a step-by-step playbook for migrating to a new model.
+---
+
+AI features are never finished. New failure cases appear, models improve every few months, prices drop, providers deprecate old versions. Each change risks fixing one problem and quietly breaking others. **Iterating safely** means a disciplined loop — look at failures, make one change, measure, release gradually, watch, and keep the ability to roll back — with prompts, models and settings treated as versioned, deployable configuration.
+
+<Analogy>
+  Changing a recipe in a busy restaurant. You don't rewrite the whole menu on a Friday night. You taste what customers sent back, change one ingredient, test it with the tasting panel, serve it to a few tables first, watch their reactions, and keep the old recipe card handy in case the new one goes wrong.
+</Analogy>
+
+## Why it matters
+
+"How do you roll out a prompt change?" and "a new model came out — how do you decide whether to switch?" are practical senior questions. They test whether you can ship improvements without regressions.
+
+## The improvement loop
+
+<Diagram
+  caption="The improvement loop. Every change starts from real failures and ends with a measured, reversible release."
+  chart={`flowchart LR
+    A["Error analysis<br/>read real failures, group them"] --> B["Hypothesis<br/>one change"]
+    B --> C["Offline eval<br/>per slice vs baseline"]
+    C --> D{"Better, no<br/>regressions?"}
+    D -- "no" --> A
+    D -- "yes" --> E["Release gradually<br/>shadow · canary · A/B"]
+    E --> F["Monitor online metrics"]
+    F --> A`}
+  steps={[
+    { nodes: ["A"], text: "**Error analysis**: read 50–100 real failures and group them by cause. The biggest group is usually not what you expected." },
+    { nodes: ["B"], text: "Make **one change** aimed at the biggest group, so you can tell what caused any difference." },
+    { nodes: ["C", "D"], text: "Run the **offline eval** against the current version. Look at per-slice scores and at the specific cases that changed — wins and losses." },
+    { nodes: ["E"], text: "**Release gradually**: shadow traffic, a small canary, or an A/B test." },
+    { nodes: ["F"], text: "**Monitor** online quality, cost and latency. Feed new failures back into error analysis and the eval set." },
+  ]}
+/>
+
+**Error analysis** is the step most teams skip and the one that pays most: actually reading failures, labelling why each failed (retrieval miss, ignored instruction, wrong tool, formatting), and counting. It tells you where the next hour of work should go.
+
+## Version everything
+
+- **Prompts** in source control, with a version ID logged on every call.
+- **Model IDs** pinned to specific versions, not floating aliases, in production.
+- **Settings** — effort, max tokens, temperature where supported, tool definitions, retrieval parameters — in versioned configuration.
+- A **release** of an AI feature = prompt version + model ID + settings + retrieval config. Log the release ID with every request, so any output can be traced to exactly what produced it.
+
+Keep these in config that can be changed without a code deploy, but through review — a prompt change can be as risky as a code change.
+
+## Releasing gradually
+
+| Technique | How | Good for |
+|---|---|---|
+| **Shadow** | run the new version on real traffic in the background; users see the old output; grade both | risky changes, model migrations — no user impact |
+| **Canary** | route 1–5% of traffic to the new version, watch metrics, then ramp | most changes |
+| **A/B test** | split users, compare online metrics with statistical significance | product-level decisions (conversion, satisfaction) |
+| **Feature flag** | per-tenant or per-user switch | enterprise customers, opt-in betas |
+
+Always have **instant rollback**: switching the release ID back, not redeploying.
+
+## Migrating to a new model
+
+New models usually bring better quality or lower prices, but they behave differently: different response lengths, formatting habits, instruction following, refusals, tokenisers and API parameters. Treat a model switch like a dependency upgrade.
+
+1. **Read the migration notes** — changed or removed parameters, new defaults (thinking, effort), tokeniser changes (affects cost and limits), new stop reasons.
+2. **Run the full eval set** on the new model with your current prompt. Compare per slice and read changed cases.
+3. **Adjust prompts** — new models often need *less* instruction; remove workarounds written for the old model's weaknesses, and re-tune effort and length guidance.
+4. **Re-measure cost and latency** with real inputs — per-token prices, token counts and output lengths all change.
+5. **Shadow, then canary**, watching quality, refusals, latency and cost.
+6. **Keep the old model as a fallback** until the new one is proven, and track the old model's deprecation date.
+
+<Callout type="note" title="Check before you quote">
+  Providers retire model versions on published schedules, often within a year or two of release. Keep a list of the model IDs you use with their retirement dates, and plan migrations before the deadline.
+</Callout>
+
+## Avoiding overfitting
+
+- Changes that fix the eval cases but not the underlying problem: check on the **held-out** set.
+- Prompts patched with one rule per complaint: periodically **simplify** and re-run evals; often quality holds or improves.
+- Re-label disputed cases rather than tuning the prompt to match a wrong label.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Editing a production prompt directly, with no version, eval or rollback.
+- Several changes at once, so nobody knows which helped or hurt.
+- Switching to a new model on the day it's released because benchmarks look good.
+- Floating model aliases in production that change behaviour without a deploy.
+- Never doing error analysis, so effort goes into cases that rarely happen.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A new, cheaper model has been released. How would you decide whether to switch, and how would you roll it out?">
+
+I'd treat it like a dependency upgrade. First I'd read the migration notes for API or default changes, such as thinking and effort settings, tokeniser changes that affect cost, and new stop reasons. Then I'd run our full eval set on the new model with the current prompt, comparing per slice against production and reading the specific cases that changed, not just the average. New models often need prompt adjustments, typically removing workarounds for the old model, so I'd iterate on the prompt with one change at a time and check the held-out set. I'd measure real cost and latency, since token counts and output lengths change, not just the per-token price. If it's at least as good on every important slice and cheaper, I'd release it in shadow mode first, grading both outputs on live traffic, then canary a few percent while watching quality, refusals, latency and cost, then ramp. The release is a versioned bundle of prompt, model ID and settings, logged on every request, so rollback is a config switch, and the old model stays as a fallback until the new one is proven.
+
+<Fragment slot="deeper">
+
+- **What's error analysis?** Reading and categorising real failures to find the largest cause before changing anything.
+- **Shadow vs canary?** Shadow runs the new version invisibly; canary serves it to a small share of real users.
+- **Why pin model versions?** So behaviour only changes when you deliberately release a change.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Error analysis", "Reading and categorising failures to find the most common causes."],
+  ["Release", "A versioned bundle of prompt, model, settings and retrieval config."],
+  ["Shadow deployment", "Running a new version on live traffic without showing its output to users."],
+  ["Canary release", "Serving a new version to a small share of traffic before ramping up."],
+  ["Model migration", "Moving a feature to a different model version, with evals and a gradual rollout."],
+  ["Deprecation date", "When a provider stops serving a model version."],
+]} />
