@@ -4,7 +4,7 @@
  * System design prompts come from the question bank (src/data/sd-questions.ts).
  */
 
-export type RoundKey = 'sd' | 'lld' | 'coding' | 'beh';
+export type RoundKey = 'sd' | 'lld' | 'coding' | 'sql' | 'beh';
 
 export interface Phase { name: string; minutes: number; tip: string }
 export interface Prompt { q: string; link: string }
@@ -114,6 +114,43 @@ export const ROUNDS: Round[] = [
       { q: 'Accounts merge', link: '/dsa/union-find-and-mst/' },
       { q: 'Reverse a linked list in groups of k', link: '/dsa/linked-lists/' },
       { q: 'Implement an LRU cache', link: '/lld/lru-and-kv-store/' },
+    ],
+  },
+  {
+    key: 'sql',
+    name: 'SQL',
+    blurb: '30 minutes: one dataset, escalating questions, run in your head or the book\'s playground.',
+    phases: [
+      { name: 'Clarify', minutes: 3, tip: 'Grain of the answer, definitions (revenue? active?), ties, NULLs, time zone, expected row count.' },
+      { name: 'Write', minutes: 15, tip: 'Spot the pattern from the cue words, then build CTE by CTE, naming each step.' },
+      { name: 'Test edge cases', minutes: 5, tip: 'Row count after each join, an entity with no rows, a tie, a NULL, a boundary timestamp.' },
+      { name: 'Optimise', minutes: 5, tip: 'Which index serves it? Sargable filters, pre-aggregate before joining, EXISTS over COUNT.' },
+      { name: 'Follow-ups', minutes: 2, tip: 'What changes at a billion rows, in a warehouse, or as a streaming job?' },
+    ],
+    rubric: [
+      'Stated the grain of the result before writing',
+      'Clarified at least one ambiguous definition',
+      'Recognised the pattern and used a clean template',
+      'Avoided fan-out, NULL and tie traps',
+      'Verified the result with a sanity check',
+      'Named the index or rewrite that keeps it fast',
+    ],
+    prompts: [
+      { q: 'Customers who never placed an order', link: '/sql/joins-in-depth/' },
+      { q: 'Employees who earn more than their manager', link: '/sql/self-joins-and-pairs/' },
+      { q: 'Orders by status per month, as columns', link: '/sql/aggregation-and-pivots/' },
+      { q: 'Second highest salary (NULL if none)', link: '/sql/subqueries/' },
+      { q: 'Top three salaries in each department', link: '/sql/ranking-and-top-n-per-group/' },
+      { q: 'Running total of revenue per customer', link: '/sql/running-totals-and-moving-averages/' },
+      { q: 'Month-over-month revenue growth', link: '/sql/lag-lead-and-period-over-period/' },
+      { q: 'Longest login streak per user', link: '/sql/gaps-and-islands/' },
+      { q: 'Sessions with a 30-minute inactivity timeout', link: '/sql/sessionisation/' },
+      { q: 'Overlapping room bookings', link: '/sql/date-and-range-queries/' },
+      { q: 'Monthly cohort retention table', link: '/sql/cohorts-retention-and-funnels/' },
+      { q: 'Latest status per order; delete duplicate events', link: '/sql/deduplication-and-latest-row/' },
+      { q: 'Everyone under a manager, at any depth', link: '/sql/recursive-ctes/' },
+      { q: 'Median order value without a median function', link: '/sql/medians-percentiles-and-statistics/' },
+      { q: 'Customers who bought every product in a category', link: '/sql/tricky-sql-questions-and-mock-round/' },
     ],
   },
   {
