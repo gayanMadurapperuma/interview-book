@@ -93,7 +93,7 @@ WS   /rides/{rideId}/live       ← the other party's location during the trip
     MS->>MS: rank by ETA, lock best driver (short TTL)
     MS->>D1: offer (expires in 10 s)
     D1->>RS: accept
-    RS->>DB: tx: trip.driver = D1 WHERE unassigned; driver on-trip WHERE available
+    RS->>DB: tx: assign D1 if trip unassigned and driver available
     RS-->>R: driver assigned, ETA 4 min`}
   notes={[
     "The rider requests a ride using the estimate they saw.",

@@ -1,0 +1,99 @@
+---
+title: "Ad-click aggregator: requirements and estimates"
+part: Ad-click aggregator
+order: 19
+level: core
+summary: Clarifying an ad-click aggregation system, functional and non-functional requirements, why accuracy and latency pull in different directions, estimates for click volume, aggregation state and query load, core entities, and the life of a click.
+---
+
+**Design an ad-click aggregator**: when users click ads, record each click, redirect them to the advertiser, and give advertisers **near-real-time counts** of clicks per ad per minute — accurate enough to **bill** on. It's a counting problem at enormous volume where both **speed** and **correctness** matter, and late, duplicated and fraudulent events are normal. That's the **stream aggregation and analytics** pattern, behind top-K/trending, leaderboards, metrics and monitoring, A/B testing and usage-based billing.
+
+<Analogy>
+  Counting votes on election night. Ballots arrive from thousands of polling stations at different times, some late, some duplicated by mistake, a few fraudulent. The TV wants a running tally every few minutes; the official result, certified later, must be exact. So you run a fast provisional count for the screens and a careful recount for the certificate — and the two must agree in the end.
+</Analogy>
+
+## Clarifying questions
+
+- **Who queries?** Advertisers' dashboards (per ad, per campaign), and billing.
+- **Granularity?** Per minute for recent data; hourly/daily for history; filters by ad, campaign, country, device.
+- **Freshness?** Dashboards within ~1 minute; billing can wait for a final, reconciled number.
+- **Accuracy?** Billing needs exact counts after deduplication and fraud filtering; dashboards can be slightly provisional.
+- **Scale?** ~10B ad clicks/day, peaks of ~1M clicks/s (big events), ~10M active ads.
+- **Do we serve the ads?** No — only click tracking, redirect and aggregation.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Users who click an ad are **redirected** to the advertiser\'s site (and the click is recorded)',
+    'Advertisers can **query click counts** per ad over time windows (minute, hour, day) with filters',
+    'Counts feed **billing**: final, deduplicated, fraud-filtered numbers per ad per day',
+  ]}
+  nonFunctional={[
+    '**Redirect is fast** (< 50 ms added) and **never blocked** by aggregation',
+    '**No lost clicks**: durable from the moment we accept them',
+    '**Idempotent counting**: duplicate clicks counted once',
+    '**Freshness**: dashboard data ≤ ~1 minute old',
+    '**Query latency** < 1 s for dashboards over billions of events',
+    'Handles **late events** (minutes to hours) and spikes of ~1M clicks/s',
+  ]}
+  outOfScope={[
+    'Ad serving and auction',
+    'Conversion tracking',
+    'Fraud model internals (a filtering step)',
+  ]}
+/>
+
+The sentence to say: **"Two paths — a fast path for fresh dashboards and a correct path for billing — reconciled so they agree."**
+
+## Estimates
+
+<Estimate title="Ingest" rows={[
+  ['Clicks per day', 'given', '**10B**'],
+  ['Average rate', '10¹⁰ ÷ 10⁵ s', '**~100k clicks/s**'],
+  ['Peak', 'events, holidays', '**~1M clicks/s**'],
+  ['Event size', 'click id, ad id, user/device, ts, ip, ua, country', '**~500 B**'],
+  ['Ingest bandwidth', '1M × 500 B', '**~500 MB/s** peak'],
+  ['Raw storage', '10¹⁰ × 500 B', '**~5 TB/day** → ~1.8 PB/year in a lake'],
+]} note="Takeaway: no single database takes 1M writes/s of raw events. Clicks go to a **partitioned log** (Kafka/Kinesis) first; everything else reads from it." />
+
+<Estimate title="Aggregates and queries" rows={[
+  ['Active ads', 'given', '**~10M**'],
+  ['Minute buckets', '10M ads × 1,440 min (only non-zero stored)', '≲ **~1–2B rows/day**, much fewer in practice'],
+  ['Row size', 'ad, minute, dims, count', '**~50 B** → tens of GB/day'],
+  ['Dashboard queries', '~1M advertisers, bursts', '**~10k QPS** peak'],
+]} note="Takeaway: aggregates are **orders of magnitude smaller** than raw clicks. Pre-aggregate in the stream, store in an OLAP store built for time-series rollups, and queries become cheap." />
+
+## Core entities
+
+- **Click event** — click ID (unique), ad ID, campaign, impression ID, user/device hash, timestamp (event time), country, IP, user agent.
+- **Ad / Campaign** — owner, target URL, budget.
+- **Aggregate** — (ad ID, window start, dimensions) → count, plus a flag for provisional vs final.
+
+## Two clocks, and the life of a click
+
+Every click has an **event time** (when the user clicked) and a **processing time** (when we see it). Mobile devices batch and retry, so events arrive late — sometimes hours late. Aggregations are by **event time**, which means windows must stay open for late data.
+
+<Diagram
+  caption="The life of one click, from tap to billed count."
+  chart={`flowchart LR
+    T["User taps ad"] --> R["Click service<br/>log + 302 redirect"]
+    R --> K[("Kafka<br/>raw clicks")]
+    K --> DD["Dedupe + fraud filter"]
+    DD --> W["Window by event time<br/>1-min tumbling, watermark"]
+    W --> OL[("OLAP store<br/>minute aggregates")]
+    OL --> DASH["Advertiser dashboard"]
+    K --> LAKE[("Data lake<br/>raw, immutable")]
+    LAKE --> BATCH["Daily batch recount"]
+    BATCH --> BILL[("Billing totals<br/>final")]`}
+  steps={[
+    { nodes: ["T", "R"], text: "The click hits our **click service**, which writes the event to the log and **redirects** the user immediately." },
+    { nodes: ["K"], text: "The **log** (Kafka) is durable and replayable — the click is safe from this point." },
+    { nodes: ["DD"], text: "**Deduplicate** by click ID and filter obvious fraud (bots, repeated clicks from one device)." },
+    { nodes: ["W", "OL"], text: "A stream processor counts clicks per ad per **event-time minute**, emitting results when the **watermark** says the window is complete enough." },
+    { nodes: ["DASH"], text: "Dashboards query the **OLAP store** — fresh within about a minute." },
+    { nodes: ["LAKE", "BATCH", "BILL"], text: "Raw clicks also land in the **lake**. A daily **batch recount** produces final, reconciled numbers for **billing**." },
+  ]}
+/>
+
+Next: [API, data model and high-level design](/sdi/ad-click-design/).
