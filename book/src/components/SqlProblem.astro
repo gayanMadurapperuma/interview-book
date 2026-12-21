@@ -7,6 +7,7 @@
 import { Code } from 'astro:components';
 import { createCssVariablesTheme } from 'shiki/core';
 import ResultTable from './ResultTable.astro';
+import { highlight } from '../lib/sql-highlight';
 import { sqlItem, expectedFor, isItemOrdered } from '../data/sql';
 
 interface Props { id: string; n?: number }
@@ -28,7 +29,10 @@ const starter = '-- Write your query here, then press Check (or Ctrl/⌘ + Enter
     {item.classic && <span class="sql-classic">{item.classic}</span>}
   </header>
   {item.prompt && <p class="sql-prompt" set:html={inline(item.prompt)} />}
-  <textarea class="sql-editor" spellcheck="false" aria-label={`Your SQL for: ${item.title}`}>{starter}</textarea>
+  <div class="sql-code">
+    <pre class="sql-hl" aria-hidden="true" set:html={highlight(starter)} />
+    <textarea class="sql-editor" spellcheck="false" aria-label={`Your SQL for: ${item.title}`}>{starter}</textarea>
+  </div>
   <div class="sql-bar" data-pagefind-ignore>
     <button type="button" class="sql-run" data-check>Check ✓</button>
     <button type="button" class="sql-ghost" data-run>Run</button>

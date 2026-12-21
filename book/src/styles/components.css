@@ -255,6 +255,28 @@
   background: var(--bg); color: var(--ink); font-family: var(--font-mono); font-size: 13.5px; line-height: 1.6; tab-size: 2; white-space: pre; overflow: auto;
 }
 .sql-editor:focus { outline: 2px solid var(--subj); outline-offset: -2px; }
+/* Syntax highlighting: a transparent textarea over a <pre> holding the same text in colour.
+   Both share every metric below so the caret lines up with the coloured characters. */
+.sql-code { position: relative; background: var(--bg); }
+.sql-code .sql-editor, .sql-code pre.sql-hl {
+  font-family: var(--font-mono); font-size: 13.5px; line-height: 1.6; tab-size: 2; letter-spacing: 0; font-variant-ligatures: none;
+  white-space: pre; word-wrap: normal; padding: 12px 14px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule);
+}
+.sql-code .sql-editor { position: relative; z-index: 1; background: transparent; color: transparent; caret-color: var(--ink); }
+.sql-code .sql-editor::selection { background: color-mix(in srgb, var(--subj) 28%, transparent); color: transparent; }
+/* .sql-code pre.sql-hl outranks the chapter's general .prose pre styles. */
+.sql-code pre.sql-hl {
+  position: absolute; inset: 0; margin: 0; overflow: hidden; pointer-events: none; box-sizing: border-box;
+  border-color: transparent; border-left: 0; border-right: 0; border-radius: 0; background: none !important; color: var(--sh-foreground, var(--ink));
+}
+.sql-code pre.sql-hl::before { content: none; }
+.sql-hl .hl-keyword { color: var(--sh-token-keyword); }
+.sql-hl .hl-function { color: var(--sh-token-function); }
+.sql-hl .hl-type { color: var(--sh-token-constant); }
+.sql-hl .hl-string, .sql-hl .hl-ident { color: var(--sh-token-string); }
+.sql-hl .hl-number { color: var(--sh-token-constant); }
+.sql-hl .hl-comment { color: var(--sh-token-comment); font-style: italic; }
+.sql-hl .hl-operator { color: var(--sh-token-punctuation); }
 .sql-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; }
 .sql-run { padding: 6px 14px; border: 0; border-radius: 6px; background: var(--subj); color: var(--bg); font: inherit; font-size: 13.5px; font-weight: 650; cursor: pointer; }
 .sql-ghost { padding: 6px 12px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: var(--ink); font: inherit; font-size: 13.5px; cursor: pointer; }
