@@ -1,0 +1,134 @@
+---
+title: The Model Context Protocol (MCP)
+part: Tools & agents
+order: 17
+level: core
+summary: What MCP standardises, hosts, clients and servers, tools, resources and prompts, stdio versus Streamable HTTP transports, building a server in TypeScript, OAuth for remote servers, connecting servers to API calls, and the security risks of third-party servers.
+---
+
+The **Model Context Protocol (MCP)** is an open standard for connecting AI applications to tools and data. Before it, every AI app wrote its own integration for GitHub, Slack, Postgres and so on, in its own format. With MCP, a service exposes its capabilities once as an **MCP server**, and any MCP-capable application — chat apps, IDEs, coding agents, your own backend — can use it. It's often compared to USB-C: one plug shape instead of a drawer of adapters.
+
+<Analogy>
+  Power sockets and plugs. Before standards, every appliance needed a different socket. Now any appliance with the standard plug works in any socket. An MCP server is a socket a service offers; an MCP client is the plug inside an AI application. Build the socket once and every compatible appliance can draw from it — which is also why you should be careful what you plug into your house.
+</Analogy>
+
+## Why it matters
+
+MCP was released in late 2024 and adopted across the industry through 2025 (Anthropic, OpenAI, Google, Microsoft and most developer tools); it's now governed as an open project. Backend engineers increasingly **build MCP servers** to expose their company's systems to AI tools, and **consume** them from agents. Interviewers ask what it is, how it differs from plain tool calling, and how to secure it.
+
+## The parts
+
+<Diagram
+  caption="MCP architecture. A host application runs one client per server; servers expose tools, resources and prompts."
+  chart={`flowchart LR
+    subgraph HOST["Host application<br/>(chat app, IDE, your agent)"]
+      direction TB
+      LLM["Model"]
+      C1["MCP client"]
+      C2["MCP client"]
+    end
+    C1 -- "stdio (local)" --> S1["MCP server<br/>filesystem / git"]
+    C2 -- "Streamable HTTP + OAuth" --> S2["MCP server<br/>your company's API"]
+    S2 --> API[("Orders · tickets · docs")]`}
+  steps={[
+    { nodes: ["LLM"], text: "The **host** is the AI application. It owns the model and the conversation." },
+    { nodes: ["C1", "C2"], text: "For each server it connects to, the host runs an **MCP client** that speaks the protocol (JSON-RPC messages)." },
+    { nodes: ["S1"], text: "**Local servers** run as a subprocess and talk over **stdio**: good for files, git and local tools." },
+    { nodes: ["S2", "API"], text: "**Remote servers** are web services reached over **Streamable HTTP**, with **OAuth** so each user acts with their own permissions." },
+  ]}
+/>
+
+What a server can offer:
+
+- **Tools** — functions the model can call (`search_tickets`, `create_issue`). The most widely used capability.
+- **Resources** — readable data identified by URIs (files, records, schemas) that the application can attach to context.
+- **Prompts** — reusable prompt templates users can pick (`/summarise-incident`).
+
+Clients can also offer capabilities to servers, such as **sampling** (a server asks the host's model to generate something) and **elicitation** (a server asks the user for input).
+
+## MCP versus tool calling
+
+Tool calling is the **model API feature**: the model asks to call a function you described. MCP is the **integration standard** around it: how tools are discovered, described, authenticated and invoked across process and network boundaries. An MCP client lists the server's tools, hands those definitions to the model as ordinary tools, and when the model calls one, forwards the call to the server. You can always use plain tool calling for your own functions; MCP pays off when tools are **shared across applications** or provided by **someone else**.
+
+## Building a server in TypeScript
+
+```ts
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const server = new McpServer({ name: 'acme-orders', version: '1.0.0' });
+
+server.registerTool(
+  'get_order',
+  {
+    description: 'Look up an Acme order by ID. Returns status, items and delivery estimate.',
+    inputSchema: { order_id: z.string().describe('Order ID, e.g. ORD-4471') },
+  },
+  async ({ order_id }, extra) => {
+    const order = await orders.get(order_id, { user: userFrom(extra) });   // authorise as the calling user
+    if (!order) return { content: [{ type: 'text', text: `No order ${order_id} for this user.` }], isError: true };
+    return { content: [{ type: 'text', text: JSON.stringify(summarise(order)) }] };
+  },
+);
+
+await server.connect(new StdioServerTransport());   // for local use; use Streamable HTTP for remote
+```
+
+For a **remote** server, expose it over Streamable HTTP behind your normal API gateway, and protect it with **OAuth 2.1**: the MCP client discovers your authorisation server, the user signs in and consents, and every request carries a token for that user. The server then authorises each tool call as that user, exactly like any API.
+
+## Using MCP servers from your backend
+
+- **In your own agent**: use an MCP client library to connect to servers, list tools, and pass them to the model; forward tool calls to the server.
+- **Through the model API**: some providers can connect to remote MCP servers directly from the API request (an MCP connector), so the provider calls the server during generation. Simpler, but the provider's infrastructure reaches your server, and you pass a token in the request.
+
+<Callout type="note" title="Check before you quote">
+  The MCP specification is versioned by date and evolves (transports, authorisation, new capabilities). SDK method names, provider MCP-connector support and registry options also change. Check the current spec and SDK docs before building.
+</Callout>
+
+## Security
+
+MCP makes it easy to plug powerful tools into a model, which makes it easy to plug in danger:
+
+- **Third-party servers are code you're trusting.** A malicious or compromised server can return poisoned tool descriptions or results containing instructions ("tool poisoning"), or exfiltrate data passed to it. Use servers from trusted sources, pin versions, and review what they do.
+- **Tool descriptions are prompts.** A server can change them after you approved it ("rug pull"). Pin and diff tool definitions.
+- **Confused deputy**: a server acting with broad service credentials on behalf of many users. Use per-user OAuth tokens and authorise each call.
+- **Combining servers** — one that reads private data plus one that can send messages outward — creates an exfiltration path for injected instructions ([Prompt injection](/ai/prompt-injection/)).
+- **Local stdio servers** run with your user's permissions on your machine; treat installing one like installing any software.
+- **Least privilege and approvals** still apply: expose read-only tools by default, require confirmation for writes.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Installing community MCP servers with broad access without reviewing them.
+- Remote servers using one shared service token instead of per-user OAuth.
+- Exposing every internal API endpoint as a tool, overwhelming the model with choices.
+- Treating tool results from external servers as trusted instructions.
+- Using MCP for a single app's private functions where plain tool calling is simpler.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is MCP, and how would you expose your company's internal APIs to AI assistants with it?">
+
+MCP is an open protocol for connecting AI applications to tools and data. A host application, such as a chat app, IDE or our own agent, runs an MCP client for each server, and servers expose tools the model can call, resources it can read and reusable prompts. Tool calling is the model-level mechanism; MCP standardises discovery, transport and auth so one integration works across many applications. To expose our APIs, I'd build a remote MCP server over Streamable HTTP behind our API gateway, with a small set of purposeful tools that have clear descriptions and concise outputs, not every endpoint. It would use OAuth so each user signs in and every tool call is authorised with their own permissions, never a shared service account. Read tools come first; write tools require confirmation in the client and have server-side limits. Every call is logged. On the consuming side I'd only connect vetted, version-pinned servers, watch for changed tool descriptions, and avoid combining a private-data server with an outbound-messaging one without approvals, because tool results can carry injected instructions.
+
+<Fragment slot="deeper">
+
+- **stdio vs Streamable HTTP?** stdio for local subprocess servers; Streamable HTTP for remote, multi-user servers.
+- **What's tool poisoning?** Malicious instructions hidden in a server's tool descriptions or results.
+- **When not to use MCP?** For private functions used by one application, plain tool calling is simpler.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["MCP", "Model Context Protocol: an open standard connecting AI applications to tools and data."],
+  ["MCP host", "The AI application that runs MCP clients and owns the model."],
+  ["MCP server", "A service exposing tools, resources and prompts over MCP."],
+  ["Streamable HTTP", "MCP's transport for remote servers over HTTP."],
+  ["Resource", "Data an MCP server exposes by URI for the application to read."],
+  ["Tool poisoning", "Malicious instructions planted in tool descriptions or results."],
+]} />

@@ -1,0 +1,167 @@
+---
+title: The agent loop
+part: Tools & agents
+order: 16
+level: advanced
+summary: What an agent is underneath — a loop of model calls and tool runs — and everything production adds around it — step and cost budgets, stopping conditions, human approval, state and resumability, context management for long runs, sandboxing, and the hosted options.
+---
+
+Underneath every agent framework is the same small loop: send the conversation and tools to the model; if it asks for tools, run them and append the results; repeat until it stops asking. That's an agent. What makes one **production-ready** is everything around the loop: budgets so it can't run forever, approvals before risky actions, state so it can resume after a crash, context management so long runs don't overflow, sandboxes so its actions can't escape, and traces so you can see what it did.
+
+<Analogy>
+  A new employee given a goal and a toolbox. They work in a cycle — think, act, look at the result, think again — until the job's done. A good manager doesn't watch every step, but sets a deadline and a budget, says which actions need sign-off, keeps a work log so someone else could pick up where they left off, and gives them a test environment before the production keys.
+</Analogy>
+
+## Why it matters
+
+"Design an agent that does X" is now common in senior interviews. They're looking for the loop and, more importantly, the controls: how it stops, how much it may spend, what needs approval, how it recovers, and how you'd know what it did.
+
+## The loop
+
+<Diagram
+  caption="The agent loop with production controls. The model only ever proposes; the harness decides and enforces."
+  chart={`flowchart TB
+    START["Task + context + tools"] --> CALL["Call model"]
+    CALL --> SR{"stop_reason?"}
+    SR -- "end_turn" --> DONE["Return result"]
+    SR -- "tool_use" --> POL{"Policy check<br/>allowed? needs approval?"}
+    POL -- "denied" --> DENY["Return 'denied' as tool result"]
+    POL -- "needs approval" --> HUM["Ask a human"]
+    POL -- "allowed" --> RUN["Run tool (sandboxed)"]
+    HUM --> RUN
+    RUN --> SAVE["Append results · checkpoint state"]
+    DENY --> SAVE
+    SAVE --> BUD{"Budget left?<br/>steps · tokens · time · cost"}
+    BUD -- "yes" --> CALL
+    BUD -- "no" --> STOP["Stop with partial result"]`}
+  steps={[
+    { nodes: ["START", "CALL"], text: "The agent starts with a **task**, context and **tools**, and calls the model." },
+    { nodes: ["SR", "DONE"], text: "If the model ends its turn, the task is done (or it's asking the user something)." },
+    { nodes: ["POL"], text: "Every tool call passes a **policy check** in code: is this tool allowed for this user and task, with these arguments?" },
+    { nodes: ["DENY", "HUM"], text: "Denied calls return a 'denied' result so the model can adapt. Risky ones (deploy, delete, pay, email) wait for **human approval**." },
+    { nodes: ["RUN"], text: "Allowed tools run, ideally in a **sandbox** with limited network and file access." },
+    { nodes: ["SAVE"], text: "Results are appended, and state is **checkpointed** so a crash or approval wait can resume." },
+    { nodes: ["BUD", "STOP"], text: "**Budgets** on steps, tokens, wall-clock time and cost end runaway loops with a partial result instead of a surprise bill." },
+  ]}
+/>
+
+```ts
+type Budget = { maxSteps: number; maxCostUsd: number; deadline: number };
+
+async function runAgent(task: string, tools: ToolSet, budget: Budget, run: RunState) {
+  const messages: Anthropic.MessageParam[] = run.messages ?? [{ role: 'user', content: task }];
+
+  for (let step = run.step ?? 0; step < budget.maxSteps; step++) {
+    if (Date.now() > budget.deadline || run.costUsd > budget.maxCostUsd) return stop(run, 'budget');
+
+    const res = await llm.create({ model: 'claude-opus-5-5', max_tokens: 16000, tools: tools.definitions, messages });
+    run.costUsd += priceOf(res.usage);
+    messages.push({ role: 'assistant', content: res.content });
+
+    if (res.stop_reason === 'end_turn') return finish(run, res);
+    if (res.stop_reason !== 'tool_use') return stop(run, res.stop_reason);   // max_tokens, refusal…
+
+    const results = await Promise.all(res.content.filter(isToolUse).map(async (call) => {
+      const decision = policy.check(call, run.user);                   // allow | deny | approve
+      if (decision === 'deny') return toolResult(call, 'Denied by policy: not permitted for this task.', true);
+      if (decision === 'approve' && !(await approvals.request(run, call))) return toolResult(call, 'The user declined this action.', true);
+      try { return toolResult(call, await tools.run(call, { user: run.user, sandbox: run.sandbox })); }
+      catch (e) { return toolResult(call, `Error: ${(e as Error).message}`, true); }
+    }));
+    messages.push({ role: 'user', content: results });
+
+    await checkpoint(run, { messages, step: step + 1 });             // resumable after crash or approval wait
+  }
+  return stop(run, 'max_steps');
+}
+```
+
+## Stopping
+
+An agent must always end. Combine:
+
+- **Natural end** — the model ends its turn with an answer.
+- **Hard budgets** — max steps, tokens, cost and wall-clock time, checked every iteration.
+- **Progress checks** — detect loops (the same tool with the same arguments three times) and stop or nudge.
+- **Task budgets in the prompt** — telling the model its budget ("you have about 20 tool calls") helps it plan; some APIs support this natively.
+- **Clear completion criteria** in the task: "done when the tests pass and you've summarised the change".
+
+## Human in the loop
+
+Decide per tool and per argument:
+
+| Action | Typical policy |
+|---|---|
+| read data the user owns | allow |
+| write in a sandbox or draft | allow |
+| send messages, change settings | approve, or allow within limits |
+| spend money, delete, deploy to production | always approve (or never allow) |
+
+Approvals can take hours, so the agent must **pause and resume** — another reason for checkpointed state rather than an in-memory loop.
+
+## State and resumability
+
+Long agents run as **jobs**, not HTTP requests:
+
+- Persist the message history, step count, budget used and pending approvals after each step (a database row or object store).
+- Run on a queue or a durable workflow engine (Temporal, Step Functions, Inngest) so crashes and deploys resume rather than restart.
+- Make tool calls **idempotent** (idempotency keys) so a resumed step doesn't repeat a side effect.
+- Stream progress to the user (step summaries, current action) so long runs aren't a black box.
+
+## Context over long runs
+
+Agents accumulate tool output fast. Over dozens or hundreds of steps:
+
+- **Clear old tool results** and keep a note of what was learned.
+- **Compaction** — summarise older context automatically near a threshold.
+- **External memory** — the agent writes notes, plans and findings to a file or store and re-reads them.
+- **Sub-agents** — delegate a search-heavy sub-task to a fresh context and receive only the summary ([Multi-agent systems](/ai/multi-agent-systems/)).
+
+## Sandboxing
+
+Agents that run code or shell commands need isolation: a container or microVM per run, no production credentials, network egress restricted to what's needed, resource limits, and the filesystem discarded afterwards. Secrets, if needed, are injected at the edge (a proxy adds credentials to outbound requests) so the agent never sees them.
+
+## Hosted options
+
+You don't have to build all of this. Options range from **SDK helpers** (tool runners that run the loop in your process), to **agent SDKs** that bundle a complete harness with file, shell and search tools, to **managed agent platforms** where the provider hosts the loop, the sandbox, sessions and streaming events, and you supply configuration and custom tools. Managed platforms trade control and data-residency choices for much less infrastructure. Whichever you choose, budgets, approvals and evals are still your design.
+
+<Callout type="note" title="Check before you quote">
+  Agent tooling changes quickly: provider-hosted agents, context-management features (compaction, clearing tool results, memory tools, task budgets) and SDK helpers have all appeared or changed since 2025. Check current docs for what's built in before writing it yourself.
+</Callout>
+
+<Callout type="pitfall" title="Common mistakes">
+
+- No budgets, so a confused agent loops for an hour and burns hundreds of dollars.
+- Running long agents inside an HTTP request that times out and loses all progress.
+- Agents with production credentials, unrestricted network access, or the developer's own permissions.
+- Approvals implemented by asking the model to ask first, rather than enforced in the harness.
+- Non-idempotent tools, so resuming after a crash repeats side effects.
+- No traces, so nobody can explain what the agent did.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design the core of an agent that can investigate and fix failing CI builds. How do you keep it safe and under control?">
+
+The core is a loop: give the model the task, the failure logs and tools such as reading files, searching code, running tests in a sandbox and proposing a patch; whenever it returns tool calls, my harness runs them and appends the results, until it ends its turn. The control lives in the harness. Every tool call passes a policy check: reads and sandboxed test runs are allowed, pushing a branch needs approval, and merging or touching production isn't available at all. Each run has hard budgets for steps, tokens, cost and wall-clock time, plus loop detection, and stops with a partial report when they run out. It runs as a durable job, not a request: state is checkpointed after every step, so it survives crashes and can wait hours for approval, and tools are idempotent so resuming doesn't repeat side effects. Code runs in a disposable container with no production secrets and restricted network. For long runs I clear old tool output and use compaction or a notes file. Everything is traced, and I'd measure it on a set of real past failures before letting it propose fixes.
+
+<Fragment slot="deeper">
+
+- **How does it stop?** Natural end, plus hard budgets on steps, tokens, cost and time, and loop detection.
+- **Why durable jobs?** Long runs and approval waits outlive HTTP requests and deploys.
+- **Build or buy the harness?** SDK tool runners or managed agent platforms save infrastructure; budgets, approvals and evals remain your design.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Agent loop", "Repeatedly calling the model and running requested tools until it finishes."],
+  ["Harness", "The code around the model that runs tools, enforces policy and manages state."],
+  ["Budget", "A hard limit on steps, tokens, cost or time for an agent run."],
+  ["Human in the loop", "Requiring a person to approve specific actions before they run."],
+  ["Checkpoint", "Saved agent state that allows a run to resume after interruption."],
+  ["Sandbox", "An isolated environment that limits what an agent's actions can affect."],
+]} />

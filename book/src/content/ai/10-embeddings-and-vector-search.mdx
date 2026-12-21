@@ -1,0 +1,175 @@
+---
+title: Embeddings and vector search
+part: Retrieval
+order: 10
+level: core
+summary: What embeddings are, cosine similarity, choosing an embedding model, approximate nearest-neighbour indexes (HNSW and IVF) and their trade-offs, pgvector, OpenSearch and S3 Vectors, filtering, and the operational issues of re-embedding and index size.
+---
+
+An **embedding** is a list of numbers (a vector, often 256 to 3,072 dimensions) that represents the meaning of a piece of text. An **embedding model** is trained so that texts with similar meanings get vectors that point in similar directions. Store embeddings for your documents, embed the user's question the same way, and the documents whose vectors are closest are the ones most likely to be relevant — even if they share no keywords. That's **semantic search**, the retrieval half of RAG.
+
+<Analogy>
+  A huge library where books aren't sorted alphabetically but placed on a map by what they're about. Cookery sits near nutrition, which sits near medicine; Roman history is next to Latin grammar. To find books on a question, you place the question on the same map and look at what's nearby. You don't need the exact title words: "how to stop my bread going flat" lands next to "yeast and proofing".
+</Analogy>
+
+## Why it matters
+
+Vector search is the foundation of RAG, recommendations and deduplication. Interviewers ask how similarity is measured, how indexes trade accuracy for speed, and which store you'd use — often "do we really need a vector database?" when you already run Postgres.
+
+## Similarity
+
+Two vectors are compared by:
+
+- **Cosine similarity** — the angle between them, from −1 to 1. The usual choice for text.
+- **Dot product** — the same as cosine when vectors are normalised to length 1 (most embedding models return normalised vectors).
+- **Euclidean (L2) distance** — straight-line distance; equivalent ranking to cosine for normalised vectors.
+
+Use whatever the embedding model's documentation recommends, and the same metric in your index.
+
+```ts
+// Embedding with an embedding model (provider-agnostic sketch)
+const [queryVec] = await embed(['How do I export my invoices to CSV?'], { inputType: 'query' });
+const docVecs = await embed(chunks.map((c) => c.text), { inputType: 'document' });
+
+const cosine = (a: number[], b: number[]) => {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+};
+```
+
+Many embedding models distinguish **query** and **document** inputs; use the right one for each side.
+
+## Choosing an embedding model
+
+- **Quality on your data** — public benchmarks (like MTEB) are a starting point; test on your own queries with known relevant documents.
+- **Languages and domains** — multilingual support, code, legal or medical text.
+- **Dimensions** — more dimensions can capture more nuance but cost more storage and compute. Many models support **shorter vectors** (Matryoshka-style truncation) with a small quality loss.
+- **Maximum input length** — longer chunks get truncated silently.
+- **Hosting** — API (OpenAI, Cohere, Voyage, Amazon Titan, Google) or open-weight models you run yourself.
+
+<Callout type="note" title="Check before you quote">
+  Embedding model choices, dimensions and prices change often, and new models outperform old ones regularly. Whatever you choose, store the model name and version next to every vector.
+</Callout>
+
+**Every vector in an index must come from the same model.** Changing models means re-embedding the whole corpus.
+
+## Approximate nearest-neighbour (ANN) indexes
+
+Comparing a query against every vector (**exact** search) is fine up to tens or hundreds of thousands of vectors. Beyond that, indexes trade a little accuracy (**recall**) for large speed-ups.
+
+<Diagram
+  caption="HNSW in one picture: a layered graph. Search starts at a sparse top layer, moves greedily towards the query, then drops to denser layers to refine."
+  chart={`flowchart TB
+    subgraph L2["Layer 2 (few nodes, long links)"]
+      direction LR
+      a2((A)) --- d2((D))
+    end
+    subgraph L1["Layer 1"]
+      direction LR
+      a1((A)) --- b1((B)) --- d1((D)) --- e1((E))
+    end
+    subgraph L0["Layer 0 (all vectors, short links)"]
+      direction LR
+      a0((A)) --- b0((B)) --- c0((C)) --- d0((D)) --- e0((E)) --- f0((F))
+    end
+    L2 --> L1 --> L0`}
+/>
+
+| Index | How it works | Strengths | Weaknesses |
+|---|---|---|---|
+| **Flat (exact)** | compare with every vector | perfect recall, no build | slow at scale |
+| **HNSW** | layered proximity graph, greedy search | high recall, fast queries, incremental inserts | memory-hungry, slower builds |
+| **IVF** | cluster vectors, search only nearest clusters | lower memory, fast to build | recall depends on how many clusters you probe; needs training on data |
+| **Quantised (PQ, binary, int8)** | compress vectors | far less memory | some recall loss; often re-rank with full vectors |
+
+Tuning knobs (HNSW `m`, `ef_construction`, `ef_search`; IVF `lists`, `probes`) trade recall against latency. Measure **recall@k** against exact search on a sample when you tune.
+
+## Where to store vectors
+
+| Store | Good for |
+|---|---|
+| **pgvector** (Postgres, incl. RDS/Aurora) | you already run Postgres; up to tens of millions of vectors; joins and filters with your relational data; transactions |
+| **OpenSearch / Elasticsearch** | combined keyword (BM25) and vector search, aggregations, existing search clusters |
+| **Amazon S3 Vectors** | very large, cheap, infrequently queried vector sets stored in S3 |
+| **Dedicated vector databases** (Pinecone, Weaviate, Qdrant, Milvus) | large scale, managed ops, advanced filtering and multi-tenancy features |
+| **Redis, DynamoDB-adjacent, managed RAG services** (e.g. Bedrock Knowledge Bases) | low latency next to a cache, or no-code RAG pipelines |
+
+A common, sensible answer: **start with pgvector** if you have Postgres; move when scale, latency or features demand it.
+
+```sql
+-- pgvector: a chunks table with an HNSW index and a filtered query
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE chunks (
+  id          bigserial PRIMARY KEY,
+  tenant_id   uuid NOT NULL,
+  doc_id      uuid NOT NULL,
+  content     text NOT NULL,
+  embedding   vector(1024) NOT NULL,
+  embed_model text NOT NULL,
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX ON chunks (tenant_id);
+
+-- top 8 chunks for this tenant; <=> is cosine distance (smaller = closer)
+SELECT id, doc_id, content, 1 - (embedding <=> $1) AS similarity
+FROM chunks
+WHERE tenant_id = $2
+ORDER BY embedding <=> $1
+LIMIT 8;
+```
+
+## Filtering
+
+Real queries need filters: tenant, permissions, language, date, product. Two approaches:
+
+- **Pre-filtering** — restrict to matching vectors, then search. Correct, but can be slow or defeat the index if the filter is very selective.
+- **Post-filtering** — search, then drop non-matching results. Fast, but may return too few results.
+
+Good vector stores do filtered ANN search natively; with pgvector, enable **iterative index scans** (or partition per tenant) so selective filters still return enough results. **Never** rely on the model to ignore documents the user may not see — filter before retrieval. See [Advanced RAG](/ai/advanced-rag/).
+
+## Operations
+
+- **Re-embedding** when you change models: build a new index alongside, backfill, switch reads, then drop the old one.
+- **Updates and deletes**: when a document changes, delete its old chunks and insert new ones in one transaction.
+- **Memory sizing**: 10 million vectors × 1,024 dims × 4 bytes ≈ 40 GB before index overhead. Quantisation or shorter vectors cut this.
+- **Monitor** query latency, recall on a fixed test set, and index build times.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Mixing vectors from two embedding models in one index.
+- Choosing a dedicated vector database for 50,000 vectors when Postgres would do.
+- Filtering by tenant or permission after retrieval, or not at all.
+- Tuning an ANN index for speed without measuring recall.
+- Not storing the model name with vectors, so nobody knows what to re-embed.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does vector search work, and how would you choose where to store embeddings?">
+
+An embedding model turns text into a vector so that similar meanings point in similar directions; I embed every document chunk once and each query at request time, and rank chunks by cosine similarity to the query. Comparing against every vector is exact but slow at scale, so I'd use an approximate nearest-neighbour index, usually HNSW, a layered graph that's searched greedily from coarse to fine. It gives high recall and fast queries at the cost of memory, and I'd tune it by measuring recall@k against exact search on a sample. For storage, if we already run Postgres I'd start with pgvector: it handles millions of vectors, keeps chunks next to tenant and permission data, and lets me filter in the same query. If we need combined keyword and vector search at scale I'd use OpenSearch, and for very large, cold sets S3 Vectors or a dedicated vector database. Every vector stores its model name, filters for tenant and permissions apply before results reach the model, and changing embedding models means a full re-embed into a new index, then a switch-over.
+
+<Fragment slot="deeper">
+
+- **HNSW or IVF?** HNSW for recall and incremental inserts; IVF when memory is tight and the data is fairly static.
+- **Why does filtering matter so much?** Access control and relevance; post-filtering can silently return too few results.
+- **What's recall@k?** The share of truly nearest vectors that appear in the top k results.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Embedding", "A vector representing the meaning of a text, produced by an embedding model."],
+  ["Cosine similarity", "A measure of how closely two vectors point in the same direction."],
+  ["ANN index", "Approximate nearest-neighbour index trading a little accuracy for speed."],
+  ["HNSW", "A layered graph index for fast approximate vector search."],
+  ["IVF", "An index that clusters vectors and searches only the nearest clusters."],
+  ["pgvector", "A Postgres extension for storing and searching vectors."],
+  ["Quantisation", "Compressing vectors to use less memory, with some loss of accuracy."],
+]} />

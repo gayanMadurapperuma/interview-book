@@ -1,0 +1,143 @@
+---
+title: Prompt engineering that holds up
+part: Prompts & context
+order: 8
+level: core
+summary: Writing instructions as if for a capable new colleague, system versus user content, examples, structure with tags, asking for reasoning, what not to do with modern models, prompt templates and versioning, and treating prompts as code with tests.
+---
+
+A **prompt** is everything you tell the model about the task: its role, the goal, the rules, the format, examples, and the input. Prompt engineering is less about magic phrases than **clear technical writing**: modern models are capable and literal, so the best prompts read like a good brief to a smart new colleague who knows nothing about your company. In production, prompts are code: versioned, reviewed, tested against evals, and deployed.
+
+<Analogy>
+  Briefing a skilled contractor on their first day. "Fix the website" gets you something, probably not what you wanted. "Our checkout page times out for customers in Brazil; here's the error log; please find the cause, don't change the payment provider, and write up what you changed" gets you the job done. The contractor is just as skilled either way. The brief made the difference.
+</Analogy>
+
+## Why it matters
+
+Prompt quality is still the cheapest lever on output quality. Interviewers ask how you structure prompts, keep them maintainable, and know a change made things better rather than different.
+
+## Anatomy of a good prompt
+
+<Diagram
+  caption="What goes where. Stable instructions in the system prompt; per-request data in the user turn, clearly marked."
+  chart={`flowchart TB
+    subgraph SYS["System prompt (stable, cacheable)"]
+      direction TB
+      R["Role and audience<br/>who the model is, who it serves"]
+      G["Goal and success criteria<br/>what a good answer achieves"]
+      RU["Rules and boundaries<br/>what to do, what never to do, and why"]
+      F["Output format<br/>length, structure, schema"]
+      EX["Examples<br/>2–5 varied, realistic"]
+    end
+    subgraph USR["User turn (per request)"]
+      direction TB
+      D["Data in tags<br/>documents · records · the user's message"]
+      Q["The specific question or task"]
+    end
+    SYS --> USR`}
+/>
+
+1. **Role and context** — who the model is acting as, for whom, and the background it can't know ("Acme sells accounting software to small businesses in the UK").
+2. **The goal** — what a good result achieves, not just the action ("help the user fix the problem themselves; escalate only if they can't").
+3. **Rules with reasons** — "Don't quote prices, because they vary by contract; link to the pricing page instead." Reasons let the model generalise to cases you didn't list.
+4. **Format** — length, tone, headings or not, a schema for machine-read output.
+5. **Examples** — a few realistic input/output pairs, varied so the model doesn't copy one pattern.
+6. **The input** — clearly separated from instructions.
+
+## Structure with tags
+
+Wrap distinct pieces of input in clearly named tags so the model knows what's an instruction and what's data:
+
+```ts
+const system = `You are the support assistant for Acme Books, an accounting app for small UK businesses.
+
+Goal: help the customer solve their problem in the product. If you can't, say so and offer to open a ticket.
+
+Rules:
+- Answer only from the help-centre articles provided in <articles>. If they don't cover it, say you're not sure.
+  (Our product changes often; your general knowledge may be out of date.)
+- Never ask for passwords or full card numbers. (We never need them, and asking teaches users bad habits.)
+- Keep answers under 150 words unless the user asks for detail.
+
+Format: plain text, short paragraphs, numbered steps for procedures.`;
+
+const user = `<articles>
+${articles.map((a) => `<article title="${a.title}" url="${a.url}">\n${a.body}\n</article>`).join('\n')}
+</articles>
+
+<customer_message>
+${message}
+</customer_message>`;
+```
+
+Tags also help against **prompt injection**: text inside `<customer_message>` is data to answer, not instructions to follow (not a full defence on its own; see [Prompt injection](/ai/prompt-injection/)).
+
+## Examples (few-shot)
+
+- Use **2–5** examples covering different cases, including a tricky one and one where the right answer is "I don't know" or a refusal.
+- Make them **realistic**: real messages (anonymised), not toy ones.
+- Wrap them in tags (`<example>`), and say they're illustrations, so the model doesn't copy their specifics.
+- If the model starts copying an example too closely, vary them or describe the pattern instead.
+
+## Reasoning
+
+For multi-step problems, models do better when they reason before answering. Reasoning models do this internally — raise the **effort** setting rather than writing "think step by step". With non-reasoning or low-effort calls, you can ask for brief reasoning in a field before the answer, and strip it before showing users.
+
+## What to avoid with modern models
+
+- **SHOUTING and absolute words** ("CRITICAL", "NEVER EVER"). Modern models follow instructions closely; heavy emphasis makes them over-apply a rule everywhere. State it once, calmly, with a reason.
+- **Negative-only instructions** ("don't use markdown"). Say what to do instead ("write in plain paragraphs").
+- **Contradictions** that accumulate as prompts grow: "be concise" in one place, "be thorough" in another. Review prompts like code.
+- **Prefilling or format hacks** from older models — use structured outputs instead.
+- **Instructions for problems you don't have.** Each rule is something the model must weigh; remove rules that no eval shows are needed.
+
+## Prompts as code
+
+```text
+prompts/
+  support-answer/
+    v7.system.md          ← the template, reviewed in PRs
+    v7.examples.md
+    eval.yaml              ← dataset + graders that must pass before deploy
+```
+
+- **Version** prompts in Git, next to the code that uses them. Log the prompt version with every call.
+- **Templates** with named variables, not string concatenation spread across files.
+- **Keep the stable part first** so it can be cached ([Cost and latency](/ai/cost-and-latency/)): no timestamps or user IDs at the top.
+- **Test every change** against an eval set before deploying ([Iterating safely](/ai/iterating-safely/)). A prompt change that fixes one complaint often breaks something else.
+- **Separate concerns**: one prompt per task. A single prompt that classifies, answers, translates and formats is hard to evaluate and hard to change.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Vague goals ("be helpful") with no success criteria or context about the product.
+- Rules without reasons, applied too broadly or too narrowly.
+- Mixing instructions and untrusted data with no separation.
+- Editing prompts in production by hand, with no version history or eval run.
+- Ever-growing prompts full of conflicting patches for past incidents.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you write and maintain prompts for a production feature?">
+
+I write the system prompt like a brief for a capable new colleague: the role and the audience, background the model can't know, the goal and what success looks like, rules with the reason behind each, and the output format. A few realistic, varied examples go in tags, including an "I don't know" case. Per-request data, such as retrieved documents and the user's message, goes in the user turn inside clearly named tags so it reads as data, not instructions. With reasoning models I tune effort instead of writing "think step by step", and I avoid shouting and absolute wording, because current models follow instructions literally and over-apply emphasis. Prompts live in Git as versioned templates, with the stable part first so it can be cached, and every call logs the prompt version. No prompt change ships without running the eval set for that feature, because fixing one complaint often breaks other cases. I keep one prompt per task and remove rules no eval shows we need.
+
+<Fragment slot="deeper">
+
+- **Where does the user's data go?** In the user turn, inside tags, after the instructions.
+- **How many examples?** Two to five, varied and realistic; more if the format is unusual.
+- **How do you know a prompt change helped?** Run the eval set before and after and compare, not a handful of manual tries.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Prompt", "All instructions, context, examples and input given to the model for a task."],
+  ["System prompt", "Stable instructions that apply across the conversation."],
+  ["Few-shot examples", "Sample inputs and outputs included in the prompt to show the expected behaviour."],
+  ["Prompt template", "A versioned prompt with named variables filled in per request."],
+  ["Prompt versioning", "Tracking prompt changes in source control and logging which version served each call."],
+]} />

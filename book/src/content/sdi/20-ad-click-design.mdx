@@ -1,0 +1,103 @@
+---
+title: "Ad-click aggregator: API, data model and high-level design"
+part: Ad-click aggregator
+order: 20
+level: core
+summary: The click redirect endpoint and the query API, signed click URLs, the raw event schema and aggregate tables, choosing an OLAP store, and the high-level design built up from capture to stream aggregation to queries and billing.
+---
+
+The design has three stages joined by a log: **capture** (a fast, stateless click endpoint), **aggregate** (stream processing by event time), and **serve** (an analytical store built for time-series queries) — plus a **batch path** over raw data that keeps billing exact.
+
+## API
+
+```text
+GET  /c/{clickToken}          → 302 Location: advertiser URL   (logs the click)
+     clickToken = signed { adId, impressionId, clickId, ts } — prevents tampering, carries a unique id
+
+GET  /ads/{adId}/clicks?from=&to=&granularity=minute|hour|day&groupBy=country,device
+     → [{ windowStart, count, dims... }], provisional: true|false
+GET  /campaigns/{id}/clicks?…  → same, rolled up across the campaign's ads
+GET  /billing/{advertiserId}/daily?date=   → final counts per ad (from the batch path)
+```
+
+- The click URL is generated at **ad-serving time** with a **unique click ID** and an HMAC signature, so we can dedupe retries and reject forged clicks.
+- The redirect target comes from the signed token or a cached ad lookup — **never** an open redirect from a query parameter.
+- Query responses say whether numbers are **provisional** (stream) or **final** (batch).
+
+## Data model
+
+```text
+raw_clicks   (Kafka topic → Parquet in S3)
+  click_id, ad_id, campaign_id, impression_id, event_ts, received_ts,
+  device_hash, ip_hash, country, user_agent, signature_valid
+  -- partitioned in the lake by event_date / hour
+
+click_agg_minute   (OLAP: ClickHouse / Druid / Pinot)
+  ad_id, window_start, country, device_type, clicks, is_final
+  -- sorted by (ad_id, window_start); rollups to hour and day
+
+billing_daily   (relational / warehouse)
+  advertiser_id, ad_id, date, billable_clicks, invalid_clicks, run_id
+```
+
+**Why an OLAP store?** Queries are "sum clicks for these ads over this time range grouped by a few dimensions" across billions of rows: column stores with time-partitioning and pre-aggregation (ClickHouse, Apache Druid, Apache Pinot, or Redshift/BigQuery for less latency-sensitive use) answer them in milliseconds and ingest streams directly. A row store would need an index per query shape and struggle with the write rate.
+
+## High-level design
+
+<Diagram
+  caption="The ad-click aggregator, built up stage by stage."
+  chart={`flowchart LR
+    U["User click"] --> LB["Load balancer"]
+    LB --> CS["Click service<br/>stateless, many nodes"]
+    CS -- "302" --> ADV["Advertiser site"]
+    CS --> K[("Kafka: clicks<br/>partitioned by ad_id")]
+    K --> FL["Flink<br/>dedupe · fraud · 1-min windows"]
+    FL --> OL[("OLAP store<br/>ClickHouse / Druid / Pinot")]
+    QS["Query service<br/>+ cache"] --> OL
+    DASH["Advertiser dashboard"] --> QS
+    K --> S3[("S3 lake<br/>raw Parquet")]
+    S3 --> SP["Spark daily recount"]
+    SP --> BILL[("Billing totals")]
+    SP -. "reconcile" .-> OL`}
+  steps={[
+    { nodes: ["U", "LB", "CS", "ADV"], text: "**Capture**: the click service validates the signed token, produces the event, and **redirects** — the user never waits for aggregation." },
+    { nodes: ["CS", "K"], text: "Events go to **Kafka**, partitioned by ad ID so each ad's clicks are processed together. Produce with acks from replicas before redirecting (or buffer locally and retry)." },
+    { nodes: ["FL"], text: "**Aggregate**: Flink deduplicates by click ID, filters invalid clicks, and counts per ad per event-time minute with watermarks." },
+    { nodes: ["FL", "OL"], text: "Results are written to the **OLAP store** — upserts per (ad, minute), so re-emitted windows overwrite rather than double-count." },
+    { nodes: ["QS", "DASH"], text: "**Serve**: a query service reads the OLAP store, with caching for popular dashboards." },
+    { nodes: ["S3", "SP", "BILL"], text: "**Correct path**: raw clicks are archived to the lake; a daily Spark job recounts with full dedup and fraud models, producing final **billing** numbers." },
+    { nodes: ["SP", "OL"], text: "**Reconcile**: final counts replace provisional ones in the OLAP store, so dashboards and invoices agree." },
+  ]}
+/>
+
+### Walking through one click
+
+<Diagram
+  sequence
+  caption="One click, from tap to dashboard."
+  chart={`sequenceDiagram
+    participant U as User
+    participant C as Click service
+    participant K as Kafka
+    participant F as Flink
+    participant O as OLAP store
+    U->>C: GET /c/{token}
+    C->>K: produce click (key = ad_id)
+    K-->>C: ack (replicated)
+    C-->>U: 302 → advertiser
+    K->>F: click event
+    F->>F: dedupe click_id, assign to minute window
+    F->>O: upsert (ad, 12:04) count = 1,532
+    Note over O: dashboard query sees it within ~1 min`}
+  notes={[
+    "The user taps the ad; the browser requests our click URL.",
+    "The click service verifies the signature and produces the event, keyed by ad ID.",
+    "Kafka acknowledges once replicas have it; the click is now durable.",
+    "Only then is the user redirected. Total added latency: a few milliseconds.",
+    "Flink consumes the event from the ad's partition.",
+    "It checks the click ID against recent IDs (keyed state) and adds it to the window for its event-time minute.",
+    "When the watermark passes the window end, the count is written as an upsert for that ad and minute.",
+  ]}
+/>
+
+All functional requirements are met. The deep dives: **exactly-once-enough counting**, **windows, watermarks and late data**, **hot ads**, **top-K**, and **Lambda versus Kappa** — [next](/sdi/ad-click-deep-dives/).

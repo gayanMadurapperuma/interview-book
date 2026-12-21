@@ -1,0 +1,127 @@
+---
+title: What an AI engineer does
+part: Foundations
+order: 1
+level: foundation
+summary: The difference between training models and building with them, what an AI engineer owns day to day, why it's mostly backend engineering with a probabilistic component, and a map of this volume.
+---
+
+An **AI engineer** builds products on top of models someone else trained. They don't design neural networks or run training clusters; they take a large language model (LLM) behind an API, give it the right context and tools, wrap it in normal software (APIs, queues, databases, auth), and make it **reliable, measurable, safe and affordable**. For a backend engineer, it's the same job with one new kind of component: one that's powerful, slow, expensive per call, and sometimes wrong.
+
+<Analogy>
+  A restaurant that buys in a brilliant but unpredictable chef. You didn't train the chef, and you can't open their head to see how they cook. Your job is everything around them: what ingredients reach their station (**context**), which tools they can use (**tools**), the recipe cards you give them (**prompts**), the tasting before plates go out (**evals and guardrails**), the cost of each dish, and what happens when the chef is off sick (**fallbacks**). The restaurant's reputation depends on that system, not just on the chef.
+</Analogy>
+
+## Why it matters
+
+Since 2024, most backend teams have shipped at least one LLM feature, and "AI engineer" has become a common title. Interviewers want to know whether you can turn a demo into a production system: how you'd ground answers in real data, measure quality, control cost, and stop the model being turned against you.
+
+## Three different jobs
+
+| | ML / research engineer | AI engineer | Backend engineer on an AI team |
+|---|---|---|---|
+| Builds | models: architectures, training, fine-tuning | products on top of models | the services around the AI features |
+| Works with | datasets, GPUs, PyTorch, training runs | model APIs, prompts, retrieval, tools, evals | APIs, queues, databases, auth, infra |
+| Measures | loss, benchmark scores | task success, cost, latency, safety on *your* data | uptime, latency, correctness |
+| Typical question | "How do we make the model better at X?" | "How do we make the product good at X with this model?" | "How do we run it at scale?" |
+
+In practice the last two overlap heavily. This volume is about that overlap: everything except training models.
+
+## What the work looks like
+
+<Diagram
+  caption="The AI engineer's system. The model is one box; everything around it is ordinary software you design, test and operate."
+  chart={`flowchart LR
+    U["User / upstream system"] --> API["Your API<br/>auth · rate limits · validation"]
+    API --> CTX["Context builder<br/>prompt · retrieved docs · history · tools"]
+    CTX --> M["Model API<br/>(LLM)"]
+    M --> OUT["Output handling<br/>parse · validate · guardrails"]
+    OUT --> U
+    M <--> T["Tools<br/>your APIs · DBs · search"]
+    OUT -.-> OBS["Tracing · evals · cost metrics"]
+    CTX -.-> OBS`}
+  steps={[
+    { nodes: ["U", "API"], text: "Requests come through a normal **API** with auth, rate limits and validation. Nothing about AI changes this." },
+    { nodes: ["CTX"], text: "The **context builder** decides what the model sees: instructions, the user's data, retrieved documents, conversation history and available tools. Most quality comes from here." },
+    { nodes: ["M"], text: "The **model** is called over HTTP. It's slow (seconds), billed per token, rate-limited, and probabilistic." },
+    { nodes: ["M", "T"], text: "The model can ask to call **tools**: your functions and APIs. Your code runs them and returns the results." },
+    { nodes: ["OUT"], text: "**Output handling** parses and validates the answer, applies guardrails, and decides what reaches the user." },
+    { nodes: ["OBS"], text: "Everything is **traced and measured**: what context was sent, what came back, how good it was, and what it cost." },
+  ]}
+/>
+
+What an AI engineer owns:
+
+- **Context** — prompts, retrieval (RAG), conversation memory, tool definitions.
+- **Integration** — calling model APIs correctly: streaming, structured outputs, retries, timeouts, fallbacks.
+- **Quality** — evals that tell you whether a change made things better or worse.
+- **Cost and latency** — caching, model choice, batching, routing.
+- **Safety** — prompt injection, data leakage, permissions on tools, guardrails.
+- **Operations** — tracing, monitoring, incident response for a component that fails *quietly*.
+
+## How it differs from normal backend work
+
+| Normal backend | With an LLM in the loop |
+|---|---|
+| Same input, same output | Same input, possibly different output |
+| Unit tests prove correctness | **Evals** estimate quality on a dataset |
+| Bugs are exceptions and wrong values | Bugs are plausible, confident, wrong answers |
+| Milliseconds per call | Seconds per call; stream to hide it |
+| Cost per request ≈ zero | Cost per request is real and grows with context size |
+| Input is data | Input can contain **instructions** (prompt injection) |
+
+The engineering habits that matter most follow from that table: measure instead of assume, validate every output, budget every call, and never give the model more authority than the user it's acting for.
+
+## A map of this volume
+
+1. **Foundations** — how LLMs work and how to choose one.
+2. **Talking to models** — APIs, streaming, structured outputs, files and images.
+3. **Prompts & context** — writing instructions and deciding what goes into the context window.
+4. **Retrieval** — embeddings, vector search and RAG, done properly.
+5. **Tools & agents** — tool calling, workflows, the agent loop, MCP and multi-agent systems.
+6. **Evals** — measuring quality and changing things safely.
+7. **Production** — cost, latency, reliability, observability and self-hosting.
+8. **Safety & security** — prompt injection, guardrails, privacy and compliance.
+9. **Case studies** — three systems built end to end.
+
+Code examples use **TypeScript on Node** with the Anthropic SDK; the concepts apply to any provider, and chapters note where OpenAI, Google or Amazon Bedrock differ.
+
+<Callout type="note" title="Check before you quote">
+  Model names, prices, context sizes and API features change every few months. This volume marks fast-moving facts in boxes like this one. Learn the concepts; look up the current numbers before an interview or a design review.
+</Callout>
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Treating the model as the whole product, and the surrounding system as glue.
+- Judging quality by trying five prompts by hand instead of building an eval set.
+- Shipping a demo without timeouts, fallbacks, cost limits or output validation.
+- Giving the model tools or data access the user themselves shouldn't have.
+- Reaching for fine-tuning or a custom model before trying better context and prompts.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What does an AI engineer do, and how is it different from a machine learning engineer?">
+
+A machine learning engineer builds and trains models; an AI engineer builds products on top of models that already exist, usually large language models behind an API. Most of my work is ordinary backend engineering around one unusual component. I decide what context the model gets: instructions, retrieved documents, conversation history and the tools it can call. I integrate it properly, with streaming, structured outputs, retries, timeouts and fallbacks. And because the model is probabilistic, I measure quality with evals on a representative dataset rather than unit tests, and track cost and latency per request. I also own safety: treating user and document content as untrusted, limiting what tools the model can use, and validating outputs. The goal is a feature that is reliably good, affordable and safe, not just an impressive demo.
+
+<Fragment slot="deeper">
+
+- **When would you fine-tune?** Rarely first. Better prompts, retrieval and examples usually close the gap more cheaply; fine-tuning helps for narrow formats, style or latency on a small model.
+- **What's the hardest part in production?** Measuring quality, since failures are plausible answers, not exceptions.
+- **What stays the same as normal backend work?** Auth, rate limits, idempotency, queues, observability, and treating input as untrusted.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["AI engineer", "An engineer who builds products on top of existing models rather than training them."],
+  ["LLM", "Large language model: a model trained to predict text, used for generation, reasoning and tool use."],
+  ["Context", "Everything the model sees in one request: instructions, data, history and tool definitions."],
+  ["Eval", "A repeatable measurement of output quality on a dataset."],
+  ["Guardrail", "A check that blocks or modifies unsafe or invalid model input or output."],
+  ["Prompt injection", "Instructions hidden in untrusted content that try to take control of the model."],
+]} />

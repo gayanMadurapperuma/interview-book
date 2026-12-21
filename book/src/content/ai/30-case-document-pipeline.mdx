@@ -1,0 +1,131 @@
+---
+title: "Case study: a document-processing pipeline"
+part: Case studies
+order: 30
+level: advanced
+summary: Extracting structured data from 200,000 supplier invoices a month — upload to S3, a Step Functions pipeline, classification and schema-constrained extraction with multimodal input, validation against business rules, batch processing for cost, human review for low confidence, and accuracy measurement.
+---
+
+A logistics company receives about **200,000 supplier invoices a month** as PDFs and photos, in a dozen languages and hundreds of layouts. A team of clerks keys them into the ERP: supplier, invoice number, dates, line items, VAT, totals. The goal: **extract structured data automatically**, validate it against purchase orders, post clean invoices straight through, and send only uncertain ones to a person — cutting manual work by most of it while keeping error rates **at or below** the clerks' own.
+
+## Requirements
+
+- **Throughput**: ~7,000 documents a day, peaks at month end; results within 4 hours (not real time).
+- **Accuracy**: field-level accuracy ≥ 98% on posted invoices; zero duplicate payments.
+- **Auditability**: every extracted field traceable to the page it came from; every human correction recorded.
+- **Data**: invoices contain supplier bank details — encrypted at rest, processed in the EU region, minimal retention at the model provider.
+
+## Architecture
+
+<Diagram
+  caption="The pipeline on AWS. Step Functions orchestrates classification, extraction, validation and routing; low-confidence documents go to a review UI."
+  chart={`architecture-beta
+    group pipe(cloud)[Invoice pipeline]
+    service s3(aws:s3)[Uploaded invoices] in pipe
+    service trig(aws:lambda)[Intake trigger] in pipe
+    service sfn(aws:step-functions)[Pipeline workflow] in pipe
+    junction j1 in pipe
+    junction j2 in pipe
+    service llm(cloud)[Model API batch + real time] in pipe
+    service db(aws:aurora)[Invoices + audit] in pipe
+    service ui(aws:ecs)[Review UI] in pipe
+
+    s3:R --> L:trig
+    trig:R --> L:sfn
+    sfn:R -- L:j1
+    j1:R --> L:llm
+    j1:B -- T:j2
+    j2:R --> L:db
+    db:R --> L:ui`}
+/>
+
+Stages, each a step in the workflow:
+
+1. **Intake** — files land in S3 (email ingestion, supplier portal, scanner). A Lambda computes a content hash (**duplicate detection**), checks type and size, and starts a workflow execution.
+2. **Pre-processing** — convert images to a sensible resolution, split multi-invoice PDFs, detect language.
+3. **Classify** — a small, cheap model decides: invoice, credit note, statement, or not-an-invoice (marketing, reminders). Non-invoices are filed, not extracted.
+4. **Extract** — a strong model reads the document (PDF or images directly, with citations) and fills a strict schema.
+5. **Validate** — code checks business rules and cross-references the ERP.
+6. **Route** — auto-post, or send to human review with the issues highlighted.
+
+## Extraction
+
+```ts
+const Invoice = z.object({
+  supplier_name: z.string(),
+  supplier_vat_id: z.string().nullable().describe('As printed; null if absent'),
+  invoice_number: z.string(),
+  invoice_date: z.string().describe('ISO 8601 date'),
+  due_date: z.string().nullable(),
+  currency: z.string().describe('ISO 4217 code, e.g. EUR'),
+  po_number: z.string().nullable(),
+  lines: z.array(z.object({
+    description: z.string(),
+    quantity: z.number().nullable(),
+    unit_price_minor: z.number().int().nullable().describe('In minor units (cents)'),
+    amount_minor: z.number().int(),
+  })),
+  net_total_minor: z.number().int(),
+  vat_total_minor: z.number().int(),
+  gross_total_minor: z.number().int(),
+  uncertain_fields: z.array(z.string()).describe('Fields that were hard to read or ambiguous'),
+});
+```
+
+- **Amounts in minor units** as integers — no floating-point surprises.
+- **Nullable fields and `uncertain_fields`** let the model say "can't tell" instead of guessing.
+- **Citations** link key fields (totals, invoice number, bank details) to the page and region they came from, shown in the review UI.
+- **Bank details are not extracted by the model at all** — they're matched against the supplier master data; a mismatch is a fraud signal routed to a specialist team.
+
+## Validation in code
+
+The schema guarantees shape; code checks truth:
+
+- Line amounts sum to net total; net + VAT = gross (within rounding); VAT rate plausible for the supplier's country.
+- Supplier exists in the master data (fuzzy match on name + exact on VAT ID).
+- PO exists, is open, belongs to that supplier, and the amounts fit the remaining PO value (**three-way match** with goods received where applicable).
+- **Duplicate check** on supplier + invoice number + amount, in addition to the file hash.
+- Dates sensible (not in the future, not years old).
+
+Any failure, or any field in `uncertain_fields`, routes to review with the specific issue.
+
+## Batch versus real time
+
+Month-end peaks and a 4-hour SLA make this ideal for the **batch API**: the workflow accumulates documents and submits batches every 30 minutes at about half the real-time price, with the stable instructions and schema as a cached prefix. Urgent documents (flagged by suppliers or finance) use the real-time API. Per document, cost is a few cents; at 200,000 a month that's a small fraction of the clerks' time it replaces.
+
+## Human review
+
+The review UI shows the document beside the extracted fields, with cited regions highlighted and failing checks in red. Reviewers correct fields and approve. Every correction is stored as `(document, field, model value, human value)`:
+
+- These corrections become **eval cases** and reveal systematic issues (a supplier whose layout always confuses the model; a language with poor accuracy).
+- Supplier-specific hints (e.g. "this supplier's 'Ref' field is the PO number") are stored per supplier and added to the prompt for that supplier.
+
+## Measuring accuracy
+
+- **Gold set**: 1,500 invoices double-keyed by clerks, stratified by language, supplier size and document quality.
+- **Field-level accuracy** per field and slice, with exact match for IDs and amounts, normalised match for names and dates.
+- **Straight-through rate**: share auto-posted, and the **error rate among auto-posted** invoices measured by weekly audits of a random sample — the number finance actually cares about.
+- Thresholds for auto-posting are set per field from this data, then tightened or relaxed as evidence accumulates.
+
+Results after rollout: 78% of invoices auto-posted with a measured error rate below the manual baseline; review time per remaining invoice roughly halved because fields were pre-filled and issues pointed out.
+
+<Callout type="tip" title="Patterns used">
+
+[Structured outputs](/ai/structured-outputs/) · [Multimodal input](/ai/multimodal-input/) · [Workflows versus agents](/ai/workflows-and-agents/) · [Cost and latency](/ai/cost-and-latency/) · [Why evals](/ai/why-evals/) · [Guardrails and privacy](/ai/guardrails-and-privacy/)
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a system that extracts data from hundreds of thousands of invoices a month using LLMs.">
+
+It's a workflow, not an agent. Files land in S3, a trigger hashes them for duplicate detection and starts a Step Functions execution. A cheap model classifies the document; for invoices, a strong model reads the PDF or images directly and fills a strict schema with amounts as integers in minor units, nullable fields, a list of uncertain fields, and citations to the page for key values. Bank details aren't trusted from extraction at all; they come from supplier master data. Code then validates: lines sum to totals, VAT is plausible, supplier and PO exist, the three-way match holds, and there's no duplicate. Clean invoices auto-post; anything failing or uncertain goes to a review UI showing the document with cited regions and the failing checks. Because the SLA is hours, most documents go through the batch API with a cached prompt prefix at about half price. Accuracy is measured against a double-keyed gold set per field and slice, plus random audits of auto-posted invoices, and every human correction becomes an eval case or a supplier-specific hint.
+
+<Fragment slot="deeper">
+
+- **Why not an agent?** The steps are known and fixed; a workflow is cheaper, faster and easier to audit.
+- **Why integers for money?** To avoid floating-point rounding errors.
+- **What sets the auto-post threshold?** Measured error rates per field and slice from the gold set and audits.
+
+</Fragment>
+</InterviewAnswer>

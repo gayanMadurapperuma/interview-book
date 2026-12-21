@@ -1,0 +1,104 @@
+---
+title: "Uber: deep dives"
+part: Uber
+order: 9
+level: advanced
+summary: Geospatial indexing compared — geohash, quadtrees, Google S2 and Uber's H3 hexagons — ingesting half a million location updates a second, matching without double assignment, ETA-based ranking, and surge pricing computed from supply and demand per cell.
+---
+
+The hard parts of ride hailing are all about **space and time**: indexing millions of points that move every few seconds, finding the nearest ones fast, and assigning them without conflicts. These deep dives are the core of the geospatial pattern.
+
+## Deep dive 1: indexing locations
+
+"Find available drivers within 3 km" can't scan two million rows. Options:
+
+| Index | How it works | Strengths | Weaknesses |
+|---|---|---|---|
+| Lat/lng B-tree columns | range query on latitude and longitude | trivial | two-dimensional ranges are inefficient; slow at scale |
+| **Geohash** | encode lat/lng into a string; nearby points share prefixes; search the cell + 8 neighbours | simple; works in any key-value store and Redis GEO | cells are rectangles of uneven size; edge effects need neighbour cells |
+| **Quadtree** | recursively split space into 4 until each cell holds ≤ K points | adapts to density (fine cells downtown) | in-memory tree; rebalancing as points move; harder to shard |
+| **S2 (Google)** | sphere projected onto a cube, Hilbert-curve cell IDs | uniform cells on a sphere; great region coverings | more complex |
+| **H3 (Uber)** | hierarchical **hexagons** at 16 resolutions | every neighbour is the same distance away; great for aggregating supply/demand per cell | approximate cell boundaries across resolutions |
+| PostGIS / OpenSearch geo | R-tree / BKD spatial indexes | rich queries (polygons, distances) | heavy for 500k updates/s of moving points |
+
+<Diagram
+  caption="Grid-based lookup: map the pickup to a cell, then search that cell and its neighbours — the idea behind geohash, S2 and H3."
+  chart={`flowchart TB
+    subgraph RING["Search ring around pickup cell"]
+      direction LR
+      n1["cell"] --- n2["cell"] --- n3["cell"]
+      n4["cell"] --- P(("pickup cell")) --- n5["cell"]
+      n6["cell"] --- n7["cell"] --- n8["cell"]
+    end
+    Q["Pickup lat/lng"] --> CID["cell id = h3(lat, lng, res 9)"]
+    CID --> RING
+    RING --> C["Drivers in these cells<br/>→ filter by real distance + availability"]`}
+/>
+
+A strong answer for moving points: **a cell-based index in memory**. Each driver's ping computes its cell ID (geohash or H3 at roughly 200–500 m resolution); the index maps `cell → set of driver IDs` plus `driver → {lat, lng, cell, status, ts}`. A query takes the pickup's cell and its ring of neighbours (k-ring), collects drivers, filters by exact distance, availability and freshness, and widens the ring if too few are found. Redis GEO (geohash in a sorted set) is a fine off-the-shelf version; at Uber's scale it's a custom sharded in-memory service.
+
+Moving a driver between cells is a remove + add; stale entries are dropped if their timestamp is older than ~30 s (drivers who lost signal).
+
+## Deep dive 2: ingesting 500k pings per second
+
+<Diagram
+  caption="The location pipeline. The hot path only updates in-memory state; everything else is asynchronous."
+  chart={`flowchart LR
+    D["Driver apps<br/>ping every 4 s"] --> CG["Connection gateways<br/>stateful, many nodes"]
+    CG --> LS["Location service<br/>sharded by city / cell"]
+    LS --> GEO[("Geo index shard<br/>in memory + replica")]
+    CG --> K[("Kafka: driver-locations<br/>partitioned by driver id")]
+    K --> TRK["Trip tracking<br/>relay to riders"]
+    K --> ETA["ETA / traffic models"]
+    K --> S3[("S3 history")]`}
+  steps={[
+    { nodes: ["D", "CG"], text: "Pings arrive over long-lived connections spread across many **connection gateway** nodes." },
+    { nodes: ["LS", "GEO"], text: "The **location service** updates the geo index shard for that city or cell range. In memory, replicated; losing it costs a few seconds of pings, which drivers resend anyway." },
+    { nodes: ["K"], text: "Every ping also goes to **Kafka**, partitioned by driver ID so each driver's pings stay ordered." },
+    { nodes: ["TRK", "ETA", "S3"], text: "Consumers relay positions to riders during trips, feed traffic and ETA models, and archive history — none of them slow down the hot path." },
+  ]}
+/>
+
+Techniques that matter:
+
+- **Shard by geography** (city, or ranges of cell IDs). Most queries are local; very dense cities get more shards.
+- **Don't persist every ping synchronously** to a database — latest-position state in memory, history via the log.
+- **Adaptive ping rates**: more often during trips, less often when idle or stationary.
+- **Drop stale or out-of-order pings** using the device timestamp and a sequence number.
+
+## Deep dive 3: matching without double assignment
+
+Two riders near each other can both pick the same "best" driver at the same moment.
+
+- **Soft-lock the driver while offering**: `SET driver:{id}:offer {tripId} NX PX 12000` in Redis. Only one matcher can offer a driver at a time; the lock expires if the driver doesn't respond. The next match skips locked drivers.
+- **Hard guarantee in the database at acceptance**: one transaction (or two conditional writes) that sets `trip.driver_id` **where unassigned** and `driver.status = 'on_trip'` **where available**. If either fails, the accept returns 409.
+- **Single matcher per area**: an alternative design where one matching worker owns each city (or cell group), so it never races with itself; it can also batch — collect requests over 1–2 seconds and solve the assignment as a whole (better global ETAs than greedy nearest-first).
+
+| Approach | Pros | Cons |
+|---|---|---|
+| Greedy, per request, with locks | simple, low latency | locally optimal; lock contention in dense areas |
+| **Batched matching per area** | better overall pickup times; no races within the area | adds 1–2 s of latency; a partitioned, stateful worker |
+
+## Deep dive 4: ranking by ETA
+
+Straight-line distance is misleading (rivers, one-way streets). Rank the top N geographic candidates by **road ETA** from the routing service (graph search over road segments with live traffic, often precomputed with contraction hierarchies). Also weigh driver heading (already driving towards the pickup), acceptance likelihood, and fairness of trip distribution.
+
+## Deep dive 5: surge pricing
+
+<Diagram
+  caption="Surge pricing from supply and demand per hexagon, computed in a stream processor."
+  chart={`flowchart LR
+    REQ["Ride requests<br/>(demand)"] --> K[("Kafka")]
+    LOC["Available drivers<br/>(supply)"] --> K
+    K --> F["Flink<br/>per H3 cell, 1-min windows"]
+    F --> M["Multiplier model<br/>demand ÷ supply, smoothed"]
+    M --> RC[("Redis: cell → multiplier<br/>TTL 2 min")]
+    RC --> FS["Fare service"]`}
+/>
+
+- Aggregate **requests** and **available drivers** per H3 cell in sliding windows.
+- Compute a **multiplier** from the ratio, smoothed over time and across neighbouring cells so prices don't jump between adjacent streets.
+- Store `cell → multiplier` with a TTL; the fare service reads it when quoting. The **quoted estimate is locked** for the rider via `estimateId`.
+- Cap and audit multipliers (regulation and trust), and use the same signals to nudge drivers towards high-demand areas.
+
+Next: [failures, the interview script, and the variants](/sdi/uber-at-scale/).

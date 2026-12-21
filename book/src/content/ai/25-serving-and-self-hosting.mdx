@@ -1,0 +1,118 @@
+---
+title: Serving and self-hosting models
+part: Production
+order: 25
+level: advanced
+summary: When to run open-weight models yourself, what inference servers like vLLM do (batching, KV cache, paged attention), GPU memory and quantisation, throughput versus latency, managed hosting options, and the real cost comparison with APIs.
+---
+
+Most AI engineers call models through APIs. Sometimes you run them yourself: data must not leave your environment, volume is high and steady enough that GPUs are cheaper than per-token pricing, you need a fine-tuned or specialised open-weight model, or latency must be tightly controlled. **Self-hosting** means choosing a model, fitting it into GPU memory, running it on an **inference server** that batches requests efficiently, and operating that like any other stateful, expensive, scarce-resource service.
+
+<Analogy>
+  Taking a taxi versus owning a fleet. Taxis (APIs) cost more per trip but you pay only when you ride, and someone else handles the cars. Owning a fleet (self-hosting) is cheaper per trip only if the cars are busy most of the time — and you take on the garages, the maintenance, the drivers' rota and the cars sitting idle at night.
+</Analogy>
+
+## Why it matters
+
+"Would you self-host or use an API?" comes up in system design for privacy-sensitive or high-volume products. A credible answer knows what an inference server does, what drives GPU needs, and the true cost comparison.
+
+## When self-hosting makes sense
+
+| Reason | Notes |
+|---|---|
+| Data residency / privacy | data never leaves your VPC or on-prem — though cloud platforms and zero-retention API agreements often satisfy this too |
+| High, steady volume | GPUs kept busy around the clock can beat per-token prices for smaller models |
+| Specialised models | fine-tuned open-weight models, embedding or reranking models, small task-specific models |
+| Latency control | co-located, dedicated capacity, no shared queues |
+| Offline / edge | no internet, on-device |
+
+Reasons that are usually **not** enough: "APIs are expensive" before measuring, or "we want control" without staff to operate GPUs.
+
+## What an inference server does
+
+Running a model efficiently is much more than loading weights. Inference servers such as **vLLM**, **SGLang**, **TensorRT-LLM** and **Hugging Face TGI** provide:
+
+- **Continuous batching** — new requests join the running batch as others finish, instead of waiting for a whole batch. Big throughput gains.
+- **KV cache management** — the attention state for each sequence is stored in GPU memory; **paged attention** allocates it in blocks like virtual memory, so many more concurrent sequences fit.
+- **Prefix caching** — reuse the KV cache for shared prompt prefixes (system prompts), like provider prompt caching.
+- **Speculative decoding** — a small draft model proposes several tokens; the large model verifies them in one pass. Faster generation with the same output distribution.
+- **Tensor and pipeline parallelism** — split a model too large for one GPU across several.
+- **An OpenAI-compatible HTTP API**, so your client code barely changes.
+
+<Diagram
+  caption="Self-hosted inference on Kubernetes: a gateway in front of GPU pods running an inference server."
+  chart={`flowchart LR
+    APP["Your services"] --> GW["Gateway<br/>auth · rate limits · routing"]
+    GW --> P1["GPU pod<br/>vLLM · model shard"]
+    GW --> P2["GPU pod<br/>vLLM · model shard"]
+    P1 --> W[("Model weights<br/>object storage / cache")]
+    P2 --> W
+    P1 -.-> MET["Metrics<br/>tokens/s · queue · KV cache use"]
+    P2 -.-> MET`}
+/>
+
+## GPU memory, roughly
+
+- **Weights**: parameters × bytes per parameter. A 70-billion-parameter model at 16-bit is ~140 GB; at 8-bit ~70 GB; at 4-bit ~35–40 GB.
+- **KV cache**: grows with context length × concurrent sequences; long contexts and high concurrency can need as much memory as the weights.
+- **Overhead**: activations, framework buffers.
+
+So a model's GPU needs depend as much on your **context length and concurrency** as on its size.
+
+## Quantisation
+
+Storing weights (and sometimes the KV cache) in fewer bits — 8-bit, 4-bit (formats like AWQ, GPTQ, GGUF, FP8) — cuts memory and often increases speed, with some quality loss that varies by model and task. **Evaluate on your tasks**; 8-bit is usually near-lossless, 4-bit more variable.
+
+## Throughput versus latency
+
+- Bigger batches → more tokens per second per GPU (cheaper) but higher latency per request.
+- Tune max concurrent sequences, max batch tokens and context limits per workload: interactive chat wants low latency; offline extraction wants throughput.
+- Scale on **queue depth and KV cache utilisation**, not CPU. GPU nodes take minutes to start and models take time to load — keep warm capacity for interactive traffic.
+
+## Managed middle grounds
+
+- **Serverless or dedicated open-model hosting** (Together, Fireworks, Groq, Baseten, Modal, Replicate, and others) — open-weight models via API, sometimes with dedicated capacity.
+- **Cloud platforms** — Amazon Bedrock (including custom model import), SageMaker endpoints, Google Vertex AI, Azure — managed endpoints in your cloud account and region.
+- **Provisioned throughput** for closed models — reserved capacity at a fixed price for predictable high volume.
+
+These give most of the control (model choice, region, capacity) with far less operational work.
+
+## The real cost comparison
+
+Self-hosting cost = GPU hours (including idle time and headroom) + engineering and on-call time + storage and networking + evaluation of each model update. Compare that with API cost **at your actual utilisation**. GPUs at 20% average utilisation are usually much more expensive per token than an API; at steady high utilisation with a small model, self-hosting can win clearly. Also compare **quality**: the best closed models may still outperform what you can host for hard tasks.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Comparing API prices with GPU list prices at 100% utilisation.
+- Sizing GPUs for weights only and running out of memory under real concurrency and context lengths.
+- Quantising to 4-bit without evaluating quality on your tasks.
+- Autoscaling GPU pods on CPU metrics, or scaling to zero for interactive traffic.
+- Self-hosting for privacy when a cloud platform in your account would have met the requirement.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Would you self-host an open-weight model or use an API, and what would self-hosting involve?">
+
+I'd default to an API or a managed platform and self-host only for a clear reason: data that must stay in our environment where a cloud platform in our account or a zero-retention agreement doesn't suffice; high, steady volume where busy GPUs beat per-token pricing; or a specialised fine-tuned model. Self-hosting means picking an open-weight model that meets our eval bar, sizing GPUs for the weights plus the KV cache at our context lengths and concurrency, possibly quantising to 8 or 4 bits after checking quality, and running it on an inference server like vLLM, which does continuous batching, paged KV-cache management, prefix caching and exposes an OpenAI-compatible API. On Kubernetes I'd put a gateway in front for auth and rate limits, scale on queue depth and KV-cache use, keep warm capacity because GPU nodes start slowly, and monitor tokens per second and latency. Before committing I'd compare total cost at our real utilisation, including idle GPUs and engineering time, against API pricing.
+
+<Fragment slot="deeper">
+
+- **What is continuous batching?** Adding and removing sequences from the running batch every step, keeping the GPU busy.
+- **What uses GPU memory besides weights?** The KV cache, which grows with context length and concurrency.
+- **What's speculative decoding?** A small model drafts tokens that the large model verifies in one pass.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Inference server", "Software that serves a model efficiently over an API, e.g. vLLM."],
+  ["Continuous batching", "Dynamically adding and removing requests from the running batch."],
+  ["KV cache", "Stored attention state for tokens already processed in a sequence."],
+  ["Paged attention", "Allocating the KV cache in blocks to fit more concurrent sequences."],
+  ["Quantisation", "Storing model weights in fewer bits to save memory."],
+  ["Speculative decoding", "Using a draft model's guesses, verified by the main model, to speed generation."],
+]} />

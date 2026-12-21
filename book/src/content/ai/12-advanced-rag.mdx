@@ -1,0 +1,137 @@
+---
+title: Advanced RAG
+part: Retrieval
+order: 12
+level: advanced
+summary: Going beyond one-shot retrieval — query rewriting and decomposition, HyDE, metadata and permission filtering, multi-tenant indexes, parent-child and contextual retrieval, GraphRAG, agentic retrieval with search tools, and when to use which.
+---
+
+Basic RAG embeds the user's question, retrieves the top chunks, and answers. That works for direct questions over clean documents. It breaks on **vague questions** ("what changed?"), **multi-part questions** ("compare the EU and US refund policies"), **questions that need joining facts** across documents, and **permissioned data** where every user may see something different. Advanced RAG is the set of techniques that fix those cases — each adds cost and latency, so you add them only where evals show a gap.
+
+<Analogy>
+  A junior researcher versus a senior one. The junior takes your question literally, searches once, and hands back whatever came up. The senior asks "what do you actually mean?", splits a big question into smaller ones, knows which archives you're cleared to see, follows a reference from one file to the next, and searches again when the first results look thin.
+</Analogy>
+
+## Why it matters
+
+Senior interviews push past the basic pipeline: "retrieval works for simple questions but fails on comparisons — what do you do?", "how do you handle permissions in a multi-tenant RAG system?". They want techniques matched to failure modes, not a list of buzzwords.
+
+## Improving the query
+
+Users write short, vague, or conversational questions. Fix the query before searching:
+
+- **Rewrite with conversation context** — "what about for annual plans?" becomes "What is the refund policy for annual plans?" using the chat history. Almost always worth it in chat products.
+- **Decompose** multi-part questions into sub-queries, retrieve for each, and combine: "compare EU and US refund policies" → two searches.
+- **Multi-query** — generate a few paraphrases, search with each, merge with RRF. Improves recall for ambiguous wording.
+- **HyDE (hypothetical document embeddings)** — ask the model to write a short hypothetical answer, then embed *that* to search. Answers look more like documents than questions do. Useful when questions and documents use very different language.
+- **Extract filters** — turn "invoices from last March over £500" into structured filters (date range, amount) plus a semantic query, using structured outputs.
+
+A small, fast model is usually enough for these steps.
+
+## Filtering, permissions and multi-tenancy
+
+<Diagram
+  caption="Permissions are enforced in the retrieval query, not by asking the model to ignore documents."
+  chart={`flowchart LR
+    U["User<br/>tenant=acme · groups=[sales, emea]"] --> AUTH["Resolve permissions<br/>from your auth system"]
+    AUTH --> Q["Search with filters<br/>tenant_id = acme AND acl overlaps groups"]
+    Q --> IDX[("Index<br/>chunks + tenant_id + acl")]
+    IDX --> R["Only permitted chunks"]
+    R --> M["Model"]`}
+  steps={[
+    { nodes: ["U", "AUTH"], text: "Who the user is, and what they may see, comes from **your auth system** — never from the prompt or the model." },
+    { nodes: ["Q", "IDX"], text: "Each chunk stores its **tenant** and **access-control list** (groups, roles, document IDs). The search query filters on them." },
+    { nodes: ["R", "M"], text: "The model only ever sees chunks the user is allowed to see. It can't leak what it never received." },
+  ]}
+/>
+
+- **Copy ACLs into the index** at ingestion, and update them when permissions change (a sync job or change events). Stale ACLs are a data leak.
+- **Multi-tenancy options**: a `tenant_id` filter on a shared index (simple, efficient); a partition or namespace per tenant (better isolation, noisy-neighbour control); a separate index per tenant for the largest or most regulated customers.
+- **Filtered ANN**: make sure your store still returns enough results when filters are selective (see [Embeddings and vector search](/ai/embeddings-and-vector-search/)).
+- **Test isolation**: evals that query as tenant A and assert nothing from tenant B ever appears.
+
+## Better units of retrieval
+
+- **Parent-child (small-to-big)** — index small chunks for precise matching, but return their parent section (or neighbours) so the model gets enough context.
+- **Contextual retrieval** — before embedding, prepend a short model-generated description of where the chunk sits in its document. Fixes chunks like "This increases the limit to 50" that mean nothing alone. Costs one model call per chunk at ingestion (cheap with caching and batching).
+- **Summaries as an index** — index document summaries for "which document is about X?" questions, then retrieve within the chosen documents.
+- **Structured data stays structured** — for "how many orders last week?", generate SQL against your database (text-to-SQL, with a read-only role and limits) instead of embedding table rows.
+
+## Graphs: GraphRAG
+
+Some questions need **connections**: "which customers are affected by the outage in the payments service?" requires joining services, dependencies and accounts. **GraphRAG** extracts entities and relationships from documents into a knowledge graph (with a model at ingestion), then retrieves by traversing it, often alongside vector search. It helps for highly connected domains and "global" questions about a whole corpus; it costs a lot of ingestion work and must be kept in sync. Try it only when evals show relationship questions failing.
+
+## Agentic retrieval
+
+Instead of one fixed retrieval step, give the model **search as a tool** and let it decide what to search for, read the results, and search again:
+
+```ts
+const searchDocs = betaZodTool({
+  name: 'search_docs',
+  description: 'Search Acme help-centre and policy documents. Returns up to 8 passages with titles and URLs. Call again with a different query if results are not relevant.',
+  inputSchema: z.object({
+    query: z.string().describe('A specific search query, not the full user question'),
+    product: z.enum(['books', 'payroll', 'any']).default('any'),
+  }),
+  run: async ({ query, product }) => formatPassages(await hybridSearch(query, { product, user: currentUser })),
+});
+```
+
+| | Fixed pipeline RAG | Agentic retrieval |
+|---|---|---|
+| Steps | one retrieval, one answer | as many searches as needed |
+| Good for | direct questions, predictable cost | multi-part, exploratory, research questions |
+| Latency and cost | low, predictable | higher, variable — cap the number of tool calls |
+| Debuggability | simple | needs tracing of every search |
+
+Many production systems use both: fixed retrieval first (cheap, fast), with the option to search again if the answer needs it. Permissions still apply inside the tool: the tool knows the user, the model doesn't choose it.
+
+## Choosing techniques
+
+| Symptom (found by evals) | Try |
+|---|---|
+| Follow-up questions retrieve nothing useful | query rewriting with history |
+| Comparisons and multi-part questions miss half | decomposition, agentic retrieval |
+| Exact codes, names, IDs missed | hybrid search (BM25) |
+| Right document, wrong or partial passage | parent-child, better chunking, reranking |
+| Chunks don't make sense alone | contextual retrieval |
+| Numeric or aggregate questions | text-to-SQL, not RAG |
+| Relationship questions across documents | GraphRAG, or agentic retrieval with entity lookups |
+| Users see data they shouldn't | ACL filters in the index — fix before anything else |
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Adding every advanced technique at once, with no eval showing which helped.
+- Relying on a system-prompt instruction ("don't reveal documents from other teams") for access control.
+- ACLs copied into the index once and never updated.
+- Embedding spreadsheet rows to answer aggregate questions that SQL would answer exactly.
+- Agentic retrieval with no cap on searches, producing slow, expensive loops.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Our RAG assistant handles simple questions well but fails on follow-ups and comparisons, and we're worried about data leaking between customers. What would you change?">
+
+I'd first make sure the eval set has those cases tagged, so I can measure each fix. For follow-ups, the retrieval query is probably the raw last message, so I'd add a cheap rewriting step that turns it into a standalone question using the chat history. For comparisons and multi-part questions, I'd decompose the question into sub-queries and retrieve for each, or give the model a search tool so it can search more than once, with a cap on calls. If the right documents come back but the wrong passage, I'd add parent-child retrieval or contextual chunk descriptions. For data isolation, the fix isn't in the prompt: each chunk carries its tenant and ACL, copied from the source system and kept in sync, and every search filters on the authenticated user's tenant and groups, so the model never receives what the user can't see. I'd add eval cases that search as one tenant and assert nothing from another appears, and for the largest or most regulated customers consider separate indexes.
+
+<Fragment slot="deeper">
+
+- **What's HyDE?** Embedding a model-written hypothetical answer instead of the question, because answers resemble documents.
+- **When GraphRAG?** When questions depend on relationships across many documents and evals show vector retrieval failing on them.
+- **Numbers questions?** Text-to-SQL against the database with a read-only role, not embeddings.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Query rewriting", "Turning a vague or conversational question into a standalone search query."],
+  ["Query decomposition", "Splitting a complex question into sub-queries retrieved separately."],
+  ["HyDE", "Searching with the embedding of a hypothetical answer rather than the question."],
+  ["ACL filtering", "Restricting retrieval to chunks the user is permitted to see."],
+  ["Contextual retrieval", "Prefixing each chunk with a description of its place in the document before indexing."],
+  ["GraphRAG", "Retrieval over a knowledge graph of entities and relationships extracted from documents."],
+  ["Agentic retrieval", "Letting the model call a search tool repeatedly as it reasons."],
+]} />

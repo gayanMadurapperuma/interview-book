@@ -1,0 +1,51 @@
+---
+title: What top companies ask
+part: Start here
+order: 2
+level: foundation
+summary: System design questions reported by candidates at Google, Meta, Amazon, Netflix, Microsoft, Uber, Stripe, Airbnb and OpenAI, grouped into eight pattern families, with how each company's round tends to differ and what changes by level.
+---
+
+The same few dozen questions make up most system design rounds at large tech companies, and they cluster into a handful of **pattern families**. Below is a bank of questions **reported by candidates** — on Glassdoor, LeetCode Discuss, and aggregated by prep sites such as Hello Interview, Exponent, IGotAnOffer, DesignGurus and PracHub — grouped by the pattern each one tests, linked to the chapter that teaches it.
+
+<Callout type="note" title="Read this first">
+  This isn't official company data. Companies don't publish their question lists, interviewers have freedom to choose, and lists change. Treat the tags as "has been reported at", not "will be asked at". The patterns matter more than the exact titles.
+</Callout>
+
+## The question bank
+
+Filter by company, or show only the questions reported most often.
+
+<QuestionBank />
+
+## How the rounds differ
+
+- **Google** — broad infrastructure-flavoured questions (storage, crawling, maps, collaborative editing), with interest in scale, consistency and data structures. Often less about product, more about systems. LLM-serving questions appear increasingly.
+- **Meta** — product-shaped questions based on Meta's apps (feed, Messenger, Instagram, live comments, search), 45 minutes, a strong focus on the end-to-end design and handling scale. Some candidates get a choice between system design and a product-architecture variant.
+- **Amazon** — practical service designs (orders, inventory, notifications, rate limiting, lockers), often tied to leadership-principle conversations about trade-offs, ownership and customer impact. Expect "how would you operate it?".
+- **Netflix** — streaming, data and platform questions (CDN, recommendations, experimentation, schedulers), with emphasis on resilience, observability and operating at scale with small teams.
+- **Microsoft** — collaboration and storage (OneDrive, Teams, Outlook calendar), plus classic building blocks; varies a lot by team.
+- **Uber / Stripe / Airbnb** — their own domains: geospatial matching and pricing; payments, idempotency, ledgers and webhooks; booking and search.
+- **OpenAI and AI-heavy teams** — chat products on LLMs, inference platforms, crawling, and evaluation pipelines; see the [AI Engineering volume](/ai/what-an-ai-engineer-does/).
+
+## What changes with level
+
+- **Mid-level** — a working end-to-end design that satisfies the requirements; sensible components; can explain each choice when asked. Interviewer may steer.
+- **Senior** — drives the interview; identifies the hard parts unprompted; goes deep on one or two with concrete algorithms and data models; quantifies trade-offs; handles failure cases.
+- **Staff+** — frames the problem (what really matters for the business), compares architectures, reasons about evolution, multi-region, cost, operability and team boundaries; spots risks the interviewer didn't mention.
+
+Each deep dive in this volume ends with what a strong answer looks like at each level.
+
+## Using the families
+
+When you hear a new question, ask: **what is the hard part?**
+
+- Many users competing for one thing → [contended inventory](/sdi/ticketmaster-requirements/).
+- "Near me", moving things, matching → [geospatial](/sdi/uber-requirements/).
+- Big files, processing, playback → [media pipelines](/sdi/youtube-requirements/).
+- Same data on many devices or editors → [sync and collaboration](/sdi/docs-dropbox-requirements/).
+- Counting, ranking, dashboards over event streams → [stream aggregation](/sdi/ad-click-requirements/).
+- Delivering messages to connected users → [chat](/sd/chat-system/), [news feed](/sd/news-feed/), [notifications](/sd/notification-service/).
+- A reusable component → [rate limiter](/sd/rate-limiter/), [URL shortener](/sd/url-shortener/), [caching](/sd/caching/), [consistent hashing](/sd/consistent-hashing/).
+
+Most real questions combine two families: Uber is geospatial *and* contended (one driver, one ride); YouTube is media *and* aggregation (view counts, trending). Name both, and spend your deep-dive time on the one the interviewer cares about most.

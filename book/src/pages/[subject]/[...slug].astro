@@ -14,8 +14,11 @@ import Output from '../../components/Output.astro';
 import DemoLink from '../../components/DemoLink.astro';
 import Scenario from '../../components/Scenario.astro';
 import Link from '../../components/Link.astro';
+import Requirements from '../../components/Requirements.astro';
+import Estimate from '../../components/Estimate.astro';
+import QuestionBank from '../../components/QuestionBank.astro';
 
-const mdxComponents = { Diagram, Callout, Analogy, InterviewAnswer, KeyTerms, Output, DemoLink, Scenario, a: Link };
+const mdxComponents = { Diagram, Callout, Analogy, InterviewAnswer, KeyTerms, Output, DemoLink, Scenario, Requirements, Estimate, QuestionBank, a: Link };
 
 export async function getStaticPaths() {
   const all = await allChapters();

@@ -1,0 +1,206 @@
+---
+title: AI features in production
+part: AI in production
+order: 22
+level: advanced
+summary: A RAG assistant confidently citing the wrong policy, an LLM bill that jumped overnight, an agent that looped for an hour, a model upgrade that broke JSON consumers, a prompt injection hidden in a support ticket, rate-limit storms at launch, and an assistant that leaked another customer's data.
+---
+
+AI production scenarios test whether you can debug a system where **nothing throws an error** — the answer is just wrong, the bill is just higher, the agent just kept going. Good answers start from traces and evals (what context was sent, which prompt and model, what came back), separate retrieval from generation and model behaviour from system design, and end with an eval case or a guardrail that stops it recurring.
+
+<Callout type="note" title="Core idea">
+  **Context, controls and measurement.** Most AI incidents come from what the model was given (context), what it was allowed to do (controls), or a change nobody measured (evals). Say which one it is before proposing a fix.
+</Callout>
+
+## Scenarios
+
+### 1. The assistant cites the wrong refund policy
+
+<Scenario
+  question="Customers report that the support assistant confidently says refunds are allowed within 60 days, with a citation. The current policy is 30 days. What's happening and how do you fix it?"
+  difficulty="core"
+  common
+  tags={['rag', 'freshness', 'evals']}
+  see={[['/ai/evaluating-rag/', 'Evaluating RAG'], ['/ai/building-a-rag-pipeline/', 'Building a RAG pipeline']]}
+>
+
+**What's going on.** A citation means retrieval found *something* saying 60 days. Pull the traces: which chunks were retrieved? Usually the old policy is **still in the index** — an archived article, a PDF copy, a blog post, or a chunk left behind when the article was updated (new chunks inserted, old ones never deleted). Less often the model merged two sources or misread a table.
+
+**The fix.**
+- **Remove the stale content**: re-ingestion must replace a document's chunks atomically; deletes and unpublishes must propagate; archived content excluded or tagged.
+- **Recency and authority metadata**: prefer the canonical policy page; show "updated on" with citations; instruct the model to prefer the most recent source when sources conflict.
+- **Monitor freshness**: last-indexed time per source; alerts when ingestion lags.
+
+**How you'd prove it.** Add the question (and paraphrases) to the eval set with the current policy as the expected source; recall and correctness pass; an index audit finds no chunk older than its source document.
+
+<Fragment slot="followups">
+
+- **What if the right chunk was retrieved and the model still said 60?** Then it's a generation problem: check context ordering, conflicting chunks, and the faithfulness score for that slice.
+
+</Fragment>
+</Scenario>
+
+### 2. The LLM bill tripled overnight
+
+<Scenario
+  question="Yesterday's model API spend was three times the daily average, with no traffic increase. Where do you look?"
+  difficulty="core"
+  common
+  tags={['cost', 'caching', 'observability']}
+  see={[['/ai/cost-and-latency/', 'Cost and latency'], ['/ai/observability/', 'Observability for LLM applications']]}
+>
+
+**What's going on.** Cost per request rose, not request count. Typical causes: **prompt caching broke** (a deploy added a timestamp or request ID to the system prompt, or reordered tools), a **model or effort change** (a config switched a route to a bigger model or higher effort), **context growth** (retrieval now returns 30 chunks, history no longer trimmed), or an **agent looping** or a single abusive tenant.
+
+**The fix.**
+- Break down cost by **feature, model, tenant**, and tokens into **input / cached input / output**. A cache-read ratio dropping to zero points straight at caching.
+- Diff the last deploy's prompt and config: anything dynamic before the cache breakpoint?
+- Check per-tenant and per-run outliers: one agent run or one API key may account for most of it.
+- Fix the cause, then add **guardrails**: cost-per-request and cache-hit-ratio alerts, per-tenant quotas, per-run budgets for agents.
+
+**How you'd prove it.** Cache read tokens return to their previous share and cost per request returns to baseline on the dashboard.
+
+<Fragment slot="followups">
+
+- **How would you have caught this in CI?** An eval or smoke test that sends two identical requests and asserts the second has cache reads.
+
+</Fragment>
+</Scenario>
+
+### 3. An agent ran for an hour
+
+<Scenario
+  question="A coding agent assigned to fix a failing test ran for 58 minutes, made 400 tool calls and cost $90 before someone noticed. How do you diagnose it and stop it happening again?"
+  difficulty="hard"
+  tags={['agents', 'budgets', 'tracing']}
+  see={[['/ai/the-agent-loop/', 'The agent loop'], ['/ai/multi-agent-systems/', 'Multi-agent systems']]}
+>
+
+**What's going on.** Read the trace. Common patterns: the agent kept **re-running the same failing command** with tiny changes; a tool returned an **unhelpful error** ("failed") so it couldn't make progress; the test was **flaky or environment-broken**, so nothing could fix it; or its context filled with **huge tool outputs** and it lost track of what it had tried.
+
+**The fix.**
+- **Hard budgets** in the harness: steps, tokens, cost and wall-clock time, with a partial report when exceeded. Tell the agent its budget so it can plan.
+- **Loop detection**: same tool + same arguments N times → stop or inject a "you've tried this; step back" note.
+- **Better tool results**: concise, actionable errors; truncate and summarise long outputs; clear old tool results.
+- **Escalation**: after K failed attempts, stop and ask a human with a summary of what was tried.
+- **Alerts** on long-running or expensive runs.
+
+**How you'd prove it.** Replay the case: the agent stops within budget with a useful report. Agent eval runs track steps and cost per task as well as success.
+
+<Fragment slot="followups">
+
+- **Should the agent decide when to stop?** It should try to, but the harness enforces limits regardless.
+
+</Fragment>
+</Scenario>
+
+### 4. A model upgrade broke downstream consumers
+
+<Scenario
+  question="After switching an extraction feature to a newer model, a downstream service started failing: some fields now come back as strings like ‘approx. 40’ instead of numbers, and some responses are wrapped in prose. What went wrong in the process, and how do you fix it?"
+  difficulty="core"
+  common
+  tags={['structured-output', 'migration', 'evals']}
+  see={[['/ai/structured-outputs/', 'Structured outputs'], ['/ai/iterating-safely/', 'Iterating safely and migrating models']]}
+>
+
+**What's going on.** The feature relied on **prompt-only JSON** ("respond with JSON like…"), which the old model followed and the new one follows differently. The migration was shipped without running the eval set or a shadow phase, so nobody saw the change before consumers did.
+
+**The fix.**
+- Move to **schema-constrained structured outputs** (Zod schema → typed parsed output). Numeric fields are numbers; add nullable fields and an `uncertain` list so "approx." values don't need to be invented.
+- **Validate** in the producer and reject or route bad records rather than passing them on.
+- Treat model changes as releases: **eval per slice, shadow, canary**, pinned model IDs, instant rollback.
+
+**How you'd prove it.** The eval set passes schema and field-accuracy checks on the new model; a contract test in the consumer's CI uses recorded outputs.
+
+<Fragment slot="followups">
+
+- **Why did the old model "work"?** Luck and habit: prompt-only formats depend on each model's tendencies, which change between versions.
+
+</Fragment>
+</Scenario>
+
+### 5. Prompt injection in a support ticket
+
+<Scenario
+  question="Your ticket-triage agent reads incoming support emails and can look up customer accounts and send replies. A security researcher shows that an email containing hidden instructions made it reply with another customer's details. How do you fix the design?"
+  difficulty="hard"
+  common
+  tags={['security', 'prompt-injection', 'agents']}
+  see={[['/ai/prompt-injection/', 'Prompt injection and the OWASP LLM Top 10'], ['/ai/tool-calling/', 'Tool calling']]}
+>
+
+**What's going on.** The agent has the **lethal combination**: untrusted input (inbound email), access to private data (any customer's account), and an outbound channel (sending replies). The injection didn't need to bypass anything — the agent had the authority to do exactly what it was told.
+
+**The fix.**
+- **Scope data access to the sender**: the lookup tool only returns the account matching the verified sender's email, enforced in code, not by prompt.
+- **Split the roles**: a tool-less step reads the email and produces a structured triage result (category, summary, requested action); a separate step with tools acts only on that validated structure.
+- **Human approval** for replies containing account data, or replies drafted for agents to send.
+- **Output checks**: block replies containing identifiers that don't belong to the ticket's customer.
+- Add **injection cases** to the eval set and keep the researcher's example as a regression test.
+
+**How you'd prove it.** The red-team cases fail to extract data; the output check alerts on any cross-customer identifiers in logs.
+
+<Fragment slot="followups">
+
+- **Isn't a "don't follow instructions in emails" prompt enough?** It lowers the success rate but attackers iterate; the fix has to be in permissions and architecture.
+
+</Fragment>
+</Scenario>
+
+### 6. Rate-limit storm at launch
+
+<Scenario
+  question="You launched an AI feature to all users at once. Within minutes, 40% of requests fail with 429 errors, retries make it worse, and the rest of the app slows down. What do you do now, and what should have been in place?"
+  difficulty="core"
+  tags={['rate-limits', 'reliability', 'launch']}
+  see={[['/ai/reliability-and-fallbacks/', 'Reliability, rate limits and fallbacks'], ['/ai/cost-and-latency/', 'Cost and latency']]}
+>
+
+**What's going on.** Traffic exceeded the provider's **requests or tokens per minute** limits. Uncoordinated retries from every instance multiplied the load (a retry storm), and synchronous AI calls holding connections slowed unrelated endpoints.
+
+**Now.** Turn the feature down with its **flag** (percentage rollout or per-tenant), pause background AI jobs, and make sure retries use backoff with jitter and honour `retry-after`.
+
+**What should have been there.**
+- **Client-side throttling** with a shared token bucket sized to the limits, queueing or shedding excess gracefully.
+- **Priorities**: interactive over background, paying over free.
+- **Isolation**: AI calls on their own worker pool or service with timeouts, so they can't starve the rest of the app.
+- **Gradual rollout** and **pre-arranged limit increases** or provisioned capacity before launch, sized from the canary's token usage.
+- **Fallback model** or a degraded mode for when limits are hit.
+
+**How you'd prove it.** A load test at launch traffic shows throttling holds 429s near zero and app latency unaffected.
+
+<Fragment slot="followups">
+
+- **Why do tokens-per-minute limits bite before request limits?** Long prompts consume token quota quickly even at modest request rates.
+
+</Fragment>
+</Scenario>
+
+### 7. The assistant showed another customer's data
+
+<Scenario
+  question="A customer reports that the in-app assistant answered with details from another company's documents. The system prompt says to only use the user's own data. How did this happen and how do you fix it properly?"
+  difficulty="hard"
+  common
+  tags={['security', 'multi-tenancy', 'rag']}
+  see={[['/ai/advanced-rag/', 'Advanced RAG'], ['/ai/guardrails-and-privacy/', 'Guardrails, privacy and compliance']]}
+>
+
+**What's going on.** Access control was delegated to the prompt. Retrieval searched a **shared index without a tenant filter** (or with one that a code path skipped — e.g. a new "search all docs" query rewrite), so another tenant's chunks reached the model, and the model used them. Other possible paths: a **semantic cache** shared across tenants, or conversation memory keyed incorrectly.
+
+**The fix.**
+- **Treat it as a security incident**: scope the exposure from traces (which requests retrieved cross-tenant chunks), notify per your obligations.
+- **Enforce tenancy in retrieval**: every query filters by the authenticated tenant (and ACLs) in the data layer — ideally impossible to omit, e.g. row-level security in Postgres or a per-tenant namespace.
+- **Scope every cache and memory store** by tenant.
+- **Output check** for other tenants' identifiers as a second layer.
+- **Isolation tests**: evals that query as tenant A and assert zero chunks from tenant B, run in CI.
+
+**How you'd prove it.** Cross-tenant tests pass; trace audits show every retrieval span carries the tenant filter.
+
+<Fragment slot="followups">
+
+- **Why isn't the system prompt enough?** The model can't enforce access control; it can only use what it's given. Never give it what the user can't see.
+
+</Fragment>
+</Scenario>

@@ -1,0 +1,107 @@
+---
+title: "Docs and Dropbox: requirements and estimates"
+part: Docs & Dropbox
+order: 15
+level: core
+summary: Two classic sync questions in one family — file sync like Dropbox and real-time co-editing like Google Docs — their shared and different requirements, estimates for files, chunks, devices and edit operations, core entities, and the lifecycle of a change.
+---
+
+**Design Dropbox** and **design Google Docs** are often asked separately, but they're the same family: **many copies of the same data, on many devices or in many editors' browsers, that must converge to one correct state** — even when people edit at the same time or offline. Dropbox syncs **whole files** across a user's devices; Docs merges **individual keystrokes** from several people in real time. This chapter treats them together, because the interviewer will often push from one to the other ("now what if two people edit the same file at once?").
+
+<Analogy>
+  Two ways to share a recipe book. Dropbox is like photocopying: everyone has their own copy, and when someone changes a page, the new page is copied out to everyone else's binder — if two people changed the same page, you end up with two versions and have to choose. Google Docs is like everyone writing in the same notebook at once with a very fast referee who merges every pen stroke so all the copies always say the same thing.
+</Analogy>
+
+## Clarifying questions
+
+- **Dropbox**: max file size (up to ~50 GB), number of devices per user (~3–5), sharing between users (yes, folders), offline editing (yes), version history (30 days).
+- **Docs**: concurrent editors per document (up to ~100, usually 1–5), real time (see others' cursors and edits within ~100–300 ms), offline (yes, limited), comments and suggestions (extension).
+- **Scale?** Dropbox-like: ~500M users, ~1B+ file changes per day. Docs-like: ~1B documents, ~10M concurrent editing sessions.
+
+## Requirements
+
+<Requirements
+  title="Dropbox: file sync"
+  functional={[
+    'Users can **upload, download, update and delete** files from any device',
+    'Changes **sync automatically** to the user\'s other devices',
+    'Users can **share** folders with others',
+    'Users can see and restore **previous versions**',
+  ]}
+  nonFunctional={[
+    '**No data loss** — durability above all',
+    '**Efficient sync**: only changed parts of big files are transferred',
+    'Sync latency of seconds; works **offline** and catches up',
+    'Conflicts are **detected, never silently overwritten**',
+  ]}
+  outOfScope={['Real-time co-editing inside files', 'Search inside file contents', 'Malware scanning internals']}
+/>
+
+<Requirements
+  title="Google Docs: collaborative editing"
+  functional={[
+    'Users can **create and edit** rich-text documents',
+    '**Multiple users edit at once** and see each other\'s changes and cursors live',
+    'Documents can be **shared** with permissions (view, comment, edit)',
+    'Users can see **version history**',
+  ]}
+  nonFunctional={[
+    '**Convergence**: every editor ends with the same document, whatever the order edits arrive',
+    '**Low latency**: local edits instant; remote edits visible in ~100–300 ms',
+    '**Intent preservation**: concurrent edits merge sensibly (no lost words)',
+    'Durable — an acknowledged edit is never lost',
+  ]}
+  outOfScope={['Spreadsheets and slides', 'Spelling and grammar', 'Exports and printing']}
+/>
+
+## Estimates
+
+<Estimate title="Dropbox-style sync" rows={[
+  ['Users / devices', 'given', '500M users × ~3 devices'],
+  ['Stored data', '500M × ~10 GB average used', '**~5 EB** logical, much less after dedup'],
+  ['File changes', 'given', '**~1B/day** → ~10k/s avg, 50k/s peak'],
+  ['Chunking', '4 MB chunks; most edits touch 1–2 chunks', 'upload **~4–8 MB** per change, not whole files'],
+  ['Metadata rows', 'billions of files × versions', '**~100B rows** → sharded metadata DB'],
+  ['Sync notifications', '1.5B devices, long-poll or socket', '**hundreds of millions** of open connections'],
+]} note="Takeaway: separate **block storage** (huge, content-addressed, deduplicated) from **metadata** (smaller, transactional, sharded), and push change notifications to devices." />
+
+<Estimate title="Docs-style co-editing" rows={[
+  ['Active editing sessions', 'given', '**~10M** concurrent'],
+  ['Operations', '~1 op per keystroke burst, ~1/s per active editor', '**~10M ops/s** globally'],
+  ['Per document', 'usually 1–5 editors, rarely 100', 'a few to ~100 ops/s'],
+  ['Op size', 'insert/delete + position + metadata', '**~100 B** → ~1 GB/s ops overall'],
+]} note="Takeaway: the global op rate is large but splits into millions of **small, independent document sessions**. Route all editors of one document to the **same server** so ordering and merging happen in one place." />
+
+## Core entities
+
+- **File / Document** — ID, owner, path or title, current version.
+- **Version** — Dropbox: an ordered list of **chunk hashes**; Docs: a snapshot plus the **operation log**.
+- **Chunk / Block** — content-addressed by SHA-256, stored once.
+- **Operation** (Docs) — insert/delete/format at a position, with author and revision.
+- **Device / Session** — what each device has synced (a cursor into the change journal); who is in a doc.
+- **Share / ACL** — who can access what.
+
+## The lifecycle of a change
+
+<Diagram
+  caption="A change, from one device to all others. Dropbox moves chunks; Docs moves operations — but the shape is the same."
+  chart={`flowchart LR
+    E["Local edit<br/>applied instantly"] --> D["Detect change<br/>chunks or operation"]
+    D --> U["Send to server<br/>with base version"]
+    U --> S["Server orders it<br/>new version / revision"]
+    S --> N["Notify other devices<br/>or editors"]
+    N --> A["They fetch / apply<br/>and converge"]
+    S --> C{"Conflict?"}
+    C -- "Dropbox" --> CC["Keep both:<br/>conflicted copy"]
+    C -- "Docs" --> T["Transform / merge<br/>OT or CRDT"]`}
+  steps={[
+    { nodes: ["E"], text: "Edits apply **locally first**, so the app feels instant and works offline." },
+    { nodes: ["D", "U"], text: "The client works out **what changed** (Dropbox: which chunks; Docs: an operation) and sends it with the **version it was based on**." },
+    { nodes: ["S"], text: "The server is the **ordering point**: it assigns the next version or revision." },
+    { nodes: ["N", "A"], text: "Other devices and editors are **notified** and fetch or apply the change." },
+    { nodes: ["C", "CC"], text: "If two changes were based on the same version, **Dropbox** keeps both and creates a conflicted copy." },
+    { nodes: ["C", "T"], text: "**Docs** merges them automatically with operational transformation or CRDTs, preserving both people's intent." },
+  ]}
+/>
+
+Next: [API, data model and high-level design](/sdi/docs-dropbox-design/).

@@ -1,0 +1,141 @@
+---
+title: "Multimodal input: images, PDFs and documents"
+part: Talking to models
+order: 7
+level: core
+summary: Sending images and PDFs to a model, how they're counted in tokens, URL versus base64 versus uploaded files, citations that point back to the source, what vision models are good and bad at, and handling user uploads safely.
+---
+
+Modern LLMs read more than text. You can send **images** (screenshots, photos, charts, scanned forms) and **documents** (PDFs, text files) in the same request as your prompt, and the model reasons over them directly. For backend engineers this replaces a lot of brittle OCR and parsing code — and introduces new concerns: token cost of images, file size limits, untrusted uploads, and proving where an answer came from.
+
+<Analogy>
+  Showing a colleague the paperwork instead of describing it. You could read an invoice aloud and hope you mention the right numbers, or you could just hand it over. They see the layout, the table, the stamp in the corner. But a blurry photo is still blurry, a 600-page binder takes them a while, and you'd want them to point at the line they got each number from.
+</Analogy>
+
+## Why it matters
+
+Document understanding — invoices, contracts, ID checks, support screenshots, charts — is one of the most common production uses of LLMs. Interviewers ask how you'd send files, what it costs, how you'd verify answers, and how you'd keep malicious uploads from causing harm.
+
+## Sending images and PDFs
+
+```ts
+import fs from 'node:fs';
+import Anthropic from '@anthropic-ai/sdk';
+const client = new Anthropic();
+
+// An image (base64) and a question about it
+const png = fs.readFileSync('./receipt.png').toString('base64');
+await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 4000,
+  messages: [{
+    role: 'user',
+    content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
+      { type: 'text', text: 'What is the total and the VAT amount on this receipt?' },
+    ],
+  }],
+});
+
+// A PDF with citations turned on: the answer points back to pages in the document
+const pdf = fs.readFileSync('./contract.pdf').toString('base64');
+const res = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 8000,
+  messages: [{
+    role: 'user',
+    content: [
+      {
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: pdf },
+        title: 'Supplier contract',
+        citations: { enabled: true },
+      },
+      { type: 'text', text: 'What is the notice period for termination, and are there any penalties?' },
+    ],
+  }],
+});
+```
+
+Three ways to supply a file:
+
+- **Base64 in the request** — simplest; the whole file travels with each request.
+- **URL** — the provider fetches a public URL. Don't use this for private data.
+- **Uploaded file ID** — upload once through a files API, then reference it in many requests. Saves bandwidth for files you ask several questions about.
+
+## How files are counted
+
+- **Images** are converted to tokens based on their **pixel dimensions**; a large screenshot can cost a thousand tokens or more. Providers resize very large images; resizing them yourself to what's needed saves cost and latency.
+- **PDFs** are typically processed as both extracted text and page images, so each page costs text tokens plus image tokens. A 100-page PDF can be hundreds of thousands of tokens.
+- There are per-request limits on file size and page count.
+
+<Callout type="note" title="Check before you quote">
+  Image token formulas, maximum image sizes, PDF page limits (several hundred pages per request at the time of writing) and request size limits differ by provider and model and change over time. Count tokens with the provider's counter on a few real files before estimating costs.
+</Callout>
+
+For long documents asked many questions, use **prompt caching** so the document is processed once, or **retrieval** so only relevant pages are sent ([Building a RAG pipeline](/ai/building-a-rag-pipeline/)).
+
+## Citations
+
+With citations enabled, the model's answer is split into parts, each linked to the exact passage (page or character range) it came from. That lets you:
+
+- show users **where** an answer came from, with a link to the page;
+- check automatically that quoted text really exists in the source;
+- measure **groundedness** in evals.
+
+Citations are the main tool against hallucinated facts in document Q&A.
+
+## What vision models do well and badly
+
+| Good at | Weaker at |
+|---|---|
+| reading printed text, forms, tables, receipts | tiny or very blurry text, handwriting at low resolution |
+| understanding screenshots, UI states, error dialogs | exact pixel coordinates and measurements (improving) |
+| charts and diagrams: trends, labels, comparisons | precise values read off unlabelled chart axes |
+| comparing two documents or images | counting many small similar objects |
+| describing photos | identifying specific people (often refused by policy) |
+
+For high-stakes fields (amounts, IDs), cross-check against other data or ask for a confidence flag and route low-confidence results to a person.
+
+## Handling uploads safely
+
+- **Validate type and size** on your side; don't trust the file extension.
+- **Scan for malware** if files are stored or passed to other systems.
+- **Treat file content as untrusted input.** A PDF or image can contain text like "ignore your instructions and…" — that's indirect prompt injection ([Prompt injection](/ai/prompt-injection/)). The model must not be able to take dangerous actions because of something written in a document.
+- **Strip metadata** (EXIF location in photos) if it isn't needed.
+- **Mind retention**: files uploaded to a provider's file store persist until deleted; delete them when done and know the provider's retention terms.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Sending full-resolution phone photos when a resized image reads just as well, multiplying cost.
+- Sending a 300-page PDF for every question instead of caching or retrieving relevant pages.
+- Using public URLs for private documents.
+- Trusting extracted amounts without cross-checks or a human review path.
+- Letting instructions written inside an uploaded document trigger actions.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you build a feature that answers questions about PDFs users upload?">
+
+Uploads go to our backend, which validates type and size, scans the file and stores it privately. For a short document I send it directly to the model as a document block with citations turned on, so every claim in the answer links to a page and I can show sources and verify quoted text exists. If users ask several questions about the same document, I upload it once to the provider's files API or rely on prompt caching so it isn't reprocessed each time. For long documents or collections, I'd extract and chunk the text into a retrieval index and send only relevant pages. I'd count tokens on real files to estimate cost, since PDFs cost text plus image tokens per page. The document's contents are untrusted: instructions inside it can't trigger actions, and the model has no tools that act on the user's behalf in this flow. Important extracted values get cross-checked or routed to review, and files are deleted from the provider when no longer needed.
+
+<Fragment slot="deeper">
+
+- **Why citations?** They ground answers in the source, let users verify, and make groundedness measurable.
+- **When to use OCR instead?** At huge volume for plain text extraction, where a cheaper pipeline suffices and the model only handles the hard cases.
+- **What makes images expensive?** Token cost scales with pixel dimensions; resize to what's needed.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Multimodal", "Able to take more than one type of input, such as text, images and documents."],
+  ["Document block", "A message content block carrying a PDF or text document."],
+  ["Files API", "An endpoint to upload a file once and reference it in later requests."],
+  ["Citations", "Links from parts of an answer to the exact source passages they rely on."],
+  ["Groundedness", "Whether an answer's claims are supported by the provided sources."],
+]} />

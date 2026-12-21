@@ -1,0 +1,119 @@
+---
+title: Guardrails, privacy and compliance
+part: Safety & security
+order: 27
+level: advanced
+summary: Input and output guardrails and where they sit, topic and policy checks, PII detection and redaction, data retention and training terms with providers, tenant isolation, regulatory context (GDPR, the EU AI Act, HIPAA, SOC 2), and human oversight for high-stakes decisions.
+---
+
+**Guardrails** are checks around the model that keep an AI feature within its intended scope and policies: blocking or rewriting inputs that shouldn't reach the model, and outputs that shouldn't reach users or tools. **Privacy and compliance** decide what data may be sent to which model, where it's processed, how long it's kept, and who can see it. Together they're what makes an AI feature acceptable to your security team, your lawyers and your enterprise customers — and often the hardest part of getting one approved.
+
+<Analogy>
+  Airport security and customs. Checks happen before boarding (input) and on arrival (output). Most passengers pass without noticing. Some items are confiscated, some trigger a manual search. Separately, customs rules decide what may cross which border, and records are kept for a set time. None of it flies the plane; all of it decides whether the airline is allowed to operate.
+</Analogy>
+
+## Why it matters
+
+Enterprise AI interviews ask how you'd handle personal data, stop the assistant going off-topic or giving harmful advice, and satisfy regulations. Practical answers place specific checks at specific points, and know what the provider does with data.
+
+## Where guardrails sit
+
+<Diagram
+  caption="Guardrails before and after the model, and before any tool action. Each check can allow, modify, block or escalate."
+  chart={`flowchart LR
+    IN["User input"] --> G1["Input guardrails<br/>auth · rate limit · PII redaction<br/>topic + abuse checks"]
+    G1 --> M["Model"]
+    M --> G2["Tool-call checks<br/>permissions · limits · approval"]
+    G2 --> T["Tools"]
+    T --> M
+    M --> G3["Output guardrails<br/>schema · policy · grounding<br/>PII + secret leak checks"]
+    G3 --> OUT["User / downstream system"]
+    G1 -. "block / escalate" .-> H["Safe response or human"]
+    G3 -. "block / escalate" .-> H`}
+  steps={[
+    { nodes: ["IN", "G1"], text: "**Input guardrails**: rate limits, redacting PII that the model doesn't need, and checks for off-topic, abusive or clearly malicious requests." },
+    { nodes: ["M", "G2", "T"], text: "**Tool-call checks** in code: is this action allowed for this user, within limits, and does it need approval?" },
+    { nodes: ["G3"], text: "**Output guardrails**: schema validation, policy checks (no medical or legal advice beyond scope), groundedness, and leak checks for PII, secrets or other tenants' data." },
+    { nodes: ["H", "OUT"], text: "Failures return a safe response, a retry, or escalate to a human. Passing output reaches the user." },
+  ]}
+/>
+
+## Kinds of checks
+
+- **Deterministic** — regexes and validators for card numbers, keys, emails, phone numbers; allow/deny lists; schema checks; length limits. Fast and predictable.
+- **Classifier models** — moderation endpoints and small models for toxicity, self-harm, jailbreak and injection attempts, topic relevance. Probabilistic; tune thresholds with evals.
+- **LLM checks** — a small model with a policy prompt ("Does this reply give individual financial advice? yes/no"). Flexible; adds latency and cost.
+- **Provider safety** — models refuse some content themselves (watch for `refusal` stop reasons) — a floor, not your policy.
+
+Balance strictness against usefulness: overly aggressive guardrails block legitimate users. Measure **false positives** as carefully as misses.
+
+Latency tip: run input checks **in parallel** with the main call and cancel if the check fails; stream output while checking at sentence boundaries, or check before releasing structured results.
+
+## Personal data
+
+- **Minimise** — send the model only what the task needs. A support summary doesn't need the customer's full address.
+- **Redact or pseudonymise** — replace names, emails and IDs with placeholders before the call, and restore them afterwards if needed. Tools like Microsoft Presidio or cloud DLP services detect PII; combine with your own patterns.
+- **Don't put other users' data in context** — retrieval filtered by permission ([Advanced RAG](/ai/advanced-rag/)).
+- **Logs and traces are personal data too** ([Observability](/ai/observability/)).
+- **Memory and fine-tuning data** need the same consent, access and deletion handling as any personal data store.
+
+## What providers do with your data
+
+Check the terms for every provider and product tier:
+
+- **Training** — commercial API data is generally not used for training by major providers by default; consumer products may differ. Confirm in writing.
+- **Retention** — how long prompts and outputs are kept (for abuse monitoring, often around 30 days), and whether **zero data retention** is available for your use case.
+- **Region / residency** — where requests are processed; regional endpoints or cloud platforms in specific regions.
+- **Sub-processors** — your DPA (data processing agreement) and the provider's sub-processor list.
+- **Features with storage** — files APIs, batch results, hosted agent sessions and conversation storage keep data until deleted; some aren't eligible for zero retention.
+
+## Regulation, in brief
+
+<Callout type="note" title="Check before you quote">
+  AI regulation is moving fast. The EU AI Act's obligations phase in from 2025 to 2027 by risk category; US federal and state rules and other countries' laws keep changing. This is orientation, not legal advice — involve your legal and compliance teams.
+</Callout>
+
+- **GDPR / UK GDPR** — lawful basis, minimisation, purpose limitation, data subject rights (access, deletion), DPAs with processors, international transfers, and rules on solely automated decisions with significant effects.
+- **EU AI Act** — risk-based: prohibited practices; heavy obligations for **high-risk** systems (hiring, credit, education, critical infrastructure, etc.): risk management, data governance, logging, human oversight, accuracy; **transparency** duties such as telling people they're talking to an AI and labelling generated content; obligations on general-purpose model providers.
+- **Sector rules** — HIPAA for US health data (BAA required with the provider), PCI DSS for card data (keep it out of prompts entirely), financial regulations on advice and record-keeping.
+- **Security frameworks** — SOC 2 and ISO 27001 audits now ask about AI: vendor assessments, access control, logging; ISO/IEC 42001 and the NIST AI RMF provide AI-specific management frameworks.
+
+## Human oversight
+
+For decisions that significantly affect people — loans, hiring, medical triage, account closures — keep a **human in the loop**: the model drafts or recommends with reasons and sources; a person decides; the decision and its basis are logged; affected people can contest it. That's both good engineering and, increasingly, a legal requirement.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Sending full customer records to the model when the task needs two fields.
+- Assuming the provider doesn't retain or train on data without checking the terms for that product tier.
+- Card numbers or health data in prompts without the required agreements.
+- Guardrails so strict that legitimate users are blocked, with no measurement of false positives.
+- Automated decisions with significant effects on people and no human review or appeal.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="An enterprise customer asks how your AI assistant protects their data and stays within policy. What do you tell them?">
+
+On data: we send the model only what each task needs, redact or pseudonymise personal data the model doesn't need, and retrieval is filtered by the user's permissions so the model never sees data they couldn't access. Our provider agreement covers no training on our data, a defined retention period with zero retention where eligible, processing in their region, and a DPA. Traces and logs are redacted, access-controlled and retention-limited, and deletion requests cover them. On behaviour: input guardrails handle rate limits, PII and abuse or off-topic checks; every tool call is checked in code against the user's permissions, limits and approval rules; output guardrails validate format, check policy and groundedness, and scan for leaked personal data or secrets, with failures returning a safe message or escalating to a person. We measure false positives as well as misses. For decisions that significantly affect people, the model only recommends and a human decides, with logging and appeal, which also aligns with GDPR and the EU AI Act's high-risk obligations.
+
+<Fragment slot="deeper">
+
+- **What's zero data retention?** An arrangement where the provider doesn't store prompts or outputs beyond processing the request.
+- **Where do guardrails add latency?** Input and output checks; run them in parallel or at sentence boundaries while streaming.
+- **When is human oversight required?** For decisions with significant effects on people, and for high-risk uses under the EU AI Act.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Guardrail", "A check that allows, modifies, blocks or escalates model input or output."],
+  ["PII", "Personally identifiable information, such as names, emails or ID numbers."],
+  ["Pseudonymisation", "Replacing identifiers with placeholders that can be mapped back."],
+  ["Zero data retention", "A provider arrangement not to store request data after processing."],
+  ["DPA", "Data processing agreement between a data controller and a processor."],
+  ["EU AI Act", "The EU regulation that imposes risk-based obligations on AI systems."],
+]} />

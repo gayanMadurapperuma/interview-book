@@ -1,0 +1,42 @@
+---
+/**
+ * The requirements board of a system design interview: what the system must do,
+ * the qualities it must have, and what was explicitly left out.
+ *
+ * <Requirements
+ *   functional={['Users can **book** seats', '…']}
+ *   nonFunctional={['**Strong consistency** for bookings', '…']}
+ *   outOfScope={['Seat-map design tools']} />
+ */
+import { withBase } from '../lib/subjects';
+
+interface Props {
+  functional: string[];
+  nonFunctional: string[];
+  outOfScope?: string[];
+  title?: string;
+}
+const { functional, nonFunctional, outOfScope = [], title = 'Requirements' } = Astro.props;
+
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const inline = (t: string) => esc(t)
+  .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+  .replace(/`([^`]+)`/g, '<code>$1</code>')
+  .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, text, href) => `<a href="${href.startsWith('/') ? withBase(href) : href}">${text}</a>`);
+const cols = [
+  { label: 'Functional', hint: 'what it does', items: functional, cls: 'rq-fn' },
+  { label: 'Non-functional', hint: 'how well it does it', items: nonFunctional, cls: 'rq-nfn' },
+  ...(outOfScope.length ? [{ label: 'Out of scope', hint: 'said out loud, then parked', items: outOfScope, cls: 'rq-out' }] : []),
+];
+---
+<section class="requirements" aria-label={title}>
+  <p class="rq-title">{title}</p>
+  <div class="rq-cols">
+    {cols.map((c) => (
+      <div class={`rq-col ${c.cls}`}>
+        <p class="rq-label">{c.label} <span>{c.hint}</span></p>
+        <ol>{c.items.map((i) => <li set:html={inline(i)} />)}</ol>
+      </div>
+    ))}
+  </div>
+</section>
