@@ -1,0 +1,40 @@
+---
+/**
+ * A worked back-of-envelope calculation, one line per quantity:
+ * what you're estimating, the working, and the rounded result.
+ *
+ * <Estimate title="Booking traffic" rows={[
+ *   ['Peak bookings/s', '100k tickets ÷ 10 min', '≈ 170/s'],
+ * ]} note="Takeaway: …" />
+ */
+import { withBase } from '../lib/subjects';
+
+interface Props {
+  title: string;
+  rows: [string, string, string][];
+  note?: string;
+}
+const { title, rows, note } = Astro.props;
+
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const inline = (t: string) => esc(t)
+  .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+  .replace(/`([^`]+)`/g, '<code>$1</code>')
+  .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, text, href) => `<a href="${href.startsWith('/') ? withBase(href) : href}">${text}</a>`);
+---
+<section class="estimate" aria-label={title}>
+  <p class="est-title">{title}</p>
+  <div class="est-rows" role="table">
+    <div class="est-row est-head" role="row">
+      <span role="columnheader">Quantity</span><span role="columnheader">Working</span><span role="columnheader">Result</span>
+    </div>
+    {rows.map(([q, w, r]) => (
+      <div class="est-row" role="row">
+        <span role="cell" class="est-q" set:html={inline(q)} />
+        <span role="cell" class="est-w" set:html={inline(w)} />
+        <span role="cell" class="est-r" set:html={inline(r)} />
+      </div>
+    ))}
+  </div>
+  {note && <p class="est-note" set:html={inline(note)} />}
+</section>

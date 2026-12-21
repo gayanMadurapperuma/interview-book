@@ -1,0 +1,170 @@
+---
+title: Streaming responses to users
+part: Talking to models
+order: 5
+level: core
+summary: Why streaming matters for perceived latency, time to first token, server-sent events from the provider through your Node API to the browser, cancellation when users leave, handling errors mid-stream, and what to persist.
+---
+
+A model writes its answer one token at a time, so a long answer can take many seconds. **Streaming** sends tokens to the user as they're generated: the first words appear in under a second or two instead of after the whole answer is done. Nearly every chat-style AI feature streams. On the backend that means relaying a stream from the provider, through your API, to the browser — usually with **server-sent events (SSE)** — while still enforcing auth, recording usage and handling cancellations.
+
+<Analogy>
+  A live sports commentator versus a newspaper report. The newspaper gives you the full story the next morning: complete, but you waited. The commentator talks as it happens: you hear the first words immediately, and you can switch off whenever you like. The total information is the same; how long it *feels* is completely different.
+</Analogy>
+
+## Why it matters
+
+"How do you make an AI feature feel fast?" and "how would you stream LLM output through your API?" are standard questions. Streaming changes your HTTP layer, your timeouts, your error handling and your cost when users abandon a response.
+
+## The two latency numbers
+
+- **Time to first token (TTFT)** — from request to the first output token. Driven by queueing, input size (prompt processing), and how long the model thinks before writing.
+- **Output speed** — tokens per second once it's writing.
+
+Total time ≈ TTFT + output tokens ÷ output speed. Streaming doesn't make the total shorter; it makes TTFT the number users feel. Reasoning models think first, so show a "thinking…" state or stream a reasoning summary rather than a blank screen.
+
+## The path of a stream
+
+<Diagram
+  sequence
+  caption="Relaying a model's stream to the browser through your Node API with server-sent events."
+  chart={`sequenceDiagram
+    participant B as Browser
+    participant API as Node API
+    participant M as Model API
+    B->>API: POST /chat (with auth)
+    API->>API: authenticate, rate limit, build context
+    API->>M: messages.stream(...)
+    M-->>API: text delta "To reset"
+    API-->>B: data: "To reset"
+    M-->>API: text delta " your password"
+    API-->>B: data: " your password"
+    M-->>API: message_stop + usage
+    API->>API: save message, record usage
+    API-->>B: event: done`}
+  notes={[
+    "The browser opens a request to your API, never directly to the model provider.",
+    "Your API does everything it normally does first: auth, rate limits, loading history, retrieval.",
+    "It starts a **streaming** request to the model.",
+    "Text arrives in small **deltas**, often a few tokens each.",
+    "Each delta is forwarded to the browser immediately as an SSE `data:` line.",
+    "Deltas keep flowing from the model.",
+    "Each one is forwarded at once, and the browser appends it to the message as it arrives.",
+    "The model sends a final event with the stop reason and token usage.",
+    "Only now does the API store the complete message and record usage and cost.",
+    "A final `done` event tells the browser the answer is complete.",
+  ]}
+/>
+
+```ts
+// Express: stream the model's text to the browser as server-sent events
+import express from 'express';
+import Anthropic from '@anthropic-ai/sdk';
+
+const app = express();
+const client = new Anthropic();
+
+app.post('/chat', express.json(), requireUser, async (req, res) => {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',            // stop nginx-style proxies buffering the stream
+  });
+
+  const stream = client.messages.stream({
+    model: 'claude-opus-5-5',
+    max_tokens: 8000,
+    system: SYSTEM_PROMPT,
+    messages: await buildMessages(req.user, req.body),
+  });
+
+  // user closed the tab: stop generating (and paying for) tokens nobody will read
+  req.on('close', () => stream.abort());
+
+  stream.on('text', (delta) => res.write(`data: ${JSON.stringify({ delta })}\n\n`));
+
+  try {
+    const final = await stream.finalMessage();           // resolves on completion, rejects on error/abort
+    await saveAssistantMessage(req.user, final.content);
+    recordUsage(req.user, final.usage, final.stop_reason);
+    res.write(`event: done\ndata: ${JSON.stringify({ stop: final.stop_reason })}\n\n`);
+  } catch (err) {
+    if (!res.writableEnded) res.write(`event: error\ndata: ${JSON.stringify({ message: 'generation failed' })}\n\n`);
+  } finally {
+    res.end();
+  }
+});
+```
+
+```ts
+// Browser: read the SSE stream from a POST with fetch
+const res = await fetch('/chat', { method: 'POST', body: JSON.stringify({ text }), headers: { 'Content-Type': 'application/json' } });
+const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+let buf = '';
+for (;;) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buf += value;
+  const events = buf.split('\n\n'); buf = events.pop()!;
+  for (const e of events) {
+    const data = e.split('\n').find((l) => l.startsWith('data: '))?.slice(6);
+    if (data && !e.startsWith('event:')) appendToMessage(JSON.parse(data).delta);
+  }
+}
+```
+
+`EventSource` only supports GET, so chat UIs usually use `fetch` with a stream reader, as above, or a WebSocket if the app already has one (see [Real-time APIs](/api/realtime-and-choosing/)).
+
+## Things that break streams
+
+- **Proxies and load balancers that buffer** responses (nginx `proxy_buffering`, some CDNs, compression middleware). The user sees nothing, then everything at once. Disable buffering and compression for the stream route.
+- **Idle timeouts** on load balancers (often 60 s): a long reasoning pause can look idle. Send a heartbeat comment line (`: ping`) every 15 s.
+- **Serverless platforms** that don't support response streaming, or cap response time.
+- **Errors mid-stream**: you've already sent a 200 status. Signal failure with an `error` event and let the client show a retry button.
+
+## Cancellation and cost
+
+If the user closes the tab or presses Stop, **abort the upstream request**. Otherwise the model keeps generating and you pay for tokens nobody reads. Record partial usage too: an aborted stream still consumed input tokens and whatever was generated.
+
+## Streaming structured output and tools
+
+- **Structured output** (JSON) can't be safely used until it's complete, but you can show progress, or parse partial JSON for previews and validate the final object.
+- **Tool calls** stream too: the arguments arrive in pieces. Your agent loop waits for the complete call, runs the tool, then starts the next streamed turn.
+- Don't forward **everything** to the browser: thinking blocks, tool calls and internal metadata may not be for users. Forward text deltas you mean to show.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Response buffering by a proxy or compression middleware, so streaming "doesn't work" in production.
+- Not aborting the model request when the client disconnects.
+- Saving the message or recording usage only on success, losing data when streams are cut.
+- Calling the model API from the browser to "make streaming easier", exposing the key.
+- A blank screen while a reasoning model thinks for ten seconds.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you stream LLM responses from the model to the browser, and what can go wrong?">
+
+The browser calls our API, which authenticates, rate-limits and builds the context, then opens a streaming request to the model. As text deltas arrive I forward each as a server-sent event, using fetch with a stream reader on the client because chat requests are POSTs. When the final message arrives I save it with its content blocks, record token usage and send a done event. If the client disconnects I abort the upstream request so we stop paying for unread tokens, and I record partial usage. The common production problems are buffering, from proxies, CDNs or compression middleware, which I disable on that route; load balancer idle timeouts during long reasoning pauses, which heartbeat comments prevent; and errors after the 200 is already sent, which become an error event the UI can show with a retry. For reasoning models I show a thinking state or a streamed summary, because time to first token is what users actually feel.
+
+<Fragment slot="deeper">
+
+- **SSE or WebSockets?** SSE for one-way token streams over plain HTTP; WebSockets if you already have a bidirectional channel.
+- **Does streaming reduce cost?** No, but aborting on disconnect avoids paying for unread output.
+- **What's TTFT made of?** Queueing, processing the input prompt, and any thinking before the first visible token.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Streaming", "Sending output tokens to the client as they are generated."],
+  ["TTFT", "Time to first token: the delay before the first output appears."],
+  ["Server-sent events", "A one-way HTTP streaming format of text events from server to client."],
+  ["Delta", "A small piece of newly generated text in a stream."],
+  ["Heartbeat", "A periodic comment sent to keep an idle connection open."],
+  ["Abort", "Cancelling an in-flight model request so generation stops."],
+]} />

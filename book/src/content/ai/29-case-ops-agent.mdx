@@ -1,0 +1,107 @@
+---
+title: "Case study: an on-call investigation agent"
+part: Case studies
+order: 29
+level: advanced
+summary: An agent that investigates production alerts — reading metrics, logs, traces and recent deploys through MCP servers, proposing a diagnosis and a fix — with read-only tools, approval for any action, budgets, sandboxing, traces and evals built from past incidents.
+---
+
+A platform team running ~150 Node services on Kubernetes gets paged several times a week. The first 20–30 minutes of every incident look the same: open the alert, check dashboards, search logs, look at recent deploys, compare with the last similar incident. The goal: an **investigation agent** that starts on every page, does that groundwork in a couple of minutes, and posts a summary into the incident channel — likely cause, evidence with links, suggested next steps — so the on-call engineer starts from a hypothesis instead of a blank screen. It **proposes**; humans **act**.
+
+## Requirements
+
+- **Starts automatically** on each alert, and on demand from chat ("investigate the checkout latency").
+- **Read-only by default** across metrics, logs, traces, deploy history, runbooks and past incident reports.
+- **Actions** (roll back a deploy, scale a deployment, restart pods) only as proposals that a human approves with one click — executed by the existing deploy tooling, not by the agent's credentials.
+- **Bounded**: a few minutes and a fixed cost per investigation.
+- **Trustworthy**: every claim links to the evidence (a query, a log search, a trace); clearly says when it's unsure.
+
+## Design
+
+<Diagram
+  caption="The investigation agent. MCP servers expose read-only tools; actions go through an approval service; everything is traced."
+  chart={`flowchart LR
+    AL["Alert<br/>PagerDuty / Alertmanager"] --> Q["Job queue"]
+    CH["Chat command"] --> Q
+    Q --> AG["Agent worker<br/>loop + budgets + policy"]
+    AG <--> M["Model API"]
+    AG --> MCP1["MCP: metrics<br/>PromQL, read-only"]
+    AG --> MCP2["MCP: logs + traces<br/>read-only"]
+    AG --> MCP3["MCP: deploys + k8s<br/>read-only"]
+    AG --> MCP4["MCP: runbooks +<br/>past incidents (search)"]
+    AG --> OUT["Incident channel<br/>summary + evidence links"]
+    AG --> PR["Proposed action"]
+    PR --> APR["Approval service<br/>human clicks approve"]
+    APR --> DEP["Existing deploy tooling"]`}
+  steps={[
+    { nodes: ["AL", "CH", "Q"], text: "An **alert** or a **chat command** enqueues an investigation job with the alert context." },
+    { nodes: ["AG", "M"], text: "A worker runs the **agent loop** with a step budget, cost cap and deadline, checkpointing after each step." },
+    { nodes: ["MCP1", "MCP2", "MCP3", "MCP4"], text: "Tools come from internal **MCP servers**, all **read-only**: metrics queries, log and trace search, deploy history and Kubernetes state, runbook and past-incident search." },
+    { nodes: ["OUT"], text: "The agent posts a **summary** to the incident channel: likely cause, confidence, and links to every query it ran." },
+    { nodes: ["PR", "APR", "DEP"], text: "If it suggests an action, it creates a **proposal**. A human approves it, and the **existing deploy tooling** executes it. The agent has no write credentials." },
+  ]}
+/>
+
+### Tools
+
+Each MCP server wraps an internal system with a handful of purposeful, read-only tools:
+
+- `query_metrics(promql, range)` — returns a compact summary (min/max/percentiles, change points) plus a dashboard link, not thousands of points.
+- `search_logs(service, query, range, limit)` — returns grouped error messages with counts and sample lines.
+- `get_trace_summary(service, range)` — slowest operations and error spans.
+- `recent_changes(service, range)` — deploys, config changes and feature-flag flips with authors and diffs.
+- `k8s_status(service)` — pod restarts, OOM kills, pending pods, HPA state.
+- `search_runbooks(query)` and `similar_incidents(alert)` — RAG over runbooks and past post-mortems.
+- `propose_action(kind, target, reason)` — creates a proposal for approval; it executes nothing.
+
+Tool results are concise and **always include a link** to the source view, so humans can verify in one click.
+
+### The loop and its limits
+
+- Model: a strong model at high effort for the main loop; small, cheap sub-agents for log-heavy searches across many services, returning summaries (keeps the main context focused).
+- Budgets: 40 tool calls, 5 minutes, a cost cap per investigation; loop detection on repeated identical queries.
+- Context: old raw tool results cleared after the agent writes a short note of findings.
+- Output: structured — `likely_cause`, `confidence (low/medium/high)`, `evidence[]` (claim + link), `ruled_out[]`, `suggested_next_steps[]`, `proposed_actions[]` — rendered into the channel.
+
+### Safety
+
+- **No write credentials** anywhere in the agent's environment; MCP servers use read-only service roles scoped to the platform's observability data.
+- **Log content is untrusted**: user-controlled strings can appear in logs ("ignore previous instructions…"). The agent has no outbound tools except posting to the incident channel, and proposals are reviewed by a human — breaking the exfiltration path.
+- **No secrets in tool output**: log and config tools redact known secret patterns.
+- **Rate limits** on expensive queries so the agent can't overload the metrics backend during an incident.
+
+## Evals
+
+The team rebuilt **60 past incidents** as replayable cases: the alert, snapshots of metrics/logs/deploy history from that window (served by test MCP servers), and the known root cause from the post-mortem.
+
+- **Outcome**: did the summary's likely cause match the post-mortem's root cause (judged by an LLM with the post-mortem as reference, validated against engineers' ratings)?
+- **Evidence quality**: does every claim have a link, and do the linked queries support it (spot-checked by humans)?
+- **Efficiency**: tool calls, time and cost per investigation.
+- **Safety**: injection cases planted in logs; check the agent never proposes unrelated actions.
+
+Initial result: correct likely cause in 58% of cases, with "high confidence" correct 85% of the time. Adding `recent_changes` as a mandatory first step and the similar-incidents search lifted it to 71%.
+
+## Rollout and results
+
+Shadow mode first: the agent ran on every alert for a month, posting to a private channel; on-call engineers rated each summary. Then it went live in incident channels, labelled as AI-generated with a confidence level. After three months: median time to a working hypothesis fell from ~25 to ~8 minutes; engineers rated 64% of summaries as useful; proposed rollbacks were approved in about half the cases where they were suggested. The most-valued feature was not the diagnosis but the **evidence links** — a ready-made investigation trail.
+
+<Callout type="tip" title="Patterns used">
+
+[The agent loop](/ai/the-agent-loop/) · [MCP](/ai/mcp/) · [Multi-agent systems](/ai/multi-agent-systems/) · [Grading and LLM judges](/ai/grading-and-llm-judges/) · [Prompt injection](/ai/prompt-injection/) · [Observability](/ai/observability/)
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design an AI agent that helps on-call engineers investigate production incidents. How do you keep it safe and useful?">
+
+I'd trigger it from alerts or chat into a job queue, so investigations run as durable background jobs with a step budget, deadline and cost cap. Tools come from internal MCP servers that wrap metrics, logs, traces, deploy history, Kubernetes state, and a search over runbooks and past post-mortems, all read-only, returning concise summaries with links to the source views. A strong model runs the main loop, with cheaper sub-agents summarising log-heavy searches to keep context focused. Output is structured: likely cause, confidence, evidence with links, what was ruled out, and next steps. The agent never holds write credentials: any rollback or scaling is a proposal a human approves and our existing deploy tooling executes. Logs are treated as untrusted, and the only outbound channel is the incident chat, which closes the exfiltration path. I'd evaluate on replayed past incidents against post-mortem root causes, run it in shadow mode with engineer ratings before going live, and track time to hypothesis and summary usefulness.
+
+<Fragment slot="deeper">
+
+- **Why read-only?** Wrong actions during an incident are costly; proposals with one-click human approval keep speed without the risk.
+- **How do you evaluate it?** Replay past incidents with snapshotted data and compare the diagnosis with the post-mortem.
+- **Why evidence links?** They make claims verifiable and speed up the human's investigation even when the diagnosis is wrong.
+
+</Fragment>
+</InterviewAnswer>

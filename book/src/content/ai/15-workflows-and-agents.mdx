@@ -1,0 +1,131 @@
+---
+title: Workflows versus agents
+part: Tools & agents
+order: 15
+level: core
+summary: The spectrum from a single call to autonomous agents, the common workflow patterns — chaining, routing, parallelisation, orchestrator-workers, evaluator-optimiser — when an agent is worth its cost, and how to start simple and add autonomy only where it pays.
+---
+
+Not every AI feature should be an "agent". There's a spectrum: a **single model call**; a **workflow**, where your code runs a fixed sequence of model calls and tools; and an **agent**, where the model decides its own steps in a loop until the task is done. Each step along it buys flexibility at the price of cost, latency, unpredictability and difficulty testing. The most common mistake in AI engineering today is building an agent when a workflow would do.
+
+<Analogy>
+  An assembly line versus a detective. An assembly line (workflow) does the same steps in the same order every time; it's fast, cheap, predictable, and great when you know the steps. A detective (agent) decides what to investigate next based on what they just found; you need one when you can't know the steps in advance — but they take longer, cost more, and you can't predict exactly what they'll do.
+</Analogy>
+
+## Why it matters
+
+"Should this be an agent?" is now a staple design question. Interviewers want to hear you start from the simplest design, name the standard workflow patterns, and justify autonomy with the task's needs, not hype.
+
+## The spectrum
+
+| | Single call | Workflow | Agent |
+|---|---|---|---|
+| Who decides the steps | — | your code | the model |
+| Predictability | high | high | lower |
+| Cost and latency | lowest | moderate, bounded | highest, variable |
+| Testing | easy | per step | needs end-to-end evals and traces |
+| Good for | classify, extract, summarise, answer | known multi-step processes | open-ended tasks with unknown steps |
+
+## Workflow patterns
+
+<Diagram
+  caption="Sequential patterns: chaining, routing and evaluator-optimiser. Your code controls the flow; the model fills in steps."
+  chart={`flowchart TB
+    subgraph CH["Prompt chaining"]
+      direction LR
+      c1["Draft"] --> c2{"Check"} --> c3["Polish"]
+    end
+    subgraph RT["Routing"]
+      direction LR
+      r0["Classify"] --> r1["Billing flow"]
+      r0 --> r2["Tech flow"]
+    end
+    subgraph EO["Evaluator-optimiser"]
+      direction LR
+      e1["Generate"] --> e2{"Evaluate"}
+      e2 -- "revise" --> e1
+      e2 -- "pass" --> e3["Done"]
+    end
+    CH ~~~ RT ~~~ EO`}
+/>
+
+<Diagram
+  caption="Fan-out patterns: parallelisation when the sub-tasks are known, orchestrator-workers when a model discovers them."
+  chart={`flowchart TB
+    subgraph PA["Parallelisation"]
+      direction LR
+      p0["Split"] --> p1["Part A"] & p2["Part B"]
+      p1 & p2 --> p3["Combine"]
+    end
+    subgraph OW["Orchestrator-workers"]
+      direction LR
+      o0["Model plans subtasks"] --> o1["Worker"] & o2["Worker"] & o4["Worker"]
+      o1 & o2 & o4 --> o3["Synthesise"]
+    end
+    PA ~~~ OW`}
+/>
+
+- **Prompt chaining** — split a task into steps, each a model call, with code checks between them ("draft the email → check tone and facts → format"). Easier to get right and to debug than one giant prompt.
+- **Routing** — classify the input (often with a small, cheap model), then send it to a specialised prompt, model or flow. Keeps each path simple and lets easy requests use cheaper models.
+- **Parallelisation** — run independent sub-tasks at once (review each file in a PR; check a reply for policy, tone and accuracy separately), or run the same task several times and vote.
+- **Orchestrator-workers** — a model plans sub-tasks that aren't known in advance, workers execute them, and a final step combines results. A bridge towards agents.
+- **Evaluator-optimiser** — one call generates, another evaluates against criteria and feeds back, looping until it passes or a limit is hit. Good when quality criteria are clear (translations, code that must pass tests).
+
+## When an agent is worth it
+
+Use an agent when **all** of these hold:
+
+- **The steps can't be specified in advance** — they depend on what's found along the way (debugging, research, multi-system investigations).
+- **The value justifies the cost** — agents can use 10–100× the tokens of a single call.
+- **The model is capable at the task type** — you've seen it succeed in testing.
+- **Errors are catchable and recoverable** — tests, review, sandboxing, rollbacks, or human approval for risky steps.
+
+If any is missing, use a workflow, or a workflow with one agentic step inside it.
+
+## Start simple, add autonomy where it pays
+
+1. Try a **single call** with good context. Measure it.
+2. If it can't do the job, decompose into a **workflow**. Measure each step.
+3. Only for the parts that genuinely need open-ended decisions, add an **agent loop** with tools, a step budget, and traces.
+
+Most production "agents" are workflows with an agentic step: routing, then a bounded tool-using loop for the hard path, then a validation step.
+
+## Choosing frameworks
+
+Frameworks (LangGraph, Mastra, the OpenAI Agents SDK, the Claude Agent SDK, Vercel AI SDK, and managed agent platforms) save boilerplate, add tracing and state, and handle common patterns. They also add abstraction you must understand when things go wrong. A good habit: be able to write the loop in plain code first (next chapter), then adopt a framework for what it actually saves you. Many workflows are just a few `async` functions.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Building an autonomous agent for a task with known, fixed steps.
+- One huge prompt doing classification, retrieval decisions, answering and formatting.
+- No per-step evaluation, so a failing workflow can't be diagnosed.
+- Adopting a heavy framework before understanding the underlying loop.
+- Agents without step budgets, cost limits or a path to a human.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="When would you build an agent rather than a workflow, and what patterns would you use first?">
+
+I start with the simplest thing that could work: a single well-contextualised call, measured on an eval set. If that's not enough I move to a workflow, where my code controls the steps and the model fills them in. The standard patterns are prompt chaining with checks between steps, routing to specialised prompts or cheaper models, parallelising independent sub-tasks or voting, orchestrator-workers when sub-tasks are discovered at runtime, and an evaluator-optimiser loop when quality criteria are clear. I only build an agent, where the model chooses its own steps in a loop, when the steps can't be known in advance, the value justifies 10 to 100 times the tokens, the model has proven capable on that task type, and mistakes are recoverable through tests, sandboxes or approvals. In practice most production systems are workflows with one bounded agentic step, with step limits, cost caps and full tracing.
+
+<Fragment slot="deeper">
+
+- **Why is routing so common?** It keeps each path simple and sends easy requests to cheaper models.
+- **What's the risk of agents?** Unpredictable cost, latency and actions, and harder testing.
+- **Framework or plain code?** Understand the loop in plain code first, then adopt a framework for what it saves.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Workflow", "A fixed sequence of model calls and tools controlled by your code."],
+  ["Agent", "A system where the model decides its own next steps in a loop until done."],
+  ["Prompt chaining", "Splitting a task into sequential model calls with checks between them."],
+  ["Routing", "Classifying an input and sending it to a specialised path."],
+  ["Orchestrator-workers", "A model plans sub-tasks, workers execute them, results are combined."],
+  ["Evaluator-optimiser", "A generate-and-critique loop that repeats until criteria are met."],
+]} />

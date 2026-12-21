@@ -1,0 +1,127 @@
+---
+title: Reliability, rate limits and fallbacks
+part: Production
+order: 23
+level: advanced
+summary: The ways LLM calls fail, retries with backoff and jitter, timeouts sized for slow calls, handling rate limits with queues and token budgets, fallbacks to other models or providers, AI gateways, circuit breakers, and degrading gracefully.
+---
+
+A model API is a dependency that is **slow, rate-limited, occasionally overloaded, and sometimes declines to answer**. Production AI features need the same resilience engineering as any critical dependency — retries, timeouts, circuit breakers, queues — tuned for calls that take seconds to minutes, plus some new tools: fallback models, refusal handling and output validation. The aim is that a provider hiccup degrades the feature instead of breaking the product.
+
+<Analogy>
+  A busy restaurant that relies on one specialist supplier. Sometimes deliveries are late, sometimes the supplier says "we're full today, try in an hour". A well-run kitchen has a backup supplier for key ingredients, a simpler menu for bad days, a queue for orders that can wait, and stops phoning a supplier that's clearly down rather than calling every thirty seconds.
+</Analogy>
+
+## Why it matters
+
+Interviewers ask "what happens when the model API is down or rate-limited?" They want layered defences, not "we'll retry".
+
+## How calls fail
+
+| Failure | Signal | Response |
+|---|---|---|
+| Rate limit | 429 with `retry-after` | wait and retry; queue; shed load |
+| Overloaded / server error | 529, 500, 503 | retry with backoff; fall back |
+| Timeout / connection drop | no response | retry (idempotent calls); stream long calls |
+| Bad request | 400 (too long, invalid param) | don't retry; fix or shrink |
+| Refusal | 200 with stop reason `refusal` | safe message; maybe fall back; don't loop |
+| Truncation | stop reason `max_tokens` | raise limit, continue, or fail clearly |
+| Bad output | invalid by your checks | retry with feedback once; then fallback or human |
+
+## Retries
+
+- Retry **429, 5xx, overloaded and network errors** — never 400s.
+- **Exponential backoff with jitter** (random spread) so many clients don't retry in sync; honour `retry-after`.
+- **Cap attempts and total time.** The user is waiting; three tries over 20 seconds beats ten over five minutes.
+- Use the SDK's built-in retries (configure `maxRetries`) rather than layering your own loop on top, which multiplies attempts.
+- For **streams that fail mid-way**, decide whether to retry from scratch (and discard partial output) or show partial output with an error.
+
+## Timeouts
+
+LLM calls are slow by normal standards. Size timeouts to the task: a short classification might allow 15 s; a long reasoning request, several minutes, streamed. Set timeouts **everywhere along the path** — client, load balancer, your API, the SDK — so the shortest one is deliberate. Use cancellation (abort) when the user leaves.
+
+## Rate limits
+
+Providers limit **requests per minute** and **tokens per minute** (input and output), per model, per organisation or workspace. To live within them:
+
+- **Know your headroom**: track usage against limits; providers return remaining quota in headers.
+- **Client-side throttling**: a token-bucket limiter in front of the API (shared across instances via Redis) so you smooth bursts instead of hitting 429s.
+- **Queue non-interactive work** (bulk jobs, background summarisation) and process at a controlled rate, or move it to batch APIs.
+- **Prioritise**: interactive user requests before background jobs; paying tenants before free ones.
+- **Request higher limits** or provisioned capacity well before launches.
+
+## Fallbacks
+
+<Diagram
+  caption="A fallback chain behind your client module. Each step trades some quality or freshness for availability."
+  chart={`flowchart LR
+    R["Request"] --> P["Primary model<br/>provider A"]
+    P -- "ok" --> OK["Response"]
+    P -- "overloaded / timeout / refusal" --> F1["Fallback model<br/>same provider, other model or region"]
+    F1 -- "ok" --> OK
+    F1 -- "fails" --> F2["Other provider<br/>or cloud platform"]
+    F2 -- "ok" --> OK
+    F2 -- "fails" --> DEG["Degraded mode<br/>cached answer · simpler feature · queue + notify"]`}
+  steps={[
+    { nodes: ["R", "P"], text: "Requests go to the **primary** model through your client module." },
+    { nodes: ["F1"], text: "On overload, timeouts, or some refusals, try a **fallback model** — another model of the same provider, or another region. Some APIs can do this server-side." },
+    { nodes: ["F2"], text: "For provider-wide outages, a **different provider** or the same model via a cloud platform (Bedrock, Vertex, Foundry)." },
+    { nodes: ["DEG"], text: "If everything fails, **degrade gracefully**: a cached answer, a simpler non-AI path, or queue the work and notify the user later." },
+  ]}
+/>
+
+Things to get right:
+
+- **Fallback prompts are tested.** A different model may need a different prompt; include fallbacks in your evals.
+- **Know what doesn't transfer**: prompt caches are per model (expect a cold, more expensive first call); some features or tool types may not exist on the fallback; conversation history with provider-specific blocks (thinking, tool formats) may need translation.
+- **Log which model served** each request, so quality metrics can be split.
+- **AI gateways** (LiteLLM, Portkey, Cloudflare AI Gateway, cloud provider gateways) centralise routing, retries, fallbacks, keys, rate limits and logging. Useful when several teams or providers are involved; another hop to operate.
+
+## Circuit breakers
+
+If a provider is failing, stop sending it traffic for a while instead of making every request wait for timeouts. A circuit breaker tracks recent failures; when they cross a threshold it "opens" and sends requests straight to the fallback, then periodically lets a trial request through to see if it has recovered.
+
+## Validating outputs
+
+Reliability includes **correct outputs**: schema checks, business rules, groundedness checks. On failure, one retry with the validation error as feedback often fixes it; beyond that, fall back or route to a human. Never loop indefinitely on bad output.
+
+## Degrading gracefully
+
+Design what the product does when AI isn't available: hide the AI button, show standard search instead of AI answers, accept the request and finish asynchronously, or fall back to rules. Users forgive "AI summary unavailable right now" far more than an error page.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Retrying 400s, or stacking your own retry loop on top of the SDK's.
+- Default 30-second HTTP timeouts on calls that need two minutes.
+- No client-side throttling, so traffic spikes become 429 storms.
+- Fallback models that were never evaluated with your prompts.
+- Background jobs competing with interactive users for the same rate limit.
+- The whole page failing because the AI widget's call failed.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you keep an LLM-powered feature reliable when the provider is rate-limiting or having an outage?">
+
+All calls go through one client module that handles the layers. Retries cover only 429s, overloaded, 5xx and network errors, with exponential backoff, jitter and respect for retry-after, capped in attempts and total time, using the SDK's retries rather than a second loop. Timeouts are sized per task, and long calls are streamed and cancelled if the user leaves. To stay under rate limits I throttle client-side with a shared token bucket, prioritise interactive traffic, and queue or batch background work. If the primary model is overloaded or failing, there's a tested fallback chain: another model or region, then another provider or the same model through a cloud platform. Each fallback runs a prompt we've evaluated, and we log which model served each request. A circuit breaker stops hammering a provider that's down. Outputs are validated, with one corrective retry, then a fallback or a human. If everything fails the product degrades gracefully, with a non-AI path or an async "we'll notify you", rather than an error page.
+
+<Fragment slot="deeper">
+
+- **Why jitter?** It spreads retries so clients don't all retry at the same moment and overload the service again.
+- **What doesn't carry over to a fallback model?** Prompt caches, some features and tools, and provider-specific history blocks.
+- **When use an AI gateway?** Several teams or providers, central keys, quotas, routing and logging.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Exponential backoff", "Waiting progressively longer between retries."],
+  ["Jitter", "Random variation in retry delays to avoid synchronised retries."],
+  ["Token bucket", "A rate-limiting algorithm that allows bursts up to a capacity and refills steadily."],
+  ["Fallback model", "An alternative model used when the primary fails."],
+  ["Circuit breaker", "A switch that stops calls to a failing dependency and routes to a fallback."],
+  ["AI gateway", "A proxy that centralises routing, retries, keys and logging for model calls."],
+]} />

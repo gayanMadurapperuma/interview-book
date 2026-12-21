@@ -1,0 +1,157 @@
+---
+title: Observability for LLM applications
+part: Production
+order: 24
+level: advanced
+summary: What to record for every model call, traces that follow a request through retrieval, model calls and tools, OpenTelemetry's GenAI conventions, the metrics and dashboards that matter, online quality signals, and handling prompts and outputs that contain personal data.
+---
+
+When a normal service misbehaves, logs and metrics usually point at an error. When an AI feature misbehaves, there's often **no error at all** — just a worse answer, a slower response, or a higher bill. LLM observability means recording enough about each request — what context was assembled, which model and prompt version ran, what came back, which tools were called, what it cost and how long it took — to answer "why did it say that?" and "what changed?" for any request, and to watch quality, not just uptime.
+
+<Analogy>
+  A flight data recorder. Most flights are uneventful and nobody looks at it. But when something goes wrong, investigators can replay exactly what the instruments showed and what the pilots did, step by step. Without it, all you have is "the plane landed somewhere unexpected".
+</Analogy>
+
+## Why it matters
+
+Debugging "the assistant told a customer the wrong refund policy last Tuesday" is impossible without traces. Interviewers ask what you'd log, how you'd trace agents, and how you'd monitor quality in production.
+
+## What to record per model call
+
+- **Identity**: request ID, trace ID, user/tenant (pseudonymised), feature.
+- **Configuration**: provider, model ID, prompt version / release ID, effort and other settings, tool definitions version.
+- **Input**: the assembled context — or at least its components and token counts (system, history, retrieved chunk IDs, tool results).
+- **Output**: the response content, stop reason, any tool calls.
+- **Usage and cost**: input, cached and output tokens; computed cost.
+- **Timing**: time to first token, total duration, retries, which fallback served.
+- **Outcome signals**: validation failures, refusals, user feedback, downstream success.
+
+## Traces
+
+<Diagram
+  caption="One request as a trace. Each step is a span with its own timing, tokens and attributes."
+  chart={`flowchart TB
+    R["chat.request · 6.2 s · $0.021"] --> A["rewrite_query · 0.4 s<br/>small model"]
+    R --> B["retrieve · 0.3 s<br/>hybrid search, 50 → 8 chunks"]
+    R --> C["chat claude-opus-5-5 · 3.1 s<br/>in 9,120 (cached 7,800) · out 410"]
+    C --> D["tool get_order · 0.2 s"]
+    R --> E["chat claude-opus-5-5 · 2.0 s<br/>final answer, end_turn"]
+    R --> F["guardrail.output · 0.1 s<br/>pass"]`}
+  steps={[
+    { nodes: ["R"], text: "The **root span** covers the whole request: total time and cost, user, feature and release." },
+    { nodes: ["A", "B"], text: "Child spans for **query rewriting** and **retrieval** show what was searched and which chunks came back." },
+    { nodes: ["C", "D"], text: "Each **model call** is a span with model, tokens (including cached), latency and stop reason; **tool calls** nest beneath." },
+    { nodes: ["E", "F"], text: "The final call and the **output guardrail**. Reading the tree answers 'why was this slow, expensive or wrong?'" },
+  ]}
+/>
+
+For agents and multi-agent systems, traces are the only practical way to understand a run: a tree of every model call, tool call and sub-agent, with inputs, outputs and cost.
+
+## OpenTelemetry GenAI conventions
+
+OpenTelemetry defines **semantic conventions for generative AI**: standard span names and attributes for model calls, agents and tools — provider, model, operation, token usage, finish reasons, and optional capture of messages. Using them means one tracing pipeline (the OpenTelemetry Collector) feeds whichever backend you use: general APM tools (Datadog, Honeycomb, Grafana, New Relic) or LLM-focused platforms (Langfuse, LangSmith, Arize Phoenix, Braintrust, Helicone). Many SDKs and frameworks emit these spans through instrumentation libraries.
+
+```ts
+import { trace, SpanStatusCode } from '@opentelemetry/api';
+const tracer = trace.getTracer('support-assistant');
+
+export async function tracedCreate(params: Anthropic.MessageCreateParamsNonStreaming, ctx: { feature: string; release: string }) {
+  return tracer.startActiveSpan(`chat ${params.model}`, async (span) => {
+    span.setAttributes({
+      'gen_ai.operation.name': 'chat',
+      'gen_ai.provider.name': 'anthropic',
+      'gen_ai.request.model': params.model,
+      'gen_ai.request.max_tokens': params.max_tokens,
+      'app.feature': ctx.feature,
+      'app.release': ctx.release,
+    });
+    try {
+      const res = await client.messages.create(params);
+      span.setAttributes({
+        'gen_ai.response.model': res.model,
+        'gen_ai.response.finish_reasons': [res.stop_reason ?? 'unknown'],
+        'gen_ai.usage.input_tokens': res.usage.input_tokens,
+        'gen_ai.usage.output_tokens': res.usage.output_tokens,
+      });
+      return res;
+    } catch (err) {
+      span.recordException(err as Error);
+      span.setStatus({ code: SpanStatusCode.ERROR });
+      throw err;
+    } finally {
+      span.end();
+    }
+  });
+}
+```
+
+<Callout type="note" title="Check before you quote">
+  The OpenTelemetry GenAI semantic conventions were still marked as in development through 2025–2026, and attribute names have changed between versions. Pin the convention version your instrumentation uses, and check the current spec.
+</Callout>
+
+## Metrics and dashboards
+
+| Area | Metrics |
+|---|---|
+| Traffic | requests by feature, model, tenant |
+| Latency | time to first token and total, p50/p95/p99, by model and feature |
+| Cost | cost per request and per day, by feature and tenant; cache hit ratio |
+| Reliability | error rate by type, 429s, retries, fallback rate, timeouts |
+| Model behaviour | stop reasons (refusal, max_tokens rates), tool-call counts, agent steps per run |
+| Quality | online eval scores (sampled), thumbs up/down, regenerate rate, escalation rate |
+| Safety | guardrail blocks, injection detections, PII redactions |
+
+Alert on **changes**: a jump in cost per request, a drop in cache hit ratio, a rise in refusals or `max_tokens` stops, a fall in thumbs-up rate after a release.
+
+## Online quality monitoring
+
+- **Sample** a percentage of production traffic and run your LLM judges on it asynchronously (faithfulness, relevance, policy).
+- **Implicit signals**: users regenerating, editing the output, abandoning, asking the same question again, escalating to a human.
+- **Explicit signals**: thumbs, ratings, "report a problem" with the trace ID attached.
+- **Review queues**: route low-scoring or flagged traces to humans weekly; turn findings into eval cases.
+
+## Personal data in traces
+
+Prompts and outputs often contain personal or confidential data, so traces are sensitive:
+
+- **Redact** known PII patterns before storage, or store content separately with tighter access.
+- **Make content capture configurable** — full content in development, metadata only or sampled content in production, per tenant agreement.
+- **Retention limits** and deletion when users request it.
+- **Access control and audit** on who can read traces.
+- Mind where traces go: a third-party observability vendor is another processor of the data.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Logging only errors, so bad-but-successful answers leave no trace.
+- Not recording the prompt version and model, so nobody can tell what produced an output.
+- Agent runs with no trace tree, making failures impossible to explain.
+- Storing full prompts with personal data indefinitely, readable by everyone.
+- Dashboards with uptime and latency but no cost or quality.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What would you put in place to observe and debug an LLM-powered assistant in production?">
+
+Every request gets a trace, using OpenTelemetry's GenAI conventions so it works with our existing pipeline: a root span for the request, with child spans for query rewriting, retrieval with the chunk IDs returned, each model call with model, prompt release, token usage including cached tokens, latency, stop reason and cost, each tool call, and guardrail checks. For agents that becomes a tree of every step and sub-agent. Dashboards cover traffic, time to first token and total latency percentiles, cost per request and per tenant, cache hit ratio, errors, fallbacks, and stop-reason rates like refusals and truncations, with alerts on sudden changes, especially after a release. For quality I sample production traffic and run LLM judges asynchronously, and track implicit signals like regenerations and escalations plus explicit feedback linked to trace IDs; flagged traces go to a weekly human review that feeds the eval set. Because prompts contain personal data, content capture is configurable, redacted, access-controlled and retention-limited.
+
+<Fragment slot="deeper">
+
+- **Why OpenTelemetry?** One standard instrumentation feeding any backend, without vendor lock-in.
+- **What signals quality drops?** Falling judge scores and thumbs-up rate, rising regenerations, refusals and escalations.
+- **What's sensitive in traces?** Prompts, retrieved documents and outputs, which often contain personal data.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Trace", "A tree of timed spans following one request through every step."],
+  ["Span", "One timed operation in a trace, with attributes."],
+  ["GenAI semantic conventions", "OpenTelemetry's standard attributes for model, agent and tool spans."],
+  ["Online evaluation", "Grading a sample of live traffic for quality."],
+  ["Implicit feedback", "Quality signals from behaviour, such as regenerations or escalations."],
+  ["Redaction", "Removing personal or sensitive data before storing it."],
+]} />

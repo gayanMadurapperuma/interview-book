@@ -1,0 +1,63 @@
+---
+/**
+ * The filterable bank of system design questions reported for top companies,
+ * grouped by pattern family. Data lives in src/data/sd-questions.ts.
+ */
+import { CATEGORIES, COMPANIES, QUESTIONS } from '../data/sd-questions';
+import { withBase } from '../lib/subjects';
+
+const levelLabel = { mid: 'Mid', senior: 'Senior', staff: 'Staff+' } as const;
+---
+<section class="qbank" data-pagefind-ignore="all">
+  <div class="qb-filters" role="group" aria-label="Filter by company">
+    <button type="button" class="qb-chip" aria-pressed="true" data-company="">All companies</button>
+    {COMPANIES.map((c) => <button type="button" class="qb-chip" aria-pressed="false" data-company={c}>{c}</button>)}
+  </div>
+  <label class="qb-common"><input type="checkbox" id="qbCommon" /> Most asked only</label>
+  <p class="qb-count" aria-live="polite"><span id="qbCount">{QUESTIONS.length}</span> questions</p>
+
+  {CATEGORIES.map((cat, i) => {
+    const qs = QUESTIONS.filter((q) => q.category === cat.key);
+    return (
+      <div class="qb-cat" data-cat={cat.key}>
+        <h3 class="qb-cat-h"><span class="qb-num">{i + 1}</span> {cat.name}</h3>
+        <p class="qb-pattern">{cat.pattern} <a href={withBase(cat.deepDive)}>Learn the pattern →</a></p>
+        <ul class="qb-list">
+          {qs.map((q) => (
+            <li class="qb-q" data-companies={q.companies.join('|')} data-common={q.common ? '1' : '0'}>
+              <a href={withBase(q.link)}>{q.q}</a>
+              {q.common && <span class="qb-hot" title="Reported very often">most asked</span>}
+              <span class={`qb-level qb-${q.level}`}>{levelLabel[q.level]}</span>
+              <span class="qb-cos">{q.companies.join(' · ')}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  })}
+</section>
+
+<script>
+  const root = document.querySelector<HTMLElement>('.qbank');
+  if (root) {
+    let company = '';
+    const common = root.querySelector<HTMLInputElement>('#qbCommon')!;
+    const count = root.querySelector<HTMLElement>('#qbCount')!;
+    const apply = () => {
+      let shown = 0;
+      root.querySelectorAll<HTMLElement>('.qb-q').forEach((li) => {
+        const ok = (!company || li.dataset.companies!.split('|').includes(company)) && (!common.checked || li.dataset.common === '1');
+        li.hidden = !ok;
+        if (ok) shown++;
+      });
+      root.querySelectorAll<HTMLElement>('.qb-cat').forEach((c) => { c.hidden = !c.querySelector('.qb-q:not([hidden])'); });
+      count.textContent = String(shown);
+    };
+    root.querySelectorAll<HTMLButtonElement>('.qb-chip').forEach((b) => b.addEventListener('click', () => {
+      company = b.dataset.company ?? '';
+      root.querySelectorAll('.qb-chip').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      apply();
+    }));
+    common.addEventListener('change', apply);
+  }
+</script>

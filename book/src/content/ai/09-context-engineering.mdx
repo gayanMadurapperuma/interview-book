@@ -1,0 +1,129 @@
+---
+title: Context engineering
+part: Prompts & context
+order: 9
+level: advanced
+summary: Treating the context window as a budget — what goes in and in which order, long context versus retrieval, conversation history strategies, compaction and context editing, memory across sessions, and keeping the prefix stable for caching.
+---
+
+**Context engineering** is deciding, for every model call, exactly what information goes into the context window: instructions, examples, tool definitions, retrieved documents, conversation history, tool results, memory. Prompt engineering is about how you phrase instructions; context engineering is about **what the model gets to see**. As features grow into long conversations and agents that run for hours, it becomes the main determinant of quality, latency and cost.
+
+<Analogy>
+  Preparing a briefing pack for an executive before a meeting. They're brilliant but have twenty minutes. Hand them the full archive and they'll miss the key page. Hand them nothing and they'll improvise. The skill is the pack: the agenda first, the two documents that matter, a one-page summary of previous meetings rather than the transcripts, and a note of where to find more if needed.
+</Analogy>
+
+## Why it matters
+
+"The model ignores part of my prompt", "costs grow with every turn", and "the agent forgets what it was doing" are context problems. Senior AI interviews ask how you'd manage context for long conversations and agents, and how you'd balance long context against retrieval.
+
+## The context budget
+
+Everything shares one window, and every token costs money and latency:
+
+<Diagram
+  caption="What fills the context window in a typical agent request. Stable parts first, so they can be cached; volatile parts last."
+  chart={`flowchart TB
+    A["Tool definitions<br/>stable"] --> B["System prompt + examples<br/>stable"]
+    B --> C["Long-lived memory / summary<br/>changes rarely"]
+    C --> D["Conversation history<br/>grows each turn"]
+    D --> E["Retrieved documents + tool results<br/>per turn, often the biggest"]
+    E --> F["Latest user message"]
+    F --> G["Room for output + reasoning"]`}
+  steps={[
+    { nodes: ["A", "B"], text: "**Stable content first**: tool definitions, system prompt and examples. Unchanged across requests, so they can be **cached**." },
+    { nodes: ["C"], text: "**Memory** or a running summary of earlier sessions changes rarely." },
+    { nodes: ["D"], text: "**History** grows every turn. Left alone, it eventually dominates cost and pushes out everything else." },
+    { nodes: ["E"], text: "**Retrieved documents and tool results** change every turn and are often the largest part. Send only what's relevant." },
+    { nodes: ["F", "G"], text: "The newest message, and **room for the answer** and any reasoning. Running out of room truncates output." },
+  ]}
+/>
+
+Principles:
+
+- **Relevant beats more.** Irrelevant context costs money and distracts the model. Quality often *improves* when you remove material.
+- **Order matters.** Put stable material first (for caching) and the most important material where the model attends to it reliably: instructions near the top, the question at the end, key documents near the question.
+- **Make it legible.** Tags, titles, sources and dates on documents help the model use them and cite them.
+- **Measure it.** Log token counts per section, so you see what's growing.
+
+## Long context or retrieval?
+
+With windows of up to a million tokens, you can sometimes skip retrieval and send everything.
+
+| | Long context (send it all) | Retrieval (send what's relevant) |
+|---|---|---|
+| Setup | none | indexing, chunking, search |
+| Per-request cost | high (pay for all tokens, less with caching) | low |
+| Latency | higher | lower |
+| Corpus size | must fit in the window | unlimited |
+| Freshness and access control | per request, easy | in the index, must be designed |
+| Risk | detail lost in the middle; cost surprises | relevant text not retrieved |
+
+A practical rule: if the material is **small, stable and used repeatedly** (a contract, a codebase subset, a product manual), long context with **prompt caching** is simple and strong. If it's **large, changing or permissioned** (a help centre, all company documents), use retrieval ([Building a RAG pipeline](/ai/building-a-rag-pipeline/)). Many systems combine them: retrieve generously, then let a long-context model read the top results in full.
+
+## Conversation history strategies
+
+| Strategy | How | Trade-off |
+|---|---|---|
+| Send everything | full history each turn | simple; cost grows quadratically over a conversation |
+| Sliding window | last N turns | cheap; forgets early facts |
+| Summarise | replace old turns with a summary | keeps gist; loses detail; summary can drift |
+| **Compaction** (provider-side) | the API summarises old context automatically near a threshold | little code; you must pass back the compaction blocks |
+| **Context editing** | drop old tool results or reasoning blocks, keep the conversation | great for agents with bulky tool outputs |
+| Retrieve from history | index past turns, fetch relevant ones | scales to very long sessions; more machinery |
+
+For agents, the biggest win is usually **clearing old tool results**: a file the agent read twenty steps ago doesn't need to stay in context word for word.
+
+## Memory across sessions
+
+The model remembers nothing between conversations. "Memory" is your system storing facts and bringing them back:
+
+- **Explicit profile data** — preferences, plan, timezone — from your database, injected into the system prompt.
+- **Extracted memories** — the model (or a background job) writes short notes ("prefers metric units") to a store; you retrieve relevant ones per request.
+- **Memory tools** — the model reads and writes a memory directory or store through tool calls, deciding itself what to keep.
+
+Memory is user data: apply access control, let users see and delete it, and guard against injected "memories" from untrusted content.
+
+## Stable prefixes and caching
+
+Providers cache the processed prefix of a prompt, so repeated requests that **start identically** are much cheaper and faster ([Cost and latency](/ai/cost-and-latency/)). Design for it:
+
+- Tools, then system prompt, then history, then the new content — in a fixed order.
+- No timestamps, request IDs or user names in the system prompt; put per-request details later.
+- Deterministic tool lists and JSON serialisation (sorted keys), so bytes don't change.
+- Add to the end of the conversation instead of editing earlier messages.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Stuffing every possibly relevant document into the prompt "just in case".
+- Unbounded conversation history, so long sessions get slow, expensive and eventually fail.
+- Putting `new Date()` or a user ID at the top of the system prompt, breaking caching.
+- Agents carrying every past tool output forever.
+- Saving "memories" from untrusted content without review, letting an attacker plant instructions.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A chat assistant gets slower, more expensive and less accurate as conversations get longer. What do you do?">
+
+That's a context problem: the history grows every turn, so cost and latency grow with it, and older turns crowd out what matters. First I'd measure what fills the context per request: tool definitions, system prompt, history, retrieved documents, tool results. Then I'd fix the order so the stable parts, tools and system prompt, come first and stay byte-identical, which makes prompt caching effective. For history I'd stop sending everything: either a sliding window plus a running summary, or the provider's compaction, which summarises older context automatically near a threshold. If it's an agent, clearing old tool results is usually the biggest saving. Facts that must survive across sessions go into explicit memory: a store the system writes short notes to and retrieves from, with access control and a way for users to delete them. And I'd check the change with the eval set, including long conversations, to make sure answers got better, not just cheaper.
+
+<Fragment slot="deeper">
+
+- **Long context or RAG?** Small, stable, reused material: long context with caching. Large, changing or permissioned material: retrieval.
+- **What breaks prompt caching?** Any change in the prefix: timestamps, reordered tools, edited earlier messages.
+- **Compaction or context editing?** Compaction summarises the conversation; context editing removes specific old content such as tool results.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Context engineering", "Deciding exactly what information goes into the model's context for each call."],
+  ["Context window", "The model's token limit for input plus output in one request."],
+  ["Compaction", "Automatically summarising older context when a conversation nears a size threshold."],
+  ["Context editing", "Removing specific old content, such as tool results, from the context."],
+  ["Memory", "Facts your system stores and brings back into context across sessions."],
+  ["Stable prefix", "An unchanging start of the prompt that providers can cache."],
+]} />

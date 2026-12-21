@@ -1,0 +1,88 @@
+---
+title: How to use this volume
+part: Start here
+order: 1
+level: foundation
+summary: How each design is worked — the same seven steps the interview expects — the numbers worth memorising for estimates, a cheat sheet of the building blocks, and how the five pattern families let one design answer many questions.
+---
+
+This volume works through five system design interview questions the way a strong candidate does in the room: clarify, size, sketch, deepen, harden. Each design represents a **pattern family** — a type of problem that many interview questions are really versions of. Learn Ticketmaster properly and you can answer hotel booking, flash sales and payments; learn Uber and you can answer Yelp, food delivery and geofencing. The theory behind every step lives in [Volume V, System Design](/sd/interview-framework/); this volume applies it.
+
+<Analogy>
+  Learning to cook from five master recipes rather than five hundred dishes. A good stock, a sauce, a bread dough, a braise and a custard teach you the techniques behind most of a menu. When someone asks for a dish you've never made, you recognise which master recipe it's built on and adapt.
+</Analogy>
+
+## The seven steps, every time
+
+<Diagram
+  caption="The interview delivery framework used by every design in this volume, with a rough time budget for a 45-minute round."
+  chart={`flowchart LR
+    A["1 · Requirements<br/>~5 min"] --> B["2 · Estimates<br/>~3 min"]
+    B --> C["3 · Core entities<br/>+ API ~5 min"]
+    C --> D["4 · High-level design<br/>~10 min"]
+    D --> E["5 · Deep dives<br/>~15 min"]
+    E --> F["6 · Failures + scale<br/>~5 min"]
+    F --> G["7 · Wrap-up<br/>~2 min"]`}
+  steps={[
+    { nodes: ["A"], text: "**Requirements**: ask clarifying questions, then write down 3–5 functional requirements, the key non-functional ones (with numbers), and what's out of scope." },
+    { nodes: ["B"], text: "**Estimates**: only the numbers that change the design — peak QPS, storage, bandwidth, hot keys. State what each number implies." },
+    { nodes: ["C"], text: "**Core entities and API**: the nouns of the system and the endpoints or events that satisfy each functional requirement." },
+    { nodes: ["D"], text: "**High-level design**: boxes and arrows that satisfy every functional requirement, simply. Walk each request through it." },
+    { nodes: ["E"], text: "**Deep dives**: go after the non-functional requirements — the hard parts where the interesting algorithms and trade-offs live. Interviewers spend most time here at senior level and above." },
+    { nodes: ["F"], text: "**Failures and scale**: what breaks, what happens when it does, how it grows to 10×, multi-region, monitoring." },
+    { nodes: ["G"], text: "**Wrap-up**: summarise the design, its trade-offs, and what you'd do next with more time." },
+  ]}
+/>
+
+Each design in this volume is split the same way:
+
+1. **Requirements and estimates** — the questions to ask, the requirements board, and the back-of-envelope maths.
+2. **API, data model and high-level design** — built up one requirement at a time.
+3. **Deep dives** — the category's core algorithms, with alternatives compared.
+4. **At scale: failures, the interview script, and variants** — how it breaks, what to say minute by minute, what's expected at each level, and how to apply the pattern to related questions.
+
+## Numbers worth knowing
+
+<Estimate title="Handy constants for estimates" rows={[
+  ['Seconds per day', '24 × 3,600', '≈ 86,400 ≈ **10⁵**'],
+  ['1M requests/day', '10⁶ ÷ 10⁵', '≈ **12 QPS** average'],
+  ['Peak vs average', 'typical consumer traffic', '**2–10×** average'],
+  ['Single Postgres primary', 'simple indexed writes, good hardware', '**~5–20k writes/s**'],
+  ['Redis single node', 'simple GET/SET', '**~100k+ ops/s**'],
+  ['Kafka partition', 'sustained throughput', '**~10 MB/s** or more'],
+  ['Same-region round trip', 'between services', '**~0.5–1 ms**'],
+  ['Cross-continent round trip', 'e.g. US ↔ Europe', '**~70–150 ms**'],
+  ['1 KB × 1B rows', '10³ × 10⁹ bytes', '**1 TB**'],
+  ['Video, 1080p', 'compressed streaming bitrate', '**~5 Mbit/s ≈ 2 GB/hour**'],
+]} note="Round aggressively. The goal is the order of magnitude and what it implies (one database or many? fits in memory or not?), not precision. See [Estimation](/sd/estimation/) for the method." />
+
+## Building blocks cheat sheet
+
+- **Load balancer / API gateway** — spreads traffic, terminates TLS, auth, rate limits ([Load balancing](/sd/load-balancing/)).
+- **Stateless services** — scale horizontally; state goes to stores ([Scalability](/sd/scalability-statelessness/)).
+- **Relational database** — transactions and constraints; the default for money and inventory.
+- **Wide-column / key-value store** (DynamoDB, Cassandra) — huge write volume, simple access patterns.
+- **Cache** (Redis) — hot reads, counters, locks with TTLs ([Caching](/sd/caching/)).
+- **Queue / log** (SQS, Kafka) — decouple, buffer bursts, replay ([Messaging](/sd/messaging/), [Kafka](/sd/kafka/)).
+- **Object storage + CDN** — big files, served from the edge ([Object storage and CDNs](/sd/object-storage-cdn/)).
+- **Search index** (OpenSearch) — text and geo queries ([Search engines](/sd/search-engines/)).
+- **Stream processor** (Flink) — windows and aggregations over events.
+- **WebSockets / SSE** — push updates to clients.
+
+## The five pattern families
+
+| Family | Deep dive | Core difficulty |
+|---|---|---|
+| Contended inventory | [Ticketmaster](/sdi/ticketmaster-requirements/) | never sell the same seat twice under a stampede |
+| Geospatial matching | [Uber](/sdi/uber-requirements/) | index millions of moving points; match fast and fairly |
+| Media pipelines | [YouTube](/sdi/youtube-requirements/) | huge uploads, async processing, global delivery |
+| Sync and collaboration | [Docs and Dropbox](/sdi/docs-dropbox-requirements/) | concurrent edits and many devices converging |
+| Stream aggregation | [Ad-click aggregator](/sdi/ad-click-requirements/) | count billions of events exactly-enough, fast |
+
+[What top companies ask](/sdi/what-top-companies-ask/) maps the questions reported at Google, Meta, Amazon, Netflix, Microsoft and others onto these families, and onto Volume V's messaging and infrastructure designs.
+
+<Callout type="tip" title="How to practise">
+
+Read a design once. Then close the book, set a 45-minute timer, and do it out loud on a whiteboard or a blank page. Compare. Then do one of its variants cold — that's where the pattern sticks.
+
+</Callout>

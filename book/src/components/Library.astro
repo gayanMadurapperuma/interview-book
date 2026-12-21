@@ -1,0 +1,115 @@
+---
+/**
+ * The Library menu: every volume, grouped by shelf, in one panel under the
+ * masthead. A disclosure (button + panel), not an ARIA menu, so Tab moves
+ * through the links. Opens from the header button, from any element with
+ * [data-library-open], or with the "library:open" event.
+ */
+import { SHELVES, SUBJECTS, withBase } from '../lib/subjects';
+interface Props { active?: string }
+const { active } = Astro.props;
+const navUrl = withBase('/nav.json');
+---
+<button class="library-btn" id="libraryBtn" aria-expanded="false" aria-controls="libraryPanel">
+  <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5v11M5.5 2.5v11M8.5 3.2l3.6 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg>
+  <span class="lb-text">Library</span>
+  <svg class="lb-caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 4 5 6.5 7.5 4" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</button>
+
+<div class="library-panel" id="libraryPanel" hidden data-pagefind-ignore>
+  <div class="lp-inner">
+    <div class="lp-head">
+      <p class="caps">The library</p>
+      <a class="lp-continue" id="libraryContinue" hidden></a>
+      <button class="icon-btn lp-close" id="libraryClose" aria-label="Close library">
+        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="lp-shelves">
+      {SHELVES.map((sh) => (
+        <section class="lp-shelf" aria-labelledby={`shelf-${sh.key}`}>
+          <h2 class="caps" id={`shelf-${sh.key}`}>{sh.name}</h2>
+          <ul>
+            {SUBJECTS.filter((s) => s.shelf === sh.key).map((s) => (
+              <li data-subject={s.key}>
+                <a href={withBase(`/${s.key}/`)} aria-current={active === s.key ? 'page' : undefined}>
+                  <span class="lp-num">{s.volume}</span>
+                  <span class="lp-name">{s.name}</span>
+                  <span class="lp-tag">{s.tagline}</span>
+                </a>
+              </li>
+            ))}
+            {sh.key === 'practice' && (
+              <li class="lp-lab">
+                <a href={withBase('/demos/')} aria-current={active === 'demos' ? 'page' : undefined}>
+                  <span class="lp-num" aria-hidden="true">●</span>
+                  <span class="lp-name">Demo Lab</span>
+                  <span class="lp-tag">Step through the event loop line by line.</span>
+                </a>
+              </li>
+            )}
+          </ul>
+        </section>
+      ))}
+    </div>
+  </div>
+</div>
+
+<script define:vars={{ navUrl }}>
+  const btn = document.getElementById('libraryBtn');
+  const panel = document.getElementById('libraryPanel');
+  const closeBtn = document.getElementById('libraryClose');
+  const cont = document.getElementById('libraryContinue');
+  let returnTo = null;
+  let continueLoaded = false;
+
+  async function loadContinue() {
+    if (continueLoaded) return;
+    continueLoaded = true;
+    try {
+      const read = JSON.parse(localStorage.getItem('book:read') || '{}');
+      const ids = Object.keys(read);
+      if (!ids.length) return;
+      const last = ids.sort((a, b) => read[b] - read[a])[0];
+      const { chapters } = await (await fetch(navUrl)).json();
+      const i = chapters.findIndex((c) => c.id === last);
+      if (i < 0) return;
+      const next = chapters[i + 1];
+      const pick = next && next.v === chapters[i].v && !read[next.id] ? next : chapters[i];
+      cont.href = pick.u;
+      cont.textContent = (pick === chapters[i] ? 'Last read: ' : 'Continue reading: ') + pick.t + ' →';
+      cont.hidden = false;
+    } catch (e) {}
+  }
+
+  function open(from) {
+    returnTo = from || document.activeElement;
+    panel.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    document.body.classList.add('library-open');
+    document.body.classList.remove('toc-open');
+    (panel.querySelector('a[aria-current="page"]') || panel.querySelector('.lp-shelf a'))?.focus();
+    loadContinue();
+  }
+  function close(restore = true) {
+    if (panel.hidden) return;
+    panel.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    document.body.classList.remove('library-open');
+    if (restore && returnTo && returnTo.focus) returnTo.focus();
+  }
+
+  btn.addEventListener('click', (e) => { e.stopPropagation(); panel.hidden ? open(btn) : close(); });
+  closeBtn.addEventListener('click', () => close());
+  document.addEventListener('click', (e) => {
+    const opener = e.target.closest && e.target.closest('[data-library-open]');
+    if (opener) { e.preventDefault(); e.stopPropagation(); open(opener); return; }
+    if (!panel.hidden && !panel.contains(e.target)) close(false);
+  });
+  document.addEventListener('library:open', () => open());
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) { e.stopPropagation(); close(); } });
+  // closing when focus leaves the panel keeps Tab order sane
+  panel.addEventListener('focusout', (e) => {
+    if (e.relatedTarget && !panel.contains(e.relatedTarget) && e.relatedTarget !== btn) close(false);
+  });
+</script>
