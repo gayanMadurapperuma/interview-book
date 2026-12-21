@@ -1,0 +1,123 @@
+---
+title: Contract and property-based testing
+part: Testing
+order: 4
+level: advanced
+summary: Two powerful techniques beyond example tests — consumer-driven contract testing with Pact and schema-based contracts for APIs and events, and property-based testing with fast-check to find edge cases by checking invariants over generated inputs, including stateful and round-trip properties.
+---
+
+Example-based tests check the cases you thought of. Two techniques extend them: **contract tests** verify that independently deployed services still agree with each other, and **property-based tests** generate hundreds of inputs to find the cases you didn't think of.
+
+## Contract testing
+
+In a microservice system, end-to-end tests that deploy everything together are slow and fragile. Yet the riskiest bugs live at boundaries: a provider renames a field, a consumer relies on a value the provider never promised. **Contract tests** check each side against a shared contract, separately.
+
+### Consumer-driven contracts (Pact)
+
+<Diagram
+  caption="Consumer-driven contract testing: the consumer's tests produce a contract; the provider verifies it in its own pipeline."
+  chart={`flowchart LR
+    CT["Consumer tests<br/>against a Pact mock provider"] --> PACT["Contract (pact file)<br/>requests + minimal expected responses"]
+    PACT --> BROKER[("Pact Broker")]
+    BROKER --> PV["Provider verification<br/>replay requests against real provider"]
+    PV --> CAN{"can-i-deploy?"}
+    CAN -- "yes" --> DEP["Deploy"]
+    CAN -- "no" --> BLOCK["Block: breaking change"]`}
+  steps={[
+    { nodes: ["CT", "PACT"], text: "The consumer's tests describe the requests it makes and the parts of the response it actually uses, running against a mock provider. This generates a pact file." },
+    { nodes: ["BROKER"], text: "Pacts are published to a broker, tagged with versions and environments." },
+    { nodes: ["PV"], text: "The provider's CI replays each consumer's requests against the real provider (with state set-up hooks) and checks the responses satisfy the contract." },
+    { nodes: ["CAN", "DEP", "BLOCK"], text: "Before deploying either side, can-i-deploy checks that the versions in the target environment are compatible." },
+  ]}
+/>
+
+Benefits: providers learn exactly which fields consumers depend on (safe to remove the rest), and teams deploy independently with confidence. Costs: tooling and discipline across teams; best where you control both sides.
+
+### Schema-based contracts
+
+Lighter-weight alternatives:
+
+- **OpenAPI** as the contract for HTTP APIs: validate responses against it in provider tests; generate typed clients for consumers; detect breaking changes with diff tools (oasdiff) in CI.
+- **Event schemas** (JSON Schema, Avro, Protobuf) in a registry with compatibility rules (backward/forward) enforced on publish ([Data encoding and serialization](/cs/data-encoding-and-serialization/)).
+- **GraphQL** schema checks against recorded client operations.
+
+```ts
+// Provider test: every response must match the OpenAPI spec
+import { expect } from 'vitest';
+import { validateResponse } from './openapi-validator';
+
+it('GET /orders/:id matches the contract', async () => {
+  const res = await app.inject({ method: 'GET', url: `/orders/${order.id}` });
+  expect(validateResponse('getOrder', res.statusCode, res.json())).toEqual([]);
+});
+```
+
+## Property-based testing
+
+Instead of specific examples, state a **property** that must hold for all valid inputs; the framework generates many inputs and, on failure, **shrinks** to a minimal counterexample.
+
+```ts
+import fc from 'fast-check';
+import { encode, decode } from './cursor';
+
+it('decode(encode(x)) === x for any cursor', () => {
+  fc.assert(fc.property(
+    fc.record({ id: fc.uuid(), createdAt: fc.date() }),
+    (cursor) => { expect(decode(encode(cursor))).toEqual(cursor); },
+  ));
+});
+```
+
+### Kinds of properties
+
+| Property | Example |
+|---|---|
+| Round trip | `parse(format(x)) == x`; serialise/deserialise; encrypt/decrypt |
+| Invariants | splitting a bill: shares sum to total, differ by at most 1 cent |
+| Idempotence | `normalise(normalise(x)) == normalise(x)`; applying an event twice |
+| Oracle / differential | new optimised implementation equals the simple reference one |
+| Metamorphic | sorting then filtering equals filtering then sorting |
+| Never crashes | any string input returns a validation error, never throws |
+
+### Stateful (model-based) testing
+
+Generate random **sequences of operations** against the system and a simple model, and check they agree after each step — powerful for caches, queues, rate limiters and data structures:
+
+```ts
+// Commands: put, get, delete on an LRU cache vs a simple Map-based model
+fc.assert(fc.property(fc.commands([putCmd, getCmd, deleteCmd]), (cmds) => {
+  fc.modelRun(() => ({ model: new ModelLru(3), real: new LruCache(3) }), cmds);
+}));
+```
+
+See [LRU cache and key-value store](/lld/lru-and-kv-store/) for a good target.
+
+### Tips
+
+- Start with simple properties (round trips, no crashes) — they find real bugs quickly.
+- Constrain generators to valid domains (`fc.integer({ min: 1 })`), or test validation separately.
+- Record the seed of failures to reproduce; add shrunk counterexamples as regular example tests.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you stop one team's API change from breaking another team's service without slow end-to-end tests?">
+
+With contract testing. In the consumer-driven approach, like Pact, the consumer's tests record the requests it makes and the fields it actually relies on, producing a contract that's published to a broker. The provider's pipeline replays those requests against the real service and verifies the responses still satisfy every consumer's contract, and a can-i-deploy check blocks a release that would break a consumer in the target environment. A lighter option is treating an OpenAPI or event schema as the contract — validating provider responses against it, generating clients from it, and running breaking-change detection in CI, with a schema registry enforcing compatibility for events. Either way, teams deploy independently and only a few end-to-end tests remain for critical journeys.
+
+<Fragment slot="deeper">
+
+- **What's shrinking?** Reducing a failing generated input to a minimal counterexample.
+- **Good first property?** A round trip like decode of encode equals the input.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Contract test", "A test verifying that a service meets the expectations of its consumers."],
+  ["Consumer-driven contract", "A contract generated from the consumer's real usage."],
+  ["Property-based test", "A test checking that a property holds over many generated inputs."],
+  ["Shrinking", "Minimising a failing input to the simplest counterexample."],
+  ["Model-based testing", "Comparing a system with a simple model across random operation sequences."],
+]} />

@@ -1,0 +1,148 @@
+---
+title: AWS CDK and infrastructure in TypeScript
+part: Infrastructure as code
+order: 13
+level: core
+summary: Defining AWS infrastructure in TypeScript with the CDK — apps, stacks and constructs, L1/L2/L3 construct levels, synthesis to CloudFormation, a worked API with Lambda, DynamoDB and SQS, grants for least privilege, environments and stages, testing with assertions, CDK Pipelines, and CDK versus Terraform.
+---
+
+The **AWS Cloud Development Kit (CDK)** lets you define infrastructure in a general-purpose language — TypeScript being the most popular — and **synthesises** it into CloudFormation templates. You get loops, types, IDE completion, unit tests and reusable abstractions, with CloudFormation handling deployment, ordering and rollback.
+
+## Apps, stacks and constructs
+
+<Diagram
+  caption="A CDK app contains stacks; stacks contain constructs; synthesis produces CloudFormation templates that CloudFormation deploys."
+  chart={`flowchart LR
+    APP["App<br/>bin/app.ts"] --> ST1["Stack: OrdersApi-prod"]
+    APP --> ST2["Stack: OrdersData-prod"]
+    ST1 --> C1["Constructs<br/>RestApi, Function, Queue"]
+    ST2 --> C2["Constructs<br/>Table, Bucket"]
+    APP --> SYN["cdk synth"]
+    SYN --> CFN["CloudFormation templates<br/>+ assets (code bundles)"]
+    CFN --> DEP["cdk deploy → CloudFormation<br/>change sets, rollback"]`}
+  steps={[
+    { nodes: ["APP", "ST1", "ST2"], text: "An app is a TypeScript program; each stack becomes one CloudFormation stack, deployed to an account and region." },
+    { nodes: ["C1", "C2"], text: "Constructs are the building blocks — from a single resource to a whole pattern — composed as a tree." },
+    { nodes: ["SYN", "CFN"], text: "cdk synth runs your program and produces templates plus assets like bundled Lambda code and Docker images." },
+    { nodes: ["DEP"], text: "cdk deploy uploads assets and lets CloudFormation create a change set and apply it, rolling back on failure. cdk diff shows changes first." },
+  ]}
+/>
+
+### Construct levels
+
+| Level | What | Example |
+|---|---|---|
+| L1 (`Cfn*`) | one-to-one with CloudFormation resources; every property, no defaults | `CfnBucket` |
+| L2 | intent-based with sensible defaults, helper methods and grants | `s3.Bucket`, `lambda.Function` |
+| L3 (patterns) | multi-resource architectures | `ApplicationLoadBalancedFargateService` |
+
+Your own constructs package team standards (encryption, alarms, tagging) for reuse.
+
+## A worked example
+
+```ts
+import { Stack, StackProps, Duration, RemovalPolicy } from 'aws-cdk-lib';
+import { Construct } from 'constructs';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
+import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import * as apigw from 'aws-cdk-lib/aws-apigateway';
+
+export class OrdersStack extends Stack {
+  constructor(scope: Construct, id: string, props: StackProps & { stage: 'dev' | 'prod' }) {
+    super(scope, id, props);
+    const isProd = props.stage === 'prod';
+
+    const table = new dynamodb.TableV2(this, 'Orders', {
+      partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
+      pointInTimeRecovery: true,
+      removalPolicy: isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
+    });
+
+    const dlq = new sqs.Queue(this, 'OrdersDlq', { retentionPeriod: Duration.days(14) });
+    const queue = new sqs.Queue(this, 'OrdersQueue', {
+      visibilityTimeout: Duration.seconds(60),
+      deadLetterQueue: { queue: dlq, maxReceiveCount: 5 },
+    });
+
+    const api = new NodejsFunction(this, 'ApiFn', {
+      entry: 'src/handlers/api.ts', runtime: lambda.Runtime.NODEJS_22_X,
+      environment: { TABLE: table.tableName, QUEUE_URL: queue.queueUrl },
+    });
+    table.grantReadWriteData(api);          // least-privilege IAM generated for you
+    queue.grantSendMessages(api);
+
+    const worker = new NodejsFunction(this, 'WorkerFn', { entry: 'src/handlers/worker.ts', runtime: lambda.Runtime.NODEJS_22_X });
+    worker.addEventSource(new SqsEventSource(queue, { batchSize: 10, reportBatchItemFailures: true }));
+    table.grantReadWriteData(worker);
+
+    new apigw.LambdaRestApi(this, 'OrdersApi', { handler: api });
+  }
+}
+```
+
+**Grants** (`grantReadWriteData`, `grantSendMessages`) generate scoped IAM policies — much safer than hand-written wildcards. `NodejsFunction` bundles TypeScript with esbuild.
+
+## Environments and stages
+
+- Instantiate the same stack per stage and account: `new OrdersStack(app, 'Orders-prod', { env: { account, region }, stage: 'prod' })`.
+- Keep stateful resources (tables, buckets) in **separate stacks** from stateless ones, with `RemovalPolicy.RETAIN` in production, so refactors can't delete data.
+- Pass references between stacks within an app carefully — cross-stack exports create coupling that makes changes hard; prefer SSM parameters for loose coupling.
+
+## Testing
+
+```ts
+import { App } from 'aws-cdk-lib';
+import { Template, Match } from 'aws-cdk-lib/assertions';
+
+it('creates a DLQ-backed queue and retains the table in prod', () => {
+  const t = Template.fromStack(new OrdersStack(new App(), 'T', { stage: 'prod' }));
+  t.hasResourceProperties('AWS::SQS::Queue', { RedrivePolicy: Match.objectLike({ maxReceiveCount: 5 }) });
+  t.hasResource('AWS::DynamoDB::GlobalTable', { DeletionPolicy: 'Retain' });
+});
+```
+
+Add **cdk-nag** to check templates against security rules, and snapshot tests to catch unintended changes.
+
+## CDK Pipelines and deployment
+
+CDK Pipelines (or GitHub Actions running `cdk deploy`) deploy stages in order — dev, staging, prod — with approval steps and post-deploy checks. Run `cdk diff` on pull requests so reviewers see the CloudFormation changes, just like a Terraform plan ([CI/CD pipelines](/dlv/ci-cd-pipelines/)).
+
+## CDK vs Terraform
+
+| | AWS CDK | Terraform / OpenTofu |
+|---|---|---|
+| Language | TypeScript, Python, Java, Go, C# | HCL |
+| Engine | CloudFormation (managed state, rollback) | Terraform state + provider APIs |
+| Scope | AWS (plus cdk8s, CDKTF variants) | multi-cloud and SaaS providers |
+| Abstractions | rich L2/L3 constructs, grants | modules |
+| Drawbacks | CloudFormation limits and speed; logic in code can obscure what's deployed | less expressive language; state management is yours |
+
+Pick CDK for AWS-centric teams who want TypeScript and high-level constructs; Terraform for multi-cloud or SaaS-heavy estates. Pulumi offers general-purpose languages with a Terraform-like engine.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why would you choose AWS CDK, and how do you keep it safe?">
+
+CDK lets us define AWS infrastructure in TypeScript, so we get types, IDE support, loops, unit tests and reusable constructs, while CloudFormation handles deployment ordering, state and automatic rollback. High-level constructs bake in good defaults, and grants generate least-privilege IAM policies instead of hand-written wildcards. To keep it safe, I separate stateful resources like tables and buckets into their own stacks with a retain removal policy in production, run cdk diff in pull requests so reviewers see the actual CloudFormation changes, test synthesized templates with assertions and cdk-nag, and deploy through a pipeline that promotes the same code through dev, staging and production. If we were multi-cloud or managed many SaaS providers, I'd lean towards Terraform instead.
+
+<Fragment slot="deeper">
+
+- **What does synth produce?** CloudFormation templates and assets such as bundled code.
+- **L2 vs L1 constructs?** Intent-based with defaults and helpers versus raw one-to-one resources.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Construct", "A CDK building block representing one or more cloud resources."],
+  ["Stack", "A unit of deployment that becomes one CloudFormation stack."],
+  ["Synthesis", "Running the CDK app to produce CloudFormation templates."],
+  ["Grant", "A CDK method that generates least-privilege IAM permissions."],
+  ["Removal policy", "What happens to a resource when it's removed from the stack."],
+]} />

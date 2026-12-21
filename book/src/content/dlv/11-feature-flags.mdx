@@ -1,0 +1,113 @@
+---
+title: Feature flags and experimentation
+part: Delivery
+order: 11
+level: core
+summary: Decoupling deploy from release with feature flags — release, ops, experiment and permission flags, targeting and percentage rollouts with consistent hashing, kill switches, flag evaluation architecture and performance, A/B testing basics, and managing flag debt.
+---
+
+A **feature flag** is a runtime switch that changes behaviour without a deployment. Flags let teams merge unfinished work to main (trunk-based development), release to a few users first, turn off a broken feature in seconds, and run experiments. They're also a source of complexity if never cleaned up.
+
+## Types of flags
+
+| Type | Purpose | Lifetime |
+|---|---|---|
+| Release | hide incomplete or new features; gradual rollout | days to weeks — then remove |
+| Ops / kill switch | disable expensive or risky paths under load or incidents | long-lived, rarely changed |
+| Experiment | A/B tests with measured outcomes | duration of the experiment |
+| Permission / entitlement | features per plan, tenant or beta group | long-lived — really configuration |
+
+## How evaluation works
+
+<Diagram
+  caption="Flag evaluation: rules are fetched and cached locally; each request evaluates them in-process against the user's context."
+  chart={`flowchart LR
+    UI["Flag service / dashboard<br/>rules, targeting, % rollout"] --> STREAM["Rules pushed or polled<br/>(SSE / periodic fetch)"]
+    STREAM --> SDK["In-process SDK cache"]
+    REQ["Request with context<br/>userId, tenant, plan, country"] --> SDK
+    SDK --> EVAL{"Evaluate rules<br/>locally, microseconds"}
+    EVAL -- "on" --> NEW["New code path"]
+    EVAL -- "off" --> OLD["Old code path"]
+    EVAL --> EXP["Exposure event<br/>for analytics"]`}
+  steps={[
+    { nodes: ["UI", "STREAM"], text: "Rules live in a flag service (LaunchDarkly, Unleash, Flagsmith, AWS AppConfig, or your own table). SDKs receive updates by streaming or polling." },
+    { nodes: ["REQ", "SDK", "EVAL"], text: "Each evaluation happens locally against cached rules — no network call per request — using the request's context: user, tenant, plan, region." },
+    { nodes: ["NEW", "OLD"], text: "The code branches on the result. Keep the branch point in one place, not scattered." },
+    { nodes: ["EXP"], text: "For experiments, record an exposure event so outcomes can be attributed to the variant a user saw." },
+  ]}
+/>
+
+```ts
+const ctx = { key: user.id, tenantId: user.tenantId, plan: user.plan, country: req.geo.country };
+if (await flags.isEnabled('checkout.new-tax-engine', ctx, { default: false })) {
+  return newTaxEngine.calculate(cart);
+}
+return legacyTax.calculate(cart);
+```
+
+### Consistent percentage rollouts
+
+A 10% rollout must give the **same answer for the same user** every time — otherwise users flip between experiences. SDKs hash the flag key and user key into a bucket (0–99) and compare it with the percentage; raising 10% to 20% keeps the original 10% included.
+
+```ts
+function bucket(flagKey: string, userKey: string) {
+  const h = createHash('sha256').update(`${flagKey}:${userKey}`).digest();
+  return h.readUInt32BE(0) % 100;
+}
+const enabled = bucket('checkout.new-tax-engine', user.id) < rolloutPercent;
+```
+
+## Rollout pattern
+
+1. Deploy with the flag off (dark).
+2. Enable for internal users and test accounts.
+3. Ramp: 1% → 5% → 25% → 50% → 100%, watching error rates, latency and business metrics per variant.
+4. Remove the flag and the old code path.
+
+## Safe defaults and resilience
+
+- Every evaluation has a **default** used when the flag service is unreachable — choose the safe one (usually the old behaviour).
+- SDKs should start from a cached or bootstrapped ruleset so the app works when the flag service is down.
+- Flag changes are production changes: audit logs, permissions, and ideally approval for sensitive flags.
+
+## A/B testing basics
+
+An experiment compares variants on a metric with statistics:
+
+- Define a **primary metric** and guardrails (latency, errors, revenue) before starting.
+- Randomise by user (consistent hashing), estimate the **sample size** needed for the effect you care about, and run for full weekly cycles.
+- Avoid peeking and stopping early when a result looks significant (inflated false positives) — or use sequential testing methods designed for it.
+- Watch for novelty effects and sample ratio mismatch (unequal group sizes indicate a bug).
+
+## Flag debt
+
+Every flag doubles the number of code paths. Keep it under control:
+
+- Give release flags an **owner and expiry date**; alert or create tickets when they're stale.
+- Remove flags right after full rollout — make removal part of the feature's definition of done.
+- Test both paths while the flag exists; avoid nested flags.
+- Don't use flags as long-term configuration for things that should be proper settings or entitlements.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do feature flags help delivery, and what are their risks?">
+
+They decouple deploying code from releasing behaviour. Unfinished work can merge to main behind a flag, which enables trunk-based development; new features roll out gradually — internal users, then a small percentage, then everyone — while we watch metrics per variant; a kill switch turns off a misbehaving feature in seconds without a deployment; and the same mechanism powers A/B tests. Evaluation should happen in-process against cached rules with a safe default if the flag service is unreachable, and percentage rollouts hash the user ID so each user gets a consistent experience. The risks are complexity and flag debt: every flag doubles code paths, so release flags need owners, expiry dates and prompt removal, both paths need testing, and flag changes need the same audit and access control as deployments.
+
+<Fragment slot="deeper">
+
+- **Why hash for percentage rollouts?** So each user consistently lands in the same group as the percentage grows.
+- **What's sample ratio mismatch?** Groups of unexpected sizes, signalling a bug in assignment or logging.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Feature flag", "A runtime switch that changes behaviour without deploying."],
+  ["Kill switch", "A flag used to quickly disable a feature or code path."],
+  ["Percentage rollout", "Enabling a feature for a consistent fraction of users."],
+  ["A/B test", "A controlled experiment comparing variants on a metric."],
+  ["Flag debt", "Accumulated stale flags and code paths that add complexity."],
+]} />

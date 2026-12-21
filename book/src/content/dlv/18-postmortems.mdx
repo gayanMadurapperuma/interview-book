@@ -1,0 +1,114 @@
+---
+title: Blameless postmortems
+part: Reliability
+order: 18
+level: core
+summary: Learning from incidents — what blameless means and why it works, when to write a postmortem, a template with impact, timeline, contributing factors and actions, analysis techniques beyond five whys, writing good action items, sharing learnings, and telling incident stories in interviews.
+---
+
+A **postmortem** (or incident review) turns a painful outage into lasting improvement. Its purpose is learning, not punishment. Organisations that review incidents well get more reliable over time; those that blame individuals get people who hide mistakes.
+
+## Blameless — what it means
+
+People make the decisions that seemed reasonable given what they knew at the time. A blameless review asks **how the system allowed the failure** — missing safeguards, confusing tools, unclear signals — rather than **who** made a mistake.
+
+- "An engineer ran the migration on production" → "The migration tool connected to production by default, with no confirmation and no dry run."
+- Blameless doesn't mean no accountability: it means accountability for **improving the system**.
+- Human error is a starting point for investigation, never a root cause.
+
+## When to write one
+
+Any SEV1/SEV2, any data loss or security incident, any incident that required customer communication, near-misses with a high potential impact, and anything someone requests. Complete the draft within about a week while memories are fresh.
+
+## A template
+
+```text
+# Postmortem: Checkout failures, 2026-11-14 (SEV2)
+
+## Summary
+For 28 minutes, ~30% of checkout attempts failed because a configuration change
+reduced the payment client's timeout from 10s to 1s.
+
+## Impact
+- 14:05–14:33 UTC; ~4,100 failed checkouts; est. revenue impact £38k (partially recovered by retries)
+- Error budget: 61% of the monthly checkout SLO budget consumed
+
+## Timeline (UTC)
+13:58 Config change merged and auto-deployed (timeout 10s → 1s, intended for staging only)
+14:05 Burn-rate alert fires; on-call acknowledges
+14:12 SEV2 declared; IC assigned
+14:22 Correlated with config deploy; rollback started
+14:33 Error rate back to baseline
+15:10 Resolved after monitoring
+
+## Contributing factors
+- One config file shared by staging and production, distinguished by a key that was easy to miss
+- Config changes deployed without canary analysis (code deploys have it)
+- Payment provider's p99 latency (~1.4s) wasn't documented for consumers
+
+## What went well
+- Burn-rate alert fired within 7 minutes of impact
+- Rollback was a single command
+
+## Action items
+| Action | Type | Owner | Due |
+| Split config per environment; add schema validation | prevent | @platform | 2026-11-28 |
+| Route config deploys through canary analysis | detect/mitigate | @platform | 2026-12-12 |
+| Alert when payment timeouts exceed 1% of calls | detect | @payments | 2026-11-21 |
+| Document provider latency SLOs in client README | prevent | @payments | 2026-11-21 |
+```
+
+## Analysis techniques
+
+- **Five whys**: keep asking why — useful, but tends to produce a single linear chain.
+- **Contributing factors**: complex systems fail from several conditions combining; list them all (technical, process, organisational).
+- **Timeline analysis**: where did detection, diagnosis and mitigation each lose time? Time-to-detect and time-to-mitigate often matter more than the trigger.
+- **What went well**: reinforce the safeguards that worked.
+- Ask about **near misses**: what almost made it worse?
+
+## Good action items
+
+- **Specific and verifiable**: "Add a confirmation prompt to the migration CLI when targeting production", not "be more careful".
+- **Owned and dated**, tracked in the normal backlog, with priority proportional to risk.
+- A mix of **prevent** (stop recurrence), **detect** (find it faster), and **mitigate** (reduce impact next time).
+- Prefer **systemic fixes** (automation, guardrails, defaults) over training and checklists, which decay.
+- Review completion rates — postmortems whose actions are never done teach the organisation that reviews don't matter.
+
+## Sharing learnings
+
+Publish postmortems internally, review notable ones in an engineering-wide forum, tag them by cause for trend analysis (config changes, dependency failures, capacity), and feed patterns into platform priorities. Public postmortems build customer trust after major incidents.
+
+## Telling incident stories in interviews
+
+Behavioural interviews often ask "Tell me about an outage you handled" or "a mistake you made". Structure it like a mini postmortem with STAR ([The STAR method](/beh/star-method/)):
+
+1. **Situation**: the system and the impact, quantified.
+2. **Task**: your role (on-call, IC, the engineer whose change triggered it).
+3. **Action**: how you mitigated, communicated and diagnosed — specifics, not "we".
+4. **Result**: time to recover, and especially the **systemic changes** you drove afterwards.
+
+Owning your part calmly, without blame or defensiveness, and showing the system-level fix is exactly the signal interviewers look for ([Failure and feedback](/beh/failure-and-feedback/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What makes a postmortem effective?">
+
+It has to be blameless and lead to real change. Blameless means we assume people acted reasonably with the information they had and ask how the system allowed the failure — confusing defaults, missing guardrails, weak alerts — instead of who made the mistake, which keeps people honest about what happened. The document covers quantified impact, a timestamped timeline, contributing factors rather than a single root cause, what went well, and action items. Those actions must be specific, owned, dated and tracked in the normal backlog, with a mix of preventing recurrence, detecting faster and reducing impact, favouring automation and guardrails over "be more careful". Then we share it widely and look for patterns across incidents — and we check that the actions actually get done.
+
+<Fragment slot="deeper">
+
+- **Why not five whys alone?** It produces one linear chain; real incidents have several contributing factors.
+- **Is human error a root cause?** No — it's where the investigation starts.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Postmortem", "A written review of an incident focused on learning and improvement."],
+  ["Blameless culture", "Examining system causes instead of blaming individuals."],
+  ["Contributing factor", "A condition that, combined with others, led to an incident."],
+  ["Action item", "A specific, owned, dated improvement from a postmortem."],
+  ["Near miss", "An event that could have caused an incident but didn't."],
+]} />

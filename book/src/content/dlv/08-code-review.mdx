@@ -1,0 +1,101 @@
+---
+title: Code review
+part: Delivery
+order: 8
+level: core
+summary: What code review is for, how to author a reviewable pull request, what reviewers should look for and in what order, giving and receiving feedback well, review speed as a team metric, automation that removes nitpicks, and reviewing in an era of AI-generated changes.
+---
+
+Code review catches defects, but its bigger benefits are **shared understanding** (more than one person knows every part of the system), consistent design, and teaching. Done badly it becomes a bottleneck and a source of friction. Done well it's one of the cheapest quality tools a team has.
+
+## Authoring a reviewable PR
+
+- **Small and focused**: one logical change. Separate refactors and renames from behaviour changes.
+- **Describe why**: the problem, the approach, alternatives considered, risks, how it was tested, and screenshots or sample output where useful.
+- **Guide the reviewer**: point to the core change; note generated files; call out anything you're unsure about.
+- **Self-review first**: read your own diff in the review UI; remove debug code; make sure CI is green.
+
+```text
+## Why
+Duplicate charges when mobile clients retry after timeouts (PAY-412).
+
+## What
+- Idempotency-Key header on POST /payments, stored with the response for 24h
+- Same key + different body → 422
+
+## Risk / rollout
+Behind flag `payments.idempotency`; migration adds a table only (no locks on payments).
+
+## Testing
+Integration tests for replay, conflict and expiry; tried locally with concurrent curl requests.
+```
+
+## What reviewers look for
+
+<Diagram
+  caption="Review from the big picture down. A design problem makes line-level comments moot."
+  chart={`flowchart TB
+    D["Design & approach<br/>right problem? right place?"] --> C["Correctness<br/>edge cases, errors, concurrency"]
+    C --> S["Security & data<br/>authz, input, secrets, PII"]
+    S --> O["Operability<br/>logs, metrics, migrations, rollout"]
+    O --> T["Tests<br/>meaningful, would catch regressions"]
+    T --> R["Readability<br/>names, structure, comments"]`}
+  steps={[
+    { nodes: ["D"], text: "Does this solve the right problem in the right place? Does it fit the architecture? Raise design concerns first — ideally discussed before code is written." },
+    { nodes: ["C", "S"], text: "Correctness at the edges and failure paths; security and data handling." },
+    { nodes: ["O"], text: "Can it be deployed, observed and rolled back safely? Are migrations backward compatible?" },
+    { nodes: ["T", "R"], text: "Do the tests verify behaviour? Is the code clear to the next reader? Style issues should be the linter's job." },
+  ]}
+/>
+
+## Giving feedback
+
+- Comment on the **code, not the person**; ask questions when unsure ("What happens if this list is empty?").
+- Label severity: **blocking**, suggestion, **nit**, question, praise. Conventional Comments (`nit:`, `issue:`, `suggestion:`) make intent clear.
+- Explain the why, link to standards, and offer a concrete alternative.
+- Approve with minor comments when you trust the author to address them.
+- Move long debates to a call, then record the outcome in the PR.
+
+## Receiving feedback
+
+Assume good intent; clarify rather than defend; it's fine to disagree with reasons. Resolve each comment (fix, reply, or create a follow-up ticket). Thank reviewers for catches.
+
+## Speed matters
+
+Slow reviews stall delivery more than slow CI. Healthy norms:
+
+- First response within a few working hours; small PRs reviewed the same day.
+- Track time-to-first-review and PR cycle time.
+- Reviewers prioritise unblocking others over starting new work.
+- Avoid requiring many approvals for routine changes; use CODEOWNERS for areas that truly need experts.
+
+## Automate the boring parts
+
+Formatting (Prettier), linting, type checks, tests, coverage diffs, dependency and secret scanning, bundle size checks and preview environments should run in CI before a human looks. Humans focus on design, correctness and clarity.
+
+## Reviewing AI-assisted changes
+
+AI tools increase PR volume and produce plausible code, so reviews need to be sharper, not lighter: verify intent matches the spec, check unfamiliar APIs actually exist, scrutinise edge cases and security, and insist on meaningful tests. AI reviewers help as a first pass, but a human stays accountable. See [Reviewing AI-generated code](/ai/reviewing-ai-generated-code/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What makes a good code review?">
+
+It starts with the author: a small, focused PR with a description of why, how it was tested and what the risks are, and CI already green, so the reviewer spends time on what matters. As a reviewer I go from the top down — is this the right approach in the right place, then correctness on edge cases and failure paths, security and data handling, whether it can be deployed and rolled back safely, whether the tests would catch a regression, and finally readability. Formatting and lint issues are automated so they never come up. I label comments by severity so the author knows what's blocking, ask questions rather than make accusations, and explain the why. And I treat review speed as a team responsibility — fast first responses keep everyone's work flowing.
+
+<Fragment slot="deeper">
+
+- **How do you handle a disagreement?** Discuss trade-offs, move to a call if long, defer to standards or the owner, and record the decision.
+- **Large PR arrives?** Ask to split it, or review the design first before line comments.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Pull request", "A proposed change submitted for review before merging."],
+  ["CODEOWNERS", "A file assigning required reviewers to parts of a repository."],
+  ["Conventional Comments", "Labelling review comments with intent such as nit or issue."],
+  ["Cycle time", "Time from starting a change to it reaching production."],
+]} />

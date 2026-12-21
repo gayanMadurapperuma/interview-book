@@ -1,0 +1,106 @@
+---
+title: Incident management
+part: Reliability
+order: 16
+level: core
+summary: How to handle production incidents well — detection, declaring and classifying severity, incident roles (commander, communications, operations), mitigate before you diagnose, communication with stakeholders and status pages, the incident timeline, and closing out with follow-ups.
+---
+
+Incidents are inevitable; chaos during them is not. A clear, practised process shortens outages, reduces stress, and keeps customers informed. Interviewers ask about incidents to see whether you stay calm, prioritise mitigation, communicate, and learn.
+
+## The incident lifecycle
+
+<Diagram
+  caption="An incident from detection to learning. Mitigation comes before root-cause analysis."
+  chart={`flowchart LR
+    DET["Detect<br/>alert, customer report"] --> DEC["Declare<br/>severity, channel, roles"]
+    DEC --> MIT["Mitigate<br/>stop the bleeding"]
+    MIT --> RES["Resolve<br/>service healthy, monitored"]
+    RES --> PM["Postmortem<br/>learn, follow-ups"]
+    DEC --> COM["Communicate<br/>status page, stakeholders"]
+    COM --> MIT`}
+  steps={[
+    { nodes: ["DET"], text: "Detection should come from your own alerts (SLO burn rates, synthetics), not from customers on social media." },
+    { nodes: ["DEC"], text: "Declare early: open an incident channel, set a severity, assign an incident commander. Declaring and downgrading is cheaper than declaring late." },
+    { nodes: ["COM"], text: "Communicate regularly to stakeholders and customers, even when there's no news yet." },
+    { nodes: ["MIT"], text: "Mitigate first: roll back, turn off a flag, fail over, scale up, shed load. Understanding why comes later." },
+    { nodes: ["RES", "PM"], text: "Once stable and monitored, resolve, then run a blameless postmortem with tracked follow-up actions." },
+  ]}
+/>
+
+## Severity levels
+
+| Severity | Example | Response |
+|---|---|---|
+| SEV1 | checkout down for all users; data loss; security breach | page immediately, all hands, exec and customer comms |
+| SEV2 | major feature degraded; one region down; significant error rate | page on-call, incident commander, status page |
+| SEV3 | minor feature broken; workaround exists | business-hours fix, ticket |
+| SEV4 | cosmetic or internal-only | backlog |
+
+Define severities by **customer impact**, write them down, and when in doubt, choose the higher one.
+
+## Roles
+
+- **Incident commander (IC)**: coordinates, decides, delegates — doesn't debug. Keeps the team focused on mitigation and tracks who's doing what.
+- **Operations / subject-matter experts**: investigate and execute changes, announcing actions in the channel before taking them.
+- **Communications lead**: updates the status page, support teams and stakeholders on a fixed cadence (e.g. every 30 minutes).
+- **Scribe**: records the timeline — actions, findings and decisions with timestamps (or let tooling capture it).
+
+In small teams one person may hold several roles, but separating "coordinating" from "fixing" is the most valuable split.
+
+## Mitigate before you diagnose
+
+The fastest mitigations are usually reversals of recent change:
+
+1. **What changed?** Deploys, config, flags, infrastructure, traffic patterns, dependencies — check the change log first.
+2. **Roll back** the suspected deploy or **turn off the flag**.
+3. **Fail over** to another region or replica; **scale out**; **shed load** or rate-limit non-critical traffic.
+4. **Degrade gracefully**: disable non-essential features to keep the core path working.
+
+Preserve evidence (logs, heap dumps, snapshots) when it's cheap, but don't delay mitigation for it.
+
+## Communication
+
+```text
+[Investigating — 14:05 UTC] Some customers are seeing errors when checking out.
+We're investigating and will update within 30 minutes.
+
+[Identified — 14:22 UTC] A configuration change caused payment requests to fail
+for ~30% of checkouts. We are rolling it back.
+
+[Monitoring — 14:35 UTC] The rollback is complete and error rates are back to normal.
+We're monitoring closely.
+
+[Resolved — 15:10 UTC] Checkout has been fully operational since 14:33 UTC.
+We'll publish a summary of what happened and what we're changing.
+```
+
+Be factual, avoid speculation and blame, give the next update time, and keep internal stakeholders (support, account managers, leadership) informed through one channel.
+
+## Tooling
+
+Paging (PagerDuty, Opsgenie, incident.io), a dedicated chat channel per incident, dashboards linked from alerts, runbooks, a status page, and automatic timeline capture. Practise with **game days** and incident drills so the process is familiar before a real SEV1 ([End-to-end, load and resilience testing](/dlv/e2e-and-performance-testing/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Tell me how you'd handle a production outage.">
+
+First I'd declare an incident early — open a channel, set a severity based on customer impact and make sure there's an incident commander, so coordination is separate from debugging. Then the priority is mitigation, not root cause: I'd look at what changed recently — deploys, config, feature flags, traffic, dependencies — and reverse the most likely cause with a rollback or flag switch, or fail over, scale out or shed non-critical load to protect the core path. Throughout, someone owns communication with regular status page and stakeholder updates, even when there's no news, and we keep a timeline of actions and findings. Once the service is stable and monitored, we resolve, and within a few days run a blameless postmortem that produces owned, tracked follow-up actions.
+
+<Fragment slot="deeper">
+
+- **Why shouldn't the IC debug?** Someone must keep the big picture, coordinate and communicate.
+- **Why declare early?** Downgrading is cheap; late declaration wastes minutes of coordination.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Incident commander", "The person coordinating the incident response and making decisions."],
+  ["Severity", "A classification of an incident by customer impact."],
+  ["Mitigation", "Actions that reduce impact, such as rollback or failover, before root cause is known."],
+  ["Status page", "A public page communicating service health and incident updates."],
+  ["Incident timeline", "A timestamped record of events, actions and decisions."],
+]} />

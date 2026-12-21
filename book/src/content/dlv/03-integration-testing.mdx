@@ -1,0 +1,131 @@
+---
+title: Integration testing with real infrastructure
+part: Testing
+order: 3
+level: core
+summary: Testing a Node.js service against real Postgres, Redis and message brokers using Testcontainers, testing HTTP endpoints in-process, isolating test data with transactions or per-test schemas, testing migrations and queue consumers, faking third-party APIs, and keeping integration suites fast.
+---
+
+Integration tests run your code with its **real collaborators** — a real database, a real HTTP stack, a real queue — and catch the bugs unit tests can't: wrong SQL, missing indexes or constraints, transaction mistakes, serialisation errors, broken migrations, misconfigured middleware. For most backend services they give the best confidence per test.
+
+## Real dependencies with Testcontainers
+
+**Testcontainers** starts throwaway Docker containers from your tests — the same Postgres version you run in production, not SQLite or a mock.
+
+```ts
+// test/setup.ts — run once per test run (Vitest globalSetup)
+import { PostgreSqlContainer } from '@testcontainers/postgresql';
+import { migrate } from '../src/db/migrate';
+
+export default async function setup() {
+  const pg = await new PostgreSqlContainer('postgres:17').start();
+  process.env.DATABASE_URL = pg.getConnectionUri();
+  await migrate(process.env.DATABASE_URL);         // run real migrations
+  return async () => { await pg.stop(); };
+}
+```
+
+Alternatives: a `docker compose` file started by CI, or managed test databases. Containers keep tests self-contained and runnable on any laptop with Docker.
+
+## Testing HTTP endpoints in-process
+
+Start the app without listening on a real port and send requests through its handler:
+
+```ts
+import { buildApp } from '../src/app';
+
+it('creates an order and returns 201 with its id', async () => {
+  const app = await buildApp({ databaseUrl: process.env.DATABASE_URL! });
+  const res = await app.inject({                    // Fastify; Supertest for Express
+    method: 'POST', url: '/orders',
+    headers: { authorization: `Bearer ${testToken({ userId: 'u1' })}` },
+    payload: { items: [{ sku: 'A1', qty: 2 }] },
+  });
+  expect(res.statusCode).toBe(201);
+  const row = await db.query('select status from orders where id = $1', [res.json().id]);
+  expect(row.rows[0].status).toBe('pending');
+});
+```
+
+This exercises routing, validation, auth middleware, serialisation, the repository and SQL in one go.
+
+## Isolating test data
+
+<Diagram
+  caption="Three ways to keep integration tests independent. Choose by speed and by whether code under test manages its own transactions."
+  chart={`flowchart LR
+    T["Each test"] --> A["Transaction rollback<br/>begin before, rollback after"]
+    T --> B["Truncate tables<br/>after each test"]
+    T --> C["Schema or DB per worker<br/>parallel test files"]
+    A --> AN["fastest; breaks if code<br/>commits or uses many connections"]
+    B --> BN["simple; slower with many tables"]
+    C --> CN["safe parallelism;<br/>more setup"]`}
+  steps={[
+    { nodes: ["T", "A", "AN"], text: "Wrap each test in a transaction and roll back — very fast, but the code under test must use the same connection and not commit itself." },
+    { nodes: ["B", "BN"], text: "Truncate all tables after each test — simple and realistic, slower as the schema grows." },
+    { nodes: ["C", "CN"], text: "Give each parallel worker its own schema or database (template databases make creation fast), so tests never collide." },
+  ]}
+/>
+
+Also: generate unique IDs and emails per test (`user-${randomUUID()}@test`) so tests can share a database safely, and build data with **factories** (`await createUser({ plan: 'pro' })`) rather than huge fixtures.
+
+## Testing migrations
+
+- Run all migrations from empty in CI (the test setup above does).
+- Test that the **previous release's code works with the new schema** (expand/contract), since both run during deploys ([Data migrations at scale](/scn/data-migrations-at-scale/)).
+- For risky migrations, test against a production-sized anonymised snapshot to measure lock time.
+
+## Testing queue consumers and events
+
+- Start a real broker container (Redis, RabbitMQ, LocalStack for SQS/SNS, Redpanda for Kafka), publish a message, and **poll** until the expected side effect appears — with a timeout, never a fixed `sleep`.
+- Test redelivery: process the same message twice and assert idempotency.
+- Test the outbox: a transaction writes the row and the outbox entry; the relay publishes it ([CDC and the outbox pattern](/db/cdc-outbox/)).
+
+```ts
+async function eventually(check: () => Promise<void>, timeoutMs = 5000) {
+  const start = Date.now();
+  for (;;) {
+    try { return await check(); }
+    catch (e) { if (Date.now() - start > timeoutMs) throw e; await new Promise((r) => setTimeout(r, 50)); }
+  }
+}
+```
+
+## Third-party APIs
+
+Don't call real Stripe or Twilio in CI. Options:
+
+- **HTTP-level fakes**: MSW or nock intercept outbound requests and return recorded responses; WireMock as a container.
+- **Provider sandboxes** in a separate, less frequent suite.
+- **Contract tests** against the provider's published schemas ([Contract and property-based testing](/dlv/contract-and-property-testing/)).
+- Test failure modes deliberately: timeouts, 429s, 5xx, malformed bodies.
+
+## Keeping it fast
+
+- Start containers **once per run**, not per test; reuse with Testcontainers' reuse mode locally.
+- Run test files in parallel with isolated schemas.
+- Keep the app's startup cheap (lazy connections, no network calls at import).
+- Split slow suites so pull requests run the fast path; run everything on main.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you test code that talks to a database?">
+
+With integration tests against a real database of the same engine and version as production, usually started with Testcontainers, rather than mocking the driver — mocked SQL tests pass while real queries fail. The test setup runs the real migrations, so migrations are tested too. I test through the HTTP layer in-process where possible, which covers routing, validation, auth, serialisation and SQL at once, and assert on both the response and the persisted state. To keep tests independent I either roll back a transaction per test, truncate tables, or give each parallel worker its own schema, and I generate unique data with factories. Third-party APIs are faked at the HTTP level, and for queues I start a real broker and poll for the expected effect rather than sleeping.
+
+<Fragment slot="deeper">
+
+- **Why not SQLite for tests?** Different SQL dialect, types, locking and constraints — bugs slip through.
+- **How to test idempotent consumers?** Deliver the same message twice and assert one effect.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Integration test", "A test exercising code with real collaborators such as a database."],
+  ["Testcontainers", "A library that starts disposable Docker containers for tests."],
+  ["Test factory", "A helper that builds valid test data with overridable fields."],
+  ["HTTP fake", "Intercepting outbound HTTP calls and returning controlled responses."],
+]} />

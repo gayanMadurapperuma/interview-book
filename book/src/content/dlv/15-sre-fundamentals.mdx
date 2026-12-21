@@ -1,0 +1,112 @@
+---
+title: SRE fundamentals — SLOs, error budgets and toil
+part: Reliability
+order: 15
+level: core
+summary: Site reliability engineering as a practice — choosing SLIs that reflect user experience, setting SLOs, error budgets and the policies that make them useful, burn-rate alerting, reducing toil, capacity planning, and how SRE relates to DevOps and platform teams.
+---
+
+**Site reliability engineering** treats operations as a software problem. Its central idea: 100% reliability is the wrong target — it's impossibly expensive and users can't tell the difference beyond a point. Instead, agree on **how reliable is reliable enough**, measure it, and use the remaining **error budget** to move fast.
+
+## SLIs, SLOs and SLAs
+
+| Term | Meaning | Example |
+|---|---|---|
+| **SLI** (indicator) | a measurement of user experience, usually a ratio of good events to total events | proportion of checkout requests that succeed in under 500 ms |
+| **SLO** (objective) | a target for an SLI over a window | 99.9% over 28 days |
+| **SLA** (agreement) | a contract with consequences, looser than the SLO | 99.5% monthly, or service credits |
+
+Good SLIs measure what users feel, close to the user (load balancer or client metrics rather than CPU):
+
+- **Availability**: successful requests ÷ valid requests.
+- **Latency**: requests faster than a threshold ÷ all requests (a ratio, not an average).
+- **Freshness** for pipelines: data updated within N minutes.
+- **Correctness/durability** for storage and data products.
+
+See [SLOs and SLAs](/sd/slo-sla/) for the system design view.
+
+## Error budgets
+
+An SLO of 99.9% over 30 days allows 0.1% bad events — about **43 minutes** of full downtime, or equivalent partial failures. That allowance is the **error budget**.
+
+<Diagram
+  caption="The error budget turns reliability into a shared decision rule between product and engineering."
+  chart={`flowchart LR
+    SLO["SLO 99.9% / 30 days"] --> EB["Error budget<br/>0.1% ≈ 43 min"]
+    EB --> HEALTHY{"Budget remaining?"}
+    HEALTHY -- "yes" --> SHIP["Ship features,<br/>experiment, take risks"]
+    HEALTHY -- "exhausted" --> FREEZE["Policy: slow releases,<br/>prioritise reliability work"]
+    FREEZE --> EB`}
+  steps={[
+    { nodes: ["SLO", "EB"], text: "The SLO defines how much unreliability is acceptable — the budget." },
+    { nodes: ["HEALTHY", "SHIP"], text: "With budget left, the team can ship quickly and take reasonable risks; spending budget on innovation is the point." },
+    { nodes: ["FREEZE"], text: "When the budget is exhausted, an agreed policy kicks in: freeze risky launches, fix reliability issues, improve testing — until the budget recovers." },
+  ]}
+/>
+
+An **error budget policy**, agreed in advance with product leadership, is what makes this work — it replaces arguments about "is it reliable enough?" with data.
+
+## Choosing targets
+
+- Start from user expectations and what you can achieve today; don't promise more nines than your dependencies provide (a service calling three 99.9% dependencies serially can't be 99.99%).
+- Each extra nine costs roughly an order of magnitude more effort.
+- Fewer, meaningful SLOs beat dozens nobody watches — a handful per user journey.
+
+| SLO | Downtime per 30 days |
+|---|---|
+| 99% | ~7.2 hours |
+| 99.5% | ~3.6 hours |
+| 99.9% | ~43 minutes |
+| 99.95% | ~22 minutes |
+| 99.99% | ~4.3 minutes |
+
+## Burn-rate alerting
+
+Alert on how fast the budget is being consumed, not on every blip:
+
+- **Burn rate** = observed error rate ÷ error rate allowed by the SLO. A burn rate of 1 uses the budget exactly over the window; 14.4 exhausts a 30-day budget in about 2 days.
+- **Multi-window, multi-burn-rate alerts**: page when a high burn rate holds over both a short and a longer window (e.g. 14.4× over 1 h and 5 min); open a ticket for slow burns (e.g. 1× over 3 days).
+- This catches real problems quickly while ignoring brief noise — fewer, more meaningful pages ([On-call](/dlv/on-call/)).
+
+## Toil
+
+**Toil** is manual, repetitive, automatable work that scales with load and has no lasting value: hand-run deploys, restarting stuck jobs, manual certificate renewals, ticket-driven access grants.
+
+- Measure it; Google's SRE guidance caps toil at about 50% of an SRE's time.
+- Eliminate it with automation, self-service and fixing root causes.
+- Some operational work (incident response, design reviews) isn't toil — it's engineering.
+
+## Capacity planning
+
+Forecast demand (organic growth, launches, seasonality), know each service's capacity from load tests, keep headroom (N+1 or N+2 across zones), and automate scaling where possible. Track saturation signals: CPU, memory, connection pools, queue depth.
+
+## SRE, DevOps and platform
+
+- **DevOps** is a culture: shared ownership of building and running software, automation, fast feedback.
+- **SRE** is one concrete implementation with specific practices (SLOs, error budgets, toil limits, blameless postmortems).
+- **Platform engineering** builds internal products (deploy pipelines, observability, golden paths) that make reliability the default.
+- In many companies, product teams own their services' on-call and SLOs, supported by SRE and platform teams.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's an error budget and how do you use it?">
+
+An error budget is the amount of unreliability an SLO allows. If our SLO is 99.9% of checkout requests succeeding within 500 ms over 30 days, the budget is the remaining 0.1% — roughly 43 minutes of full outage or the equivalent in partial failures. Its value is as a decision tool agreed with product: while there's budget left, the team ships features and takes reasonable risks; when it's exhausted, an agreed policy slows risky releases and redirects effort to reliability until it recovers. Operationally, we alert on burn rate — how fast we're consuming the budget — using multiple windows, so a fast burn pages someone immediately while a slow burn opens a ticket, and brief blips don't wake anyone. It turns "is this reliable enough?" from an opinion into data.
+
+<Fragment slot="deeper">
+
+- **Why not aim for 100%?** Exponentially expensive, slows delivery, and users can't perceive the difference beyond their own network's reliability.
+- **SLI for latency?** The proportion of requests faster than a threshold, rather than an average.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["SLI", "A measured indicator of service quality as users experience it."],
+  ["SLO", "A target value for an SLI over a time window."],
+  ["Error budget", "The allowed amount of unreliability implied by an SLO."],
+  ["Burn rate", "How fast the error budget is being consumed relative to plan."],
+  ["Toil", "Manual, repetitive, automatable operational work."],
+]} />

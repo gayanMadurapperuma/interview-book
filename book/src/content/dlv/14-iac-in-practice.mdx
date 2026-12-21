@@ -1,0 +1,118 @@
+---
+title: IaC in practice — environments, drift and policy
+part: Infrastructure as code
+order: 14
+level: advanced
+summary: Running infrastructure as code at team and organisation scale — repository and state layout, environments and accounts, promotion between them, drift detection, policy as code with OPA and Sentinel, testing infrastructure, cost visibility, platform teams and golden paths.
+---
+
+Writing a Terraform file is easy; running infrastructure as code across many teams, accounts and years is the hard part. This chapter covers the practices that keep it safe and fast.
+
+## Layout: repositories and state
+
+- **Split by lifecycle and blast radius**: foundations (accounts, networking, IAM) change rarely and are owned by a platform team; shared data stores change occasionally; service infrastructure changes often and lives **next to the service code**.
+- One state per component per environment (`network/prod`, `orders/prod`) — small plans, limited blast radius, clear ownership.
+- Share values between layers via outputs read by data sources, or parameter stores, rather than one giant state.
+
+## Environments and accounts
+
+<Diagram
+  caption="A common multi-account layout: isolation by account, same code promoted through environments."
+  chart={`flowchart TB
+    ORG["Organisation<br/>SCP guardrails, SSO"] --> SEC["Security / audit account<br/>logs, findings"]
+    ORG --> SH["Shared services<br/>CI, registries, DNS"]
+    ORG --> DEV["Dev account"]
+    ORG --> STG["Staging account"]
+    ORG --> PRD["Production account"]
+    CODE["Same IaC code + env config"] --> DEV
+    CODE --> STG
+    CODE --> PRD`}
+  steps={[
+    { nodes: ["ORG"], text: "An organisation applies guardrails (service control policies) and single sign-on across all accounts." },
+    { nodes: ["SEC", "SH"], text: "Central accounts collect audit logs and host shared services like CI runners, artifact registries and DNS." },
+    { nodes: ["DEV", "STG", "PRD"], text: "Separate accounts per environment give hard isolation of permissions, quotas and blast radius." },
+    { nodes: ["CODE"], text: "The same code is promoted through environments with per-environment configuration (sizes, counts, domains) — never hand-tuned copies." },
+  ]}
+/>
+
+- Differences between environments should be **parameters** (instance sizes, replica counts), not different code.
+- Ephemeral preview environments per pull request are powerful when the stack is fully codified.
+
+## The change workflow
+
+1. Pull request changes code; CI runs format, validate, lint (tflint), security scan (Checkov, tfsec/Trivy), and posts the **plan**.
+2. Reviewers read the plan, not just the diff.
+3. Merge triggers apply to dev, then staging, then production (with approvals for production).
+4. Applies run only from CI with a dedicated role — humans have read-only access to production by default, with break-glass access audited.
+
+Tools: Atlantis, Terraform Cloud/Enterprise, Spacelift, env0, or plain CI.
+
+## Drift
+
+Drift happens through console changes, other tools, or auto-scaling and AWS-managed changes.
+
+- Run **scheduled plans** (e.g. nightly) and alert on unexpected diffs.
+- Decide per case: codify the change, or re-apply to revert it.
+- Reduce drift by restricting write access to production consoles.
+- Use `ignore_changes` only for attributes legitimately managed elsewhere (e.g. desired count controlled by autoscaling).
+
+## Policy as code
+
+Encode rules that every change must satisfy, enforced automatically:
+
+```rego
+# OPA / Conftest: deny public S3 buckets in Terraform plans
+package terraform.s3
+
+deny contains msg if {
+  rc := input.resource_changes[_]
+  rc.type == "aws_s3_bucket_public_access_block"
+  rc.change.after.block_public_acls == false
+  msg := sprintf("%s must block public ACLs", [rc.address])
+}
+```
+
+Common policies: encryption at rest everywhere, no public buckets or databases, required tags (owner, cost centre), allowed regions and instance types, no wildcard IAM. Tools: OPA/Conftest, Sentinel (Terraform Enterprise), Checkov, cdk-nag, and cloud-native guardrails (SCPs, AWS Config rules) as a backstop.
+
+## Testing infrastructure
+
+| Level | How |
+|---|---|
+| Static | `terraform validate`, tflint, security scanners, policy checks on the plan |
+| Unit | `terraform test` with mocked providers; CDK assertions on synthesised templates |
+| Integration | deploy to a sandbox account, run checks (Terratest or `terraform test` with real providers), destroy |
+| Production | monitoring, alarms and synthetic checks codified alongside the infrastructure |
+
+## Cost visibility
+
+- Show cost impact in pull requests (Infracost).
+- Tag everything with owner, service and environment; enforce tags with policy.
+- Budgets and anomaly alerts per account; clean up ephemeral environments automatically.
+
+## Platform engineering and golden paths
+
+As organisations grow, a **platform team** provides paved roads: versioned modules or constructs for common patterns (a service with load balancer, autoscaling, alarms and dashboards), templates to scaffold new services, and self-service via an internal developer portal (Backstage). Product teams compose these instead of writing raw resources — faster, and compliant by default. GitOps extends the same ideas to Kubernetes ([GitOps with Argo CD and Flux](/k8s/gitops/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you manage infrastructure as code across many teams and environments?">
+
+I split infrastructure by lifecycle and ownership — foundations like accounts, networking and IAM owned by a platform team, and service-level infrastructure living next to each service's code — with a separate state per component per environment to keep plans small and blast radius limited. Environments are separate cloud accounts built from the same code with different parameters, and changes are promoted through them. Every change goes through a pull request where CI validates, scans and posts the plan; policy as code enforces rules like encryption, no public storage and required tags; and only CI applies to production, with humans on read-only access plus audited break-glass. Nightly plans detect drift, Infracost shows cost impact, and a platform team provides versioned modules as golden paths so teams get secure, observable infrastructure by default.
+
+<Fragment slot="deeper">
+
+- **What's policy as code?** Machine-enforced rules evaluated against plans or templates in CI.
+- **Why separate accounts per environment?** Hard isolation of permissions, quotas and blast radius.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Blast radius", "How much is affected if a change goes wrong."],
+  ["Drift detection", "Regularly comparing real infrastructure with its code."],
+  ["Policy as code", "Automatically enforced rules written as code, such as OPA policies."],
+  ["Golden path", "A supported, pre-built way to do common tasks on a platform."],
+  ["Break-glass access", "Emergency elevated access that is audited and time-limited."],
+]} />
