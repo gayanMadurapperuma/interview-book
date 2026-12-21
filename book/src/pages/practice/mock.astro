@@ -1,0 +1,215 @@
+---
+import Base from '../../layouts/Base.astro';
+import { withBase } from '../../lib/subjects';
+import { ROUNDS } from '../../data/mock';
+import { QUESTIONS } from '../../data/sd-questions';
+
+const rounds = ROUNDS.map((r) => ({
+  ...r,
+  prompts: (r.prompts ?? QUESTIONS.map((q) => ({ q: q.q, link: q.link }))).map((p) => ({ q: p.q, u: withBase(p.link) })),
+}));
+---
+<Base title="Practice: mock interview timer" description="Time-boxed mock interviews for system design, low-level design, coding and behavioural rounds, with prompts and a self-review rubric.">
+  <main id="content" class="tool-wrap">
+    <header class="tool-head">
+      <p class="caps">Practice</p>
+      <h1>Mock interview timer</h1>
+      <p class="tool-sub">Pick a round, draw a prompt, and run it against the clock with each phase time-boxed the way real interviews are paced. Practise out loud — ideally with a friend playing interviewer — then score yourself honestly.</p>
+      <nav class="tool-tabs" aria-label="Practice tools">
+        <a href={withBase('/practice/')}>Flashcards</a>
+        <a href={withBase('/practice/mock/')} aria-current="page">Mock interview timer</a>
+        <a href={withBase('/paths/')}>Learning paths</a>
+        <a href={withBase('/glossary/')}>Glossary</a>
+        <a href={withBase('/cheatsheets/')}>Cheat sheets</a>
+      </nav>
+    </header>
+
+    <section class="mk-pick" aria-labelledby="round-h">
+      <h2 id="round-h" class="caps">Round</h2>
+      <div class="mk-rounds" role="radiogroup" aria-label="Round type">
+        {rounds.map((r, i) => (
+          <label class="mk-round">
+            <input type="radio" name="round" value={r.key} checked={i === 0} />
+            <span class="mk-rn">{r.name}</span>
+            <span class="mk-rb">{r.blurb}</span>
+          </label>
+        ))}
+      </div>
+      <div class="mk-prompt">
+        <p class="caps">Prompt</p>
+        <p class="mk-q" id="prompt"></p>
+        <div class="mk-prompt-actions">
+          <button type="button" class="linkish" id="shuffle">Draw another</button>
+          <a id="promptLink" target="_blank" rel="noopener">Study this →</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="mk-timer" aria-labelledby="timer-h">
+      <h2 id="timer-h" class="caps">Clock</h2>
+      <div class="mk-clock">
+        <div>
+          <p class="mk-phase" id="phaseName"></p>
+          <p class="mk-tip" id="phaseTip"></p>
+        </div>
+        <p class="mk-time" id="phaseTime" aria-live="off">00:00</p>
+      </div>
+      <ol class="mk-phases" id="phases"></ol>
+      <p class="mk-total" id="total"></p>
+      <div class="mk-controls">
+        <button type="button" class="btn-primary" id="startPause">Start</button>
+        <button type="button" class="mk-btn" id="nextPhase">Next phase</button>
+        <button type="button" class="mk-btn" id="plusOne">+1 min</button>
+        <button type="button" class="mk-btn" id="resetClock">Reset</button>
+      </div>
+      <p class="sr-only" id="announce" aria-live="polite"></p>
+    </section>
+
+    <section class="mk-notes" aria-labelledby="notes-h">
+      <h2 id="notes-h" class="caps">Scratchpad</h2>
+      <textarea id="notes" rows="8" placeholder="Requirements, numbers, entities, the design… saved in this browser."></textarea>
+    </section>
+
+    <section class="mk-review" aria-labelledby="review-h">
+      <h2 id="review-h" class="caps">Self-review</h2>
+      <ul id="rubric"></ul>
+      <p class="mk-score" id="score"></p>
+    </section>
+  </main>
+</Base>
+
+<script define:vars={{ rounds }}>
+  const $ = (id) => document.getElementById(id);
+  const fmt = (s) => { const a = Math.abs(Math.round(s)); return `${s < 0 ? '+' : ''}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`; };
+  let round = rounds[0];
+  let prompt = null;
+  let phases = [];
+  let idx = 0;
+  let remaining = 0;     // seconds left in the current phase (negative = over time)
+  let timer = null;
+  let last = 0;
+
+  function pickPrompt() {
+    const list = round.prompts;
+    let p = list[Math.floor(Math.random() * list.length)];
+    if (list.length > 1) while (p === prompt) p = list[Math.floor(Math.random() * list.length)];
+    prompt = p;
+    $('prompt').textContent = p.q;
+    $('promptLink').href = p.u;
+  }
+  function loadRound(key) {
+    round = rounds.find((r) => r.key === key) || rounds[0];
+    phases = round.phases.map((p) => ({ ...p, used: 0 }));
+    stop(); idx = 0; remaining = phases[0].minutes * 60;
+    pickPrompt(); renderPhases(); renderRubric(); renderClock();
+  }
+  function renderPhases() {
+    const ol = $('phases');
+    ol.innerHTML = '';
+    phases.forEach((p, i) => {
+      const li = document.createElement('li');
+      li.className = i < idx ? 'done' : i === idx ? 'current' : '';
+      li.style.flexGrow = String(p.minutes);
+      li.innerHTML = `<span class="pn"></span><span class="pm">${p.minutes}m</span>`;
+      li.querySelector('.pn').textContent = p.name;
+      ol.appendChild(li);
+    });
+    const total = phases.reduce((a, p) => a + p.minutes, 0);
+    $('total').textContent = `${total} minutes in total · phase ${Math.min(idx + 1, phases.length)} of ${phases.length}`;
+  }
+  function renderClock() {
+    const p = phases[idx];
+    if (!p) { $('phaseName').textContent = 'Time — wrap up and self-review'; $('phaseTip').textContent = ''; $('phaseTime').textContent = '—'; return; }
+    $('phaseName').textContent = p.name;
+    $('phaseTip').textContent = p.tip;
+    $('phaseTime').textContent = fmt(remaining);
+    $('phaseTime').classList.toggle('over', remaining < 0);
+    $('phaseTime').classList.toggle('low', remaining >= 0 && remaining <= 60);
+  }
+  function tick() {
+    const now = Date.now();
+    const dt = (now - last) / 1000;
+    last = now;
+    const before = remaining;
+    remaining -= dt;
+    if (before > 0 && remaining <= 0) $('announce').textContent = `Time for ${phases[idx].name} is up.`;
+    renderClock();
+  }
+  function start() { if (timer || !phases[idx]) return; last = Date.now(); timer = setInterval(tick, 250); $('startPause').textContent = 'Pause'; }
+  function stop() { if (timer) clearInterval(timer); timer = null; $('startPause').textContent = 'Start'; }
+  function nextPhase() {
+    if (!phases[idx]) return;
+    idx += 1;
+    if (phases[idx]) { remaining = phases[idx].minutes * 60; $('announce').textContent = `Now: ${phases[idx].name}.`; }
+    else { stop(); $('announce').textContent = 'Interview over. Time to self-review.'; }
+    renderPhases(); renderClock();
+  }
+  function renderRubric() {
+    const ul = $('rubric');
+    ul.innerHTML = '';
+    round.rubric.forEach((item, i) => {
+      const li = document.createElement('li');
+      const id = `rb-${round.key}-${i}`;
+      li.innerHTML = `<label><input type="checkbox" id="${id}" /> <span></span></label>`;
+      li.querySelector('span').textContent = item;
+      ul.appendChild(li);
+    });
+    updateScore();
+  }
+  function updateScore() {
+    const boxes = [...$('rubric').querySelectorAll('input')];
+    const n = boxes.filter((b) => b.checked).length;
+    $('score').textContent = `${n} of ${boxes.length} — ${n === boxes.length ? 'strong round.' : n >= boxes.length * 0.7 ? 'solid; work on the gaps.' : 'pick one gap to fix before the next mock.'}`;
+  }
+
+  document.querySelectorAll('input[name="round"]').forEach((r) => r.addEventListener('change', () => loadRound(r.value)));
+  $('shuffle').addEventListener('click', pickPrompt);
+  $('startPause').addEventListener('click', () => (timer ? stop() : start()));
+  $('nextPhase').addEventListener('click', nextPhase);
+  $('plusOne').addEventListener('click', () => { if (phases[idx]) { remaining += 60; renderClock(); } });
+  $('resetClock').addEventListener('click', () => loadRound(round.key));
+  $('rubric').addEventListener('change', updateScore);
+
+  const NOTES = 'book:mock:notes';
+  try { $('notes').value = localStorage.getItem(NOTES) || ''; } catch (e) {}
+  $('notes').addEventListener('input', () => { try { localStorage.setItem(NOTES, $('notes').value); } catch (e) {} });
+
+  loadRound(rounds[0].key);
+</script>
+
+<style>
+  section { margin-bottom: 36px; }
+  section > h2 { margin: 0 0 14px; }
+  .mk-rounds { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .mk-round { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 10px; cursor: pointer; }
+  .mk-round:has(input:checked) { border-color: var(--ink); background: var(--surface); }
+  .mk-round input { position: absolute; opacity: 0; pointer-events: none; }
+  .mk-round:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .mk-rn { font-weight: 650; color: var(--ink); }
+  .mk-rb { font-size: 13px; color: var(--muted); line-height: 1.45; }
+  .mk-prompt { padding: 18px 20px; border-radius: 10px; background: var(--surface); border: 1px solid var(--rule); }
+  .mk-prompt .caps { margin: 0 0 6px; }
+  .mk-q { font-family: var(--font-read); font-size: 1.35rem; font-weight: 600; color: var(--ink); margin: 0 0 10px; }
+  .mk-prompt-actions { display: flex; gap: 18px; font-size: 13.5px; }
+  .mk-clock { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
+  .mk-phase { font-family: var(--font-read); font-size: 1.4rem; font-weight: 600; color: var(--ink); margin: 0 0 6px; }
+  .mk-tip { margin: 0; color: var(--text); max-width: 34em; line-height: 1.55; }
+  .mk-time { font-family: var(--font-mono, monospace); font-size: clamp(2.6rem, 8vw, 4rem); font-variant-numeric: tabular-nums; color: var(--ink); margin: 0; line-height: 1; }
+  .mk-time.low { color: #b7791f; }
+  .mk-time.over { color: #c0392b; }
+  .mk-phases { display: flex; gap: 4px; list-style: none; padding: 0; margin: 20px 0 8px; }
+  .mk-phases li { flex-basis: 0; min-width: 0; padding: 8px 8px 6px; border-top: 4px solid var(--rule); font-size: 12px; color: var(--muted); }
+  .mk-phases li.done { border-top-color: var(--muted); }
+  .mk-phases li.current { border-top-color: var(--ink); color: var(--ink); font-weight: 600; }
+  .mk-phases .pn { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mk-total { font-size: 13px; color: var(--muted); margin: 0 0 16px; }
+  .mk-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+  .mk-btn { padding: 10px 14px; border-radius: 6px; border: 1px solid var(--rule); background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; }
+  .mk-btn:hover { border-color: var(--ink); }
+  #notes { width: 100%; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg); color: var(--ink); font-family: var(--font-mono, monospace); font-size: 13.5px; line-height: 1.6; resize: vertical; }
+  #rubric { list-style: none; padding: 0; margin: 0 0 12px; }
+  #rubric li { padding: 6px 0; border-bottom: 1px solid var(--rule); font-size: 14.5px; }
+  .mk-score { font-size: 14px; color: var(--muted); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  @media (max-width: 640px) { .mk-clock { flex-direction: column; } .mk-phases .pm { display: none; } }
+</style>

@@ -1,0 +1,62 @@
+---
+import Base from '../../layouts/Base.astro';
+import { SHELVES, SUBJECTS, withBase } from '../../lib/subjects';
+import { allChapters, subjectOf } from '../../lib/chapters';
+import { extractTerms, extractInterview } from '../../lib/practice';
+
+const all = await allChapters();
+const stats = new Map(SUBJECTS.map((s) => {
+  const list = all.filter((c) => subjectOf(c) === s.key);
+  return [s.key, {
+    terms: list.reduce((n, c) => n + extractTerms(c.body ?? '').length, 0),
+    qs: list.reduce((n, c) => n + extractInterview(c.body ?? '').length, 0),
+  }];
+}));
+---
+<Base title="Cheat sheets" description="Printable one-page-per-volume revision sheets: every key term and interview answer in the book.">
+  <main id="content" class="tool-wrap">
+    <header class="tool-head">
+      <p class="caps">Reference</p>
+      <h1>Cheat sheets</h1>
+      <p class="tool-sub">A compact revision sheet for each volume: the key terms and the short interview answers from every chapter, in reading order. Open one and print it, or save it as a PDF, for the night before.</p>
+      <nav class="tool-tabs" aria-label="Practice tools">
+        <a href={withBase('/practice/')}>Flashcards</a>
+        <a href={withBase('/practice/mock/')}>Mock interview timer</a>
+        <a href={withBase('/paths/')}>Learning paths</a>
+        <a href={withBase('/glossary/')}>Glossary</a>
+        <a href={withBase('/cheatsheets/')} aria-current="page">Cheat sheets</a>
+      </nav>
+    </header>
+
+    {SHELVES.map((sh) => (
+      <section class="cs-shelf">
+        <h2 class="caps">{sh.name}</h2>
+        <ul>
+          {SUBJECTS.filter((s) => s.shelf === sh.key).map((s) => {
+            const st = stats.get(s.key)!;
+            return (
+              <li data-subject={s.key}>
+                <a href={withBase(`/cheatsheets/${s.key}/`)}>
+                  <span class="cs-num">{s.volume}</span>
+                  <span class="cs-name">{s.name}</span>
+                  <span class="cs-meta">{st.terms} terms · {st.qs} answers</span>
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    ))}
+  </main>
+</Base>
+
+<style>
+  .cs-shelf { margin-bottom: 30px; }
+  .cs-shelf h2 { margin: 0 0 10px; color: var(--faint); }
+  .cs-shelf ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
+  .cs-shelf a { display: grid; grid-template-columns: 2.6em 1fr; grid-template-rows: auto auto; column-gap: 6px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; text-decoration: none; }
+  .cs-shelf a:hover { border-color: var(--subj); }
+  .cs-num { grid-row: span 2; font-family: var(--font-read); font-style: italic; font-size: 20px; color: var(--subj); }
+  .cs-name { font-weight: 650; color: var(--ink); }
+  .cs-meta { font-size: 12.5px; color: var(--muted); }
+</style>

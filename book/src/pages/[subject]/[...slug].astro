@@ -5,6 +5,7 @@ import Toc from '../../components/Toc.astro';
 import { allChapters, subjectOf, slugOf, type Chapter } from '../../lib/chapters';
 import { subjectByKey, withBase } from '../../lib/subjects';
 import { scenarioMeta } from '../../demos/catalog';
+import { lastChanged, formatDate } from '../../lib/freshness';
 import Diagram from '../../components/Diagram.astro';
 import Callout from '../../components/Callout.astro';
 import Analogy from '../../components/Analogy.astro';
@@ -43,6 +44,8 @@ const words = (entry.body ?? '').replace(/<[^>]+>|```[\s\S]*?```/g, ' ').split(/
 const minutes = Math.max(3, Math.round(words / 210));
 const demo = entry.data.demo ? scenarioMeta(entry.data.demo) : undefined;
 const href = (c: Chapter) => withBase(`/${subjectOf(c)}/${slugOf(c)}/`);
+const reviewed = entry.data.reviewed ? entry.data.reviewed.toISOString().slice(0, 10) : undefined;
+const updated = reviewed ?? lastChanged(entry.id);
 ---
 <Base title={entry.data.title} description={entry.data.summary} subject={subject} active={subject}>
   <div class="book">
@@ -61,6 +64,7 @@ const href = (c: Chapter) => withBase(`/${subjectOf(c)}/${slugOf(c)}/`);
           <div class="meta">
             <span><b>{minutes} min</b> read</span>
             <span>Level: <b>{entry.data.level}</b></span>
+            {updated && <span>{reviewed ? 'Reviewed' : 'Updated'} <time datetime={updated}>{formatDate(updated)}</time></span>}
             {demo && <span>Has a <a href={withBase(`/demos/${demo.id}/`)}>live demo</a></span>}
             {subject === 'scn' && (
               <button type="button" class="sc-toggle-all" data-pagefind-ignore aria-pressed="false">Show all answers</button>

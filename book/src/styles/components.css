@@ -223,3 +223,18 @@
 .qb-level { background: var(--note-bg); color: var(--note); }
 .qb-staff { background: var(--tip-bg); color: var(--tip); }
 .est-r b, .est-q b { color: inherit; }
+
+/* ---- Practice and reference tools (paths, flashcards, mock timer, glossary, cheat sheets) ---- */
+  .tool-wrap { max-width: 860px; margin: 0 auto; padding: 56px 32px 64px; }
+  .tool-head h1 { font-family: var(--font-read); font-size: clamp(2.2rem, 5vw, 3.2rem); font-weight: 600; letter-spacing: -0.03em; color: var(--ink); margin: 6px 0 14px; }
+  .tool-sub { font-family: var(--font-read); font-size: 1.12rem; line-height: 1.6; color: var(--text); max-width: 40em; margin: 0 0 22px; }
+  .tool-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 36px; padding-bottom: 18px; border-bottom: 1px solid var(--rule); }
+  .tool-tabs a { padding: 6px 12px; border-radius: 999px; font-size: 13.5px; text-decoration: none; color: var(--muted); border: 1px solid var(--rule); }
+  .tool-tabs a:hover { color: var(--ink); border-color: var(--muted); }
+  .tool-tabs a[aria-current='page'] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .btn-primary { padding: 10px 18px; border-radius: 6px; border: 0; background: var(--ink); color: var(--bg); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+  .btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-primary kbd, .fc-rate kbd { font-family: var(--font-mono, monospace); font-size: 11px; opacity: 0.65; margin-left: 6px; }
+  .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--muted); text-decoration: underline; cursor: pointer; }
+  .linkish:hover { color: var(--ink); }
+@media (max-width: 640px) { .tool-wrap { padding: 36px 20px 48px; } }

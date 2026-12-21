@@ -1,0 +1,89 @@
+---
+import Base from '../../layouts/Base.astro';
+import { SUBJECTS, subjectByKey, withBase, type SubjectKey } from '../../lib/subjects';
+import { chaptersFor, slugOf } from '../../lib/chapters';
+import { extractTerms, extractInterview } from '../../lib/practice';
+
+export function getStaticPaths() {
+  return SUBJECTS.map((s) => ({ params: { subject: s.key } }));
+}
+
+const key = Astro.params.subject as SubjectKey;
+const s = subjectByKey[key];
+const chapters = (await chaptersFor(key)).map((c) => ({
+  title: c.data.title,
+  u: withBase(`/${key}/${slugOf(c)}/`),
+  terms: extractTerms(c.body ?? ''),
+  qa: extractInterview(c.body ?? ''),
+})).filter((c) => c.terms.length || c.qa.length);
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const code = (t: string) => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>');
+const paras = (t: string) => t.split(/\n\n+/).map((p) => `<p>${code(p).replace(/\n/g, '<br>')}</p>`).join('');
+---
+<Base title={`${s.name} cheat sheet`} description={`Revision sheet for ${s.name}: key terms and interview answers from every chapter.`} subject={key} bodyClass="cheatsheet">
+  <main id="content" class="tool-wrap sheet">
+    <header class="sheet-head">
+      <p class="caps"><a href={withBase('/cheatsheets/')}>Cheat sheets</a> · Volume {s.volume}</p>
+      <h1>{s.name}</h1>
+      <p class="sheet-sub">{s.tagline}</p>
+      <div class="sheet-actions" data-pagefind-ignore>
+        <label><input type="checkbox" id="showAnswers" checked /> Include interview answers</label>
+        <button type="button" class="btn-primary" id="print">Print / save as PDF</button>
+      </div>
+    </header>
+
+    {chapters.map((c) => (
+      <section class="sheet-ch">
+        <h2><a href={c.u}>{c.title}</a></h2>
+        {c.terms.length > 0 && (
+          <dl class="sheet-terms">
+            {c.terms.map((t) => (<div><dt set:html={code(t.term)} /><dd set:html={code(t.definition)} /></div>))}
+          </dl>
+        )}
+        {c.qa.map((q) => (
+          <div class="sheet-qa">
+            <p class="sheet-q">{q.question}</p>
+            <div class="sheet-a" set:html={paras(q.answer)} />
+          </div>
+        ))}
+      </section>
+    ))}
+  </main>
+</Base>
+
+<script>
+  document.getElementById('print')?.addEventListener('click', () => window.print());
+  const box = document.getElementById('showAnswers') as HTMLInputElement | null;
+  box?.addEventListener('change', () => document.body.classList.toggle('no-answers', !box.checked));
+</script>
+
+<style>
+  .sheet-head { margin-bottom: 26px; padding-bottom: 18px; border-bottom: 2px solid var(--ink); }
+  .sheet-head .caps a { color: inherit; text-decoration: none; }
+  .sheet-head h1 { font-family: var(--font-read); font-size: clamp(2rem, 5vw, 2.8rem); color: var(--ink); margin: 6px 0 4px; letter-spacing: -0.025em; }
+  .sheet-sub { margin: 0 0 14px; color: var(--muted); }
+  .sheet-actions { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-size: 14px; }
+  .sheet-ch { break-inside: avoid-page; margin-bottom: 22px; }
+  .sheet-ch h2 { font-size: 1.05rem; margin: 0 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--rule); }
+  .sheet-ch h2 a { color: var(--subj); text-decoration: none; }
+  .sheet-terms { margin: 0 0 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 22px; }
+  .sheet-terms div { break-inside: avoid; font-size: 13.5px; line-height: 1.45; }
+  .sheet-terms dt { display: inline; font-weight: 650; color: var(--ink); }
+  .sheet-terms dt::after { content: ' — '; font-weight: 400; color: var(--muted); }
+  .sheet-terms dd { display: inline; margin: 0; color: var(--text); }
+  .sheet-qa { margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--subj); background: var(--surface); break-inside: avoid; }
+  .sheet-q { margin: 0 0 4px; font-weight: 650; font-size: 13.5px; color: var(--ink); }
+  .sheet-a { font-size: 13.5px; line-height: 1.5; color: var(--text); }
+  .sheet-a :global(p) { margin: 0 0 6px; }
+  :global(body.no-answers) .sheet-qa { display: none; }
+  @media (max-width: 680px) { .sheet-terms { grid-template-columns: 1fr; } }
+  @media print {
+    :global(.masthead), :global(.colophon), :global(.progress-hairline), :global(.skip), .sheet-actions { display: none !important; }
+    .sheet { max-width: none; padding: 0; }
+    .sheet-head h1 { font-size: 22pt; }
+    .sheet-terms div, .sheet-a, .sheet-q { font-size: 9pt; }
+    .sheet-ch h2 { font-size: 11pt; }
+    .sheet-qa { background: none; }
+    :global(a) { color: inherit !important; text-decoration: none !important; }
+  }
+</style>

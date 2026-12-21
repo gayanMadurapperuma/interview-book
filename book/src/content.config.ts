@@ -11,6 +11,8 @@ const chapters = defineCollection({
     summary: z.string(),
     level: z.enum(['foundation', 'core', 'advanced']).default('core'),
     demo: z.string().optional(),
+    /** Date a person last reviewed the chapter for accuracy; overrides the git date shown. */
+    reviewed: z.coerce.date().optional(),
   }),
 });
 
