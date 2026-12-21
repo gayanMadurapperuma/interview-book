@@ -1,0 +1,70 @@
+---
+title: Deduplication and the latest row per key
+part: Advanced
+order: 17
+level: core
+summary: Finding duplicates by natural key, keeping one copy with ROW_NUMBER or DISTINCT ON, choosing which copy wins, deleting duplicates safely, and the "latest status per entity" pattern behind CDC and slowly changing data.
+---
+
+Real data has duplicates: an event logged twice by a retrying client, a user who signed up with the same email in different case, a CDC stream that delivers the same change again. Interview questions come in three shapes: **find** them, **keep one**, or **pick the latest version** of each entity.
+
+## Find duplicates
+
+Duplicates are defined by a **natural key** — the columns that should be unique, not the surrogate `id`. Group by it and keep groups with more than one row:
+
+<SqlExample id="dedup/find" />
+
+## Keep one copy
+
+`ROW_NUMBER()` partitioned by the natural key numbers the copies; keep `rn = 1`. The window's `ORDER BY` decides **which** copy wins — the earliest id, the most complete row, the latest ingestion time — so always make it explicit and deterministic.
+
+<SqlExample id="dedup/keep-one" />
+
+## The latest row per key
+
+"Current status of each order", "latest address per customer", "last login device" — all the same pattern: one row per key, the one with the greatest timestamp. In Postgres, `DISTINCT ON` is the shortest form; elsewhere use `ROW_NUMBER() … = 1` (or `QUALIFY`).
+
+<SqlExample id="dedup/latest-per-key" />
+
+<Callout type="pitfall" title="Break timestamp ties">
+  If two versions share a timestamp, `ORDER BY ts DESC` alone picks one arbitrarily — and possibly a different one each run. Add a tie-breaker such as `id DESC` or an ingestion sequence number.
+</Callout>
+
+## Deleting duplicates
+
+To remove duplicates in place, join the table to itself on the natural key and delete the copy with the larger id. `RETURNING` shows exactly what was removed — run it in a transaction and check before committing. (In this playground every run is rolled back.)
+
+<SqlExample id="dedup/delete" />
+
+Then prevent the problem from returning: add a unique constraint or index on the natural key, and make writers use `INSERT … ON CONFLICT DO NOTHING` (see [writing data](/sql/writing-data/)).
+
+## Practice
+
+<SqlProblem id="dedup/p-duplicate-emails" n={1} />
+
+<SqlProblem id="dedup/p-final-payment-status" n={2} />
+
+<SqlProblem id="dedup/p-user-device-latest" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A table has duplicate rows from a retrying producer. How do you deduplicate it and stop it happening again?">
+
+First I'd define the natural key — the columns that identify the same logical event, such as user, type, timestamp and payload, or better an idempotency key from the producer. To read clean data, I'd use ROW_NUMBER partitioned by that key, ordered by ingestion time or id so the choice is deterministic, and keep row number one; in Postgres DISTINCT ON does the same. To clean the table, I'd delete the higher-id copies with a self-join in a transaction, checking the RETURNING rows or a count first. To prevent recurrence I'd add a unique index on the key and make the writer use INSERT … ON CONFLICT DO NOTHING, so retries become harmless.
+
+<Fragment slot="deeper">
+
+- **Billions of rows?** Rewrite into a new table with the deduplicated SELECT and swap, rather than a giant DELETE that bloats the table and holds locks.
+- **Near-duplicates (case, whitespace)?** Normalise in the key: lower(trim(email)).
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Natural key", "The columns that should uniquely identify a real-world entity or event."],
+  ["Deterministic tie-breaker", "An extra ORDER BY column that makes 'which row wins' repeatable."],
+  ["DISTINCT ON", "Keeps the first row per key according to ORDER BY (Postgres)."],
+  ["Idempotency key", "A producer-supplied id that makes repeated writes of the same event detectable."],
+]} />

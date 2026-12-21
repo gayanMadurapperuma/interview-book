@@ -1,0 +1,5231 @@
+{
+ "agg/p-logins-by-device": {
+  "columns": [
+   "device",
+   "logins",
+   "users"
+  ],
+  "rows": [
+   [
+    "web",
+    "15",
+    "3"
+   ],
+   [
+    "android",
+    "6",
+    "3"
+   ],
+   [
+    "ios",
+    "6",
+    "2"
+   ]
+  ]
+ },
+ "agg/p-multi-category-buyers": {
+  "columns": [
+   "name",
+   "categories"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "4"
+   ],
+   [
+    "Ben",
+    "3"
+   ],
+   [
+    "Fay",
+    "3"
+   ]
+  ]
+ },
+ "agg/p-payment-methods": {
+  "columns": [
+   "method",
+   "attempts",
+   "succeeded",
+   "success_pct"
+  ],
+  "rows": [
+   [
+    "card",
+    "15",
+    "11",
+    "73.3"
+   ],
+   [
+    "gift_card",
+    "1",
+    "1",
+    "100.0"
+   ],
+   [
+    "paypal",
+    "5",
+    "5",
+    "100.0"
+   ]
+  ]
+ },
+ "agg/p-status-by-month": {
+  "columns": [
+   "month",
+   "placed",
+   "shipped",
+   "delivered",
+   "cancelled",
+   "refunded"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "0",
+    "0",
+    "4",
+    "1",
+    "0"
+   ],
+   [
+    "2025-02-01",
+    "0",
+    "0",
+    "4",
+    "0",
+    "1"
+   ],
+   [
+    "2025-03-01",
+    "0",
+    "2",
+    "4",
+    "1",
+    "0"
+   ],
+   [
+    "2025-04-01",
+    "4",
+    "0",
+    "2",
+    "0",
+    "0"
+   ]
+  ]
+ },
+ "agg/pivot": {
+  "columns": [
+   "month",
+   "accessories",
+   "displays",
+   "audio",
+   "video"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "163.00",
+    "199.00",
+    "129.00",
+    null
+   ],
+   [
+    "2025-02-01",
+    "211.00",
+    "399.00",
+    null,
+    "89.00"
+   ],
+   [
+    "2025-03-01",
+    "108.00",
+    "379.00",
+    "258.00",
+    "89.00"
+   ],
+   [
+    "2025-04-01",
+    "39.00",
+    null,
+    null,
+    "178.00"
+   ]
+  ]
+ },
+ "agg/revenue-by-category": {
+  "columns": [
+   "category",
+   "revenue",
+   "units"
+  ],
+  "rows": [
+   [
+    "displays",
+    "977.00",
+    "3"
+   ],
+   [
+    "accessories",
+    "521.00",
+    "13"
+   ],
+   [
+    "audio",
+    "387.00",
+    "3"
+   ],
+   [
+    "video",
+    "356.00",
+    "4"
+   ]
+  ]
+ },
+ "agg/rollup": {
+  "columns": [
+   "category",
+   "product",
+   "revenue"
+  ],
+  "rows": [
+   [
+    "audio",
+    "Headset",
+    "258.00"
+   ],
+   [
+    "audio",
+    "Speakers",
+    "129.00"
+   ],
+   [
+    "audio",
+    "subtotal",
+    "387.00"
+   ],
+   [
+    "displays",
+    "4K Monitor",
+    "778.00"
+   ],
+   [
+    "displays",
+    "Monitor",
+    "199.00"
+   ],
+   [
+    "displays",
+    "subtotal",
+    "977.00"
+   ],
+   [
+    "ALL",
+    "subtotal",
+    "1364.00"
+   ]
+  ]
+ },
+ "agg/string-agg": {
+  "columns": [
+   "name",
+   "products_bought"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "4K Monitor, Headset, Keyboard, Mouse, USB-C Hub, Webcam"
+   ],
+   [
+    "Ben",
+    "Laptop Stand, Monitor"
+   ],
+   [
+    "Chen",
+    "Mouse"
+   ],
+   [
+    "Dina",
+    "Laptop Stand, Mouse, Webcam"
+   ],
+   [
+    "Eli",
+    "Keyboard"
+   ],
+   [
+    "Fay",
+    "4K Monitor, Keyboard, Laptop Stand, USB-C Hub, Webcam"
+   ],
+   [
+    "Hana",
+    "Headset, Speakers"
+   ]
+  ]
+ },
+ "arr/agg-unnest": {
+  "columns": [
+   "order_id",
+   "products",
+   "n",
+   "has_laptop_stand"
+  ],
+  "rows": [
+   [
+    "1",
+    "{1,2}",
+    "2",
+    "false"
+   ],
+   [
+    "5",
+    "{2,5}",
+    "2",
+    "true"
+   ],
+   [
+    "6",
+    "{6,7}",
+    "2",
+    "false"
+   ],
+   [
+    "9",
+    "{4,5}",
+    "2",
+    "true"
+   ],
+   [
+    "13",
+    "{8,9}",
+    "2",
+    "false"
+   ],
+   [
+    "15",
+    "{1,6}",
+    "2",
+    "false"
+   ]
+  ]
+ },
+ "arr/p-devices-per-user": {
+  "columns": [
+   "user_id",
+   "devices"
+  ],
+  "rows": [
+   [
+    "1",
+    "{android,ios,web}"
+   ],
+   [
+    "2",
+    "{android,web}"
+   ],
+   [
+    "3",
+    "{ios}"
+   ],
+   [
+    "4",
+    "{web}"
+   ],
+   [
+    "5",
+    "{android}"
+   ]
+  ]
+ },
+ "coh/cohort-table": {
+  "columns": [
+   "cohort_month",
+   "users",
+   "m0",
+   "m1",
+   "m2",
+   "m3"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "4",
+    "3",
+    "3",
+    "2",
+    "2"
+   ],
+   [
+    "2025-02-01",
+    "3",
+    "2",
+    "2",
+    "2",
+    "0"
+   ],
+   [
+    "2025-03-01",
+    "3",
+    "1",
+    "0",
+    "0",
+    "0"
+   ],
+   [
+    "2025-04-01",
+    "2",
+    "2",
+    "0",
+    "0",
+    "0"
+   ]
+  ]
+ },
+ "coh/funnel": {
+  "columns": [
+   "step_no",
+   "event_type",
+   "users"
+  ],
+  "rows": [
+   [
+    "1",
+    "page_view",
+    "6"
+   ],
+   [
+    "2",
+    "add_to_cart",
+    "5"
+   ],
+   [
+    "3",
+    "checkout",
+    "4"
+   ],
+   [
+    "4",
+    "purchase",
+    "3"
+   ]
+  ]
+ },
+ "coh/ordered-funnel": {
+  "columns": [
+   "viewed",
+   "carted",
+   "checked_out",
+   "purchased"
+  ],
+  "rows": [
+   [
+    "6",
+    "5",
+    "4",
+    "3"
+   ]
+  ]
+ },
+ "coh/p-new-vs-returning": {
+  "columns": [
+   "month",
+   "new_customers",
+   "returning_customers"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "3",
+    "0"
+   ],
+   [
+    "2025-02-01",
+    "3",
+    "2"
+   ],
+   [
+    "2025-03-01",
+    "2",
+    "3"
+   ],
+   [
+    "2025-04-01",
+    "2",
+    "4"
+   ]
+  ]
+ },
+ "coh/p-ordered-within-30-days": {
+  "columns": [
+   "name",
+   "first_order",
+   "second_order",
+   "within_30_days"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "2025-01-03",
+    "2025-01-15",
+    "true"
+   ],
+   [
+    "Ben",
+    "2025-01-06",
+    "2025-02-10",
+    "false"
+   ],
+   [
+    "Chen",
+    "2025-02-20",
+    null,
+    "false"
+   ],
+   [
+    "Dina",
+    "2025-01-22",
+    "2025-03-08",
+    "false"
+   ],
+   [
+    "Eli",
+    "2025-02-05",
+    null,
+    "false"
+   ],
+   [
+    "Fay",
+    "2025-02-15",
+    "2025-03-12",
+    "true"
+   ],
+   [
+    "Gus",
+    "2025-03-01",
+    "2025-04-16",
+    "false"
+   ],
+   [
+    "Hana",
+    "2025-03-05",
+    "2025-03-28",
+    "true"
+   ],
+   [
+    "Kai",
+    "2025-04-03",
+    null,
+    "false"
+   ],
+   [
+    "Lea",
+    "2025-04-12",
+    null,
+    "false"
+   ]
+  ]
+ },
+ "coh/p-repeat-rate": {
+  "columns": [
+   "customers",
+   "repeat_customers",
+   "repeat_pct"
+  ],
+  "rows": [
+   [
+    "7",
+    "4",
+    "57.1"
+   ]
+  ]
+ },
+ "coh/p-step-conversion": {
+  "columns": [
+   "step_no",
+   "event_type",
+   "users",
+   "pct_of_previous"
+  ],
+  "rows": [
+   [
+    "1",
+    "page_view",
+    "6",
+    null
+   ],
+   [
+    "2",
+    "add_to_cart",
+    "5",
+    "83.3"
+   ],
+   [
+    "3",
+    "checkout",
+    "4",
+    "80.0"
+   ],
+   [
+    "4",
+    "purchase",
+    "3",
+    "75.0"
+   ]
+  ]
+ },
+ "cte/layers": {
+  "columns": [
+   "name",
+   "spend",
+   "tier"
+  ],
+  "rows": [
+   [
+    "Fay",
+    "763.00",
+    "gold"
+   ],
+   [
+    "Ava",
+    "755.00",
+    "gold"
+   ],
+   [
+    "Hana",
+    "258.00",
+    "silver"
+   ],
+   [
+    "Ben",
+    "238.00",
+    "silver"
+   ],
+   [
+    "Dina",
+    "153.00",
+    "silver"
+   ],
+   [
+    "Eli",
+    "49.00",
+    "bronze"
+   ],
+   [
+    "Chen",
+    "25.00",
+    "bronze"
+   ]
+  ]
+ },
+ "cte/p-top-customer-share": {
+  "columns": [
+   "name",
+   "spend",
+   "share_pct"
+  ],
+  "rows": [
+   [
+    "Fay",
+    "763.00",
+    "34.0"
+   ]
+  ]
+ },
+ "dedup/delete": {
+  "columns": [
+   "id",
+   "event_type"
+  ],
+  "rows": [
+   [
+    "43",
+    "add_to_cart"
+   ]
+  ]
+ },
+ "dedup/find": {
+  "columns": [
+   "user_id",
+   "event_type",
+   "occurred_at",
+   "properties",
+   "copies",
+   "ids"
+  ],
+  "rows": [
+   [
+    "2",
+    "add_to_cart",
+    "2025-01-06 12:25:00+00",
+    "{\"product_id\": 3}",
+    "2",
+    "{42,43}"
+   ]
+  ]
+ },
+ "dedup/keep-one": {
+  "columns": [
+   "all_events",
+   "unique_events"
+  ],
+  "rows": [
+   [
+    "53",
+    "52"
+   ]
+  ]
+ },
+ "dedup/latest-per-key": {
+  "columns": [
+   "order_id",
+   "payment_id",
+   "status",
+   "paid_at"
+  ],
+  "rows": [
+   [
+    "8",
+    "8",
+    "refunded",
+    "2025-02-10 16:21:00+00"
+   ],
+   [
+    "9",
+    "10",
+    "succeeded",
+    "2025-02-15 10:14:00+00"
+   ],
+   [
+    "13",
+    "15",
+    "succeeded",
+    "2025-03-05 15:32:00+00"
+   ]
+  ]
+ },
+ "dedup/p-duplicate-emails": {
+  "columns": [
+   "email",
+   "users"
+  ],
+  "rows": [
+   [
+    "ava@example.com",
+    "2"
+   ]
+  ]
+ },
+ "dedup/p-final-payment-status": {
+  "columns": [
+   "order_id",
+   "final_status"
+  ],
+  "rows": [
+   [
+    "4",
+    "failed"
+   ],
+   [
+    "8",
+    "refunded"
+   ],
+   [
+    "16",
+    "failed"
+   ]
+  ]
+ },
+ "dedup/p-user-device-latest": {
+  "columns": [
+   "user_id",
+   "device",
+   "last_login"
+  ],
+  "rows": [
+   [
+    "1",
+    "android",
+    "2025-01-12 19:00:00+00"
+   ],
+   [
+    "2",
+    "web",
+    "2025-01-13 09:00:00+00"
+   ],
+   [
+    "3",
+    "ios",
+    "2025-01-09 12:00:00+00"
+   ],
+   [
+    "4",
+    "web",
+    "2025-01-25 07:00:00+00"
+   ],
+   [
+    "5",
+    "android",
+    "2025-02-04 18:00:00+00"
+   ]
+  ]
+ },
+ "fast/function-on-column": {
+  "columns": [
+   "QUERY PLAN"
+  ],
+  "rows": [
+   [
+    "Aggregate"
+   ],
+   [
+    "  ->  Seq Scan on big_orders"
+   ],
+   [
+    "        Filter: ((created_at)::date = '2024-06-01'::date)"
+   ]
+  ]
+ },
+ "fast/p-exists-not-count": {
+  "columns": [
+   "name"
+  ],
+  "rows": [
+   [
+    "Gus"
+   ],
+   [
+    "Hana"
+   ]
+  ]
+ },
+ "fast/p-keyset": {
+  "columns": [
+   "id",
+   "status"
+  ],
+  "rows": [
+   [
+    "11",
+    "shipped"
+   ],
+   [
+    "12",
+    "delivered"
+   ],
+   [
+    "13",
+    "delivered"
+   ],
+   [
+    "14",
+    "delivered"
+   ],
+   [
+    "15",
+    "delivered"
+   ]
+  ]
+ },
+ "fast/p-sargable-rewrite": {
+  "columns": [
+   "id"
+  ],
+  "rows": [
+   [
+    "11"
+   ],
+   [
+    "12"
+   ],
+   [
+    "13"
+   ],
+   [
+    "14"
+   ],
+   [
+    "15"
+   ],
+   [
+    "16"
+   ],
+   [
+    "17"
+   ]
+  ]
+ },
+ "fast/sargable": {
+  "columns": [
+   "QUERY PLAN"
+  ],
+  "rows": [
+   [
+    "Aggregate"
+   ],
+   [
+    "  ->  Bitmap Heap Scan on big_orders"
+   ],
+   [
+    "        Recheck Cond: ((created_at >= '2024-06-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2024-06-02 00:00:00+00'::timestamp with time zone))"
+   ],
+   [
+    "        ->  Bitmap Index Scan on big_orders_created_at_idx"
+   ],
+   [
+    "              Index Cond: ((created_at >= '2024-06-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2024-06-02 00:00:00+00'::timestamp with time zone))"
+   ]
+  ]
+ },
+ "fast/top-n-index": {
+  "columns": [
+   "QUERY PLAN"
+  ],
+  "rows": [
+   [
+    "Limit"
+   ],
+   [
+    "  ->  Index Scan Backward using big_orders_user_id_created_at_idx on big_orders"
+   ],
+   [
+    "        Index Cond: (user_id = 42)"
+   ]
+  ]
+ },
+ "filter/case-bands": {
+  "columns": [
+   "name",
+   "price",
+   "band"
+  ],
+  "rows": [
+   [
+    "Mouse",
+    "25.00",
+    "budget"
+   ],
+   [
+    "Desk Lamp",
+    "35.00",
+    "budget"
+   ],
+   [
+    "Laptop Stand",
+    "39.00",
+    "budget"
+   ],
+   [
+    "Keyboard",
+    "49.00",
+    "budget"
+   ],
+   [
+    "USB-C Hub",
+    "59.00",
+    "mid"
+   ],
+   [
+    "Webcam",
+    "89.00",
+    "mid"
+   ],
+   [
+    "Headset",
+    "129.00",
+    "mid"
+   ],
+   [
+    "Speakers",
+    "129.00",
+    "mid"
+   ],
+   [
+    "Monitor",
+    "199.00",
+    "premium"
+   ],
+   [
+    "4K Monitor",
+    "399.00",
+    "premium"
+   ]
+  ]
+ },
+ "filter/filter-clause": {
+  "columns": [
+   "orders",
+   "delivered",
+   "lost",
+   "discounted"
+  ],
+  "rows": [
+   [
+    "23",
+    "14",
+    "3",
+    "5"
+   ]
+  ]
+ },
+ "filter/ilike-and-in": {
+  "columns": [
+   "name",
+   "email",
+   "country"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "ava@example.com",
+    "US"
+   ],
+   [
+    "Hana",
+    "hana@example.com",
+    "JP"
+   ],
+   [
+    "Kai",
+    "Ava@Example.com",
+    "US"
+   ],
+   [
+    "Lea",
+    "lea@example.com",
+    "FR"
+   ]
+  ]
+ },
+ "filter/p-discount-share": {
+  "columns": [
+   "month",
+   "orders",
+   "discounted_pct"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "5",
+    "40.0"
+   ],
+   [
+    "2025-02-01",
+    "5",
+    "20.0"
+   ],
+   [
+    "2025-03-01",
+    "7",
+    "28.6"
+   ],
+   [
+    "2025-04-01",
+    "6",
+    "0.0"
+   ]
+  ]
+ },
+ "filter/p-order-size": {
+  "columns": [
+   "size",
+   "orders"
+  ],
+  "rows": [
+   [
+    "small",
+    "4"
+   ],
+   [
+    "medium",
+    "13"
+   ],
+   [
+    "large",
+    "5"
+   ]
+  ]
+ },
+ "filter/p-weekend-orders": {
+  "columns": [
+   "id",
+   "day",
+   "status"
+  ],
+  "rows": [
+   [
+    "4",
+    "Saturday",
+    "cancelled"
+   ],
+   [
+    "6",
+    "Sunday",
+    "delivered"
+   ],
+   [
+    "9",
+    "Saturday",
+    "delivered"
+   ],
+   [
+    "11",
+    "Saturday",
+    "shipped"
+   ],
+   [
+    "14",
+    "Saturday",
+    "delivered"
+   ],
+   [
+    "20",
+    "Saturday",
+    "placed"
+   ]
+  ]
+ },
+ "gi/missing-ids": {
+  "columns": [
+   "gap_start",
+   "gap_end"
+  ],
+  "rows": [
+   [
+    "28",
+    "29"
+   ],
+   [
+    "37",
+    "39"
+   ],
+   [
+    "46",
+    "49"
+   ],
+   [
+    "54",
+    "59"
+   ],
+   [
+    "64",
+    "69"
+   ],
+   [
+    "74",
+    "79"
+   ]
+  ]
+ },
+ "gi/p-active-ranges": {
+  "columns": [
+   "user_id",
+   "from_day",
+   "to_day"
+  ],
+  "rows": [
+   [
+    "2",
+    "2025-01-05",
+    "2025-01-07"
+   ],
+   [
+    "2",
+    "2025-01-10",
+    "2025-01-13"
+   ],
+   [
+    "3",
+    "2025-01-05",
+    "2025-01-05"
+   ],
+   [
+    "3",
+    "2025-01-07",
+    "2025-01-07"
+   ],
+   [
+    "3",
+    "2025-01-09",
+    "2025-01-09"
+   ]
+  ]
+ },
+ "gi/p-longest-streak": {
+  "columns": [
+   "name",
+   "longest_streak"
+  ],
+  "rows": [
+   [
+    "Dina",
+    "6"
+   ],
+   [
+    "Ava",
+    "5"
+   ],
+   [
+    "Ben",
+    "4"
+   ]
+  ]
+ },
+ "gi/p-status-runs": {
+  "columns": [
+   "status",
+   "first_id",
+   "last_id",
+   "orders"
+  ],
+  "rows": [
+   [
+    "delivered",
+    "1",
+    "3",
+    "3"
+   ],
+   [
+    "delivered",
+    "5",
+    "7",
+    "3"
+   ],
+   [
+    "delivered",
+    "12",
+    "15",
+    "4"
+   ],
+   [
+    "placed",
+    "19",
+    "21",
+    "3"
+   ]
+  ]
+ },
+ "gi/streaks": {
+  "columns": [
+   "user_id",
+   "streak_start",
+   "streak_end",
+   "days"
+  ],
+  "rows": [
+   [
+    "1",
+    "2025-01-01",
+    "2025-01-05",
+    "5"
+   ],
+   [
+    "1",
+    "2025-01-08",
+    "2025-01-09",
+    "2"
+   ],
+   [
+    "1",
+    "2025-01-12",
+    "2025-01-12",
+    "1"
+   ],
+   [
+    "2",
+    "2025-01-05",
+    "2025-01-07",
+    "3"
+   ],
+   [
+    "2",
+    "2025-01-10",
+    "2025-01-13",
+    "4"
+   ],
+   [
+    "3",
+    "2025-01-05",
+    "2025-01-05",
+    "1"
+   ],
+   [
+    "3",
+    "2025-01-07",
+    "2025-01-07",
+    "1"
+   ],
+   [
+    "3",
+    "2025-01-09",
+    "2025-01-09",
+    "1"
+   ],
+   [
+    "4",
+    "2025-01-20",
+    "2025-01-25",
+    "6"
+   ],
+   [
+    "5",
+    "2025-02-03",
+    "2025-02-04",
+    "2"
+   ]
+  ]
+ },
+ "gi/the-trick": {
+  "columns": [
+   "day",
+   "rn",
+   "island"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "1",
+    "2024-12-31"
+   ],
+   [
+    "2025-01-02",
+    "2",
+    "2024-12-31"
+   ],
+   [
+    "2025-01-03",
+    "3",
+    "2024-12-31"
+   ],
+   [
+    "2025-01-04",
+    "4",
+    "2024-12-31"
+   ],
+   [
+    "2025-01-05",
+    "5",
+    "2024-12-31"
+   ],
+   [
+    "2025-01-08",
+    "6",
+    "2025-01-02"
+   ],
+   [
+    "2025-01-09",
+    "7",
+    "2025-01-02"
+   ],
+   [
+    "2025-01-12",
+    "8",
+    "2025-01-04"
+   ]
+  ]
+ },
+ "joins/anti-join": {
+  "columns": [
+   "name"
+  ],
+  "rows": [
+   [
+    "Desk Lamp"
+   ]
+  ]
+ },
+ "joins/fan-out-bug": {
+  "columns": [
+   "id",
+   "item_total",
+   "paid"
+  ],
+  "rows": [
+   [
+    "1",
+    "99.00",
+    "198.00"
+   ],
+   [
+    "9",
+    "477.00",
+    "954.00"
+   ],
+   [
+    "13",
+    "516.00",
+    "516.00"
+   ]
+  ]
+ },
+ "joins/fan-out-fix": {
+  "columns": [
+   "id",
+   "item_total",
+   "paid"
+  ],
+  "rows": [
+   [
+    "1",
+    "99.00",
+    "99.00"
+   ],
+   [
+    "9",
+    "477.00",
+    "477.00"
+   ],
+   [
+    "13",
+    "258.00",
+    "258.00"
+   ]
+  ]
+ },
+ "joins/left-keeps-all": {
+  "columns": [
+   "name",
+   "orders"
+  ],
+  "rows": [
+   [
+    "Ivan",
+    "0"
+   ],
+   [
+    "Jo",
+    "0"
+   ],
+   [
+    "Kai",
+    "1"
+   ],
+   [
+    "Lea",
+    "1"
+   ],
+   [
+    "Chen",
+    "2"
+   ],
+   [
+    "Dina",
+    "2"
+   ],
+   [
+    "Eli",
+    "2"
+   ],
+   [
+    "Gus",
+    "2"
+   ],
+   [
+    "Hana",
+    "2"
+   ],
+   [
+    "Ben",
+    "3"
+   ],
+   [
+    "Fay",
+    "3"
+   ],
+   [
+    "Ava",
+    "5"
+   ]
+  ]
+ },
+ "joins/on-vs-where": {
+  "columns": [
+   "name",
+   "cancelled_orders"
+  ],
+  "rows": [
+   [
+    "Chen",
+    "1"
+   ],
+   [
+    "Eli",
+    "1"
+   ],
+   [
+    "Ava",
+    "0"
+   ],
+   [
+    "Ben",
+    "0"
+   ]
+  ]
+ },
+ "joins/p-billed-vs-paid": {
+  "columns": [
+   "order_id",
+   "status",
+   "billed",
+   "paid"
+  ],
+  "rows": [
+   [
+    "4",
+    "cancelled",
+    "399.00",
+    "0"
+   ],
+   [
+    "8",
+    "refunded",
+    "129.00",
+    "0"
+   ],
+   [
+    "16",
+    "cancelled",
+    "199.00",
+    "0"
+   ],
+   [
+    "19",
+    "placed",
+    "49.00",
+    "0"
+   ],
+   [
+    "20",
+    "placed",
+    "129.00",
+    "0"
+   ],
+   [
+    "21",
+    "placed",
+    "199.00",
+    "0"
+   ]
+  ]
+ },
+ "joins/p-buyers-per-category": {
+  "columns": [
+   "category",
+   "buyers"
+  ],
+  "rows": [
+   [
+    "accessories",
+    "8"
+   ],
+   [
+    "displays",
+    "6"
+   ],
+   [
+    "audio",
+    "4"
+   ],
+   [
+    "video",
+    "3"
+   ],
+   [
+    "lighting",
+    "0"
+   ]
+  ]
+ },
+ "joins/p-never-ordered": {
+  "columns": [
+   "name"
+  ],
+  "rows": [
+   [
+    "Ivan"
+   ],
+   [
+    "Jo"
+   ]
+  ]
+ },
+ "joins/semi-join": {
+  "columns": [
+   "name"
+  ],
+  "rows": [
+   [
+    "Ava"
+   ],
+   [
+    "Ben"
+   ],
+   [
+    "Hana"
+   ],
+   [
+    "Lea"
+   ]
+  ]
+ },
+ "json/containment": {
+  "columns": [
+   "user_id",
+   "ios_logins"
+  ],
+  "rows": [
+   [
+    "1",
+    "3"
+   ],
+   [
+    "3",
+    "3"
+   ]
+  ]
+ },
+ "json/extract": {
+  "columns": [
+   "id",
+   "event_type",
+   "as_json",
+   "as_int",
+   "product"
+  ],
+  "rows": [
+   [
+    "40",
+    "page_view",
+    null,
+    null,
+    null
+   ],
+   [
+    "41",
+    "page_view",
+    "3",
+    "3",
+    "Monitor"
+   ],
+   [
+    "42",
+    "add_to_cart",
+    "3",
+    "3",
+    "Monitor"
+   ],
+   [
+    "43",
+    "add_to_cart",
+    "3",
+    "3",
+    "Monitor"
+   ],
+   [
+    "44",
+    "checkout",
+    null,
+    null,
+    null
+   ],
+   [
+    "45",
+    "purchase",
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "json/p-viewed-not-bought": {
+  "columns": [
+   "user_id",
+   "name"
+  ],
+  "rows": [
+   [
+    "7",
+    "Mouse"
+   ]
+  ]
+ },
+ "lag/days-between-orders": {
+  "columns": [
+   "user_id",
+   "order_id",
+   "day",
+   "previous_day",
+   "days_since"
+  ],
+  "rows": [
+   [
+    "1",
+    "1",
+    "2025-01-03",
+    null,
+    null
+   ],
+   [
+    "1",
+    "3",
+    "2025-01-15",
+    "2025-01-03",
+    "12"
+   ],
+   [
+    "1",
+    "6",
+    "2025-02-02",
+    "2025-01-15",
+    "18"
+   ],
+   [
+    "1",
+    "12",
+    "2025-03-03",
+    "2025-02-02",
+    "29"
+   ],
+   [
+    "1",
+    "21",
+    "2025-04-14",
+    "2025-03-03",
+    "42"
+   ],
+   [
+    "6",
+    "9",
+    "2025-02-15",
+    null,
+    null
+   ],
+   [
+    "6",
+    "15",
+    "2025-03-12",
+    "2025-02-15",
+    "25"
+   ],
+   [
+    "6",
+    "22",
+    "2025-04-15",
+    "2025-03-12",
+    "34"
+   ]
+  ]
+ },
+ "lag/first-value": {
+  "columns": [
+   "user_id",
+   "order_id",
+   "day",
+   "first_day",
+   "days_since_first"
+  ],
+  "rows": [
+   [
+    "2",
+    "2",
+    "2025-01-06",
+    "2025-01-06",
+    "0"
+   ],
+   [
+    "2",
+    "8",
+    "2025-02-10",
+    "2025-01-06",
+    "35"
+   ],
+   [
+    "2",
+    "18",
+    "2025-04-01",
+    "2025-01-06",
+    "85"
+   ],
+   [
+    "4",
+    "5",
+    "2025-01-22",
+    "2025-01-22",
+    "0"
+   ],
+   [
+    "4",
+    "14",
+    "2025-03-08",
+    "2025-01-22",
+    "45"
+   ]
+  ]
+ },
+ "lag/month-over-month": {
+  "columns": [
+   "month",
+   "revenue",
+   "previous",
+   "growth_pct"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "491.00",
+    null,
+    null
+   ],
+   [
+    "2025-02-01",
+    "699.00",
+    "491.00",
+    "42.4"
+   ],
+   [
+    "2025-03-01",
+    "834.00",
+    "699.00",
+    "19.3"
+   ],
+   [
+    "2025-04-01",
+    "217.00",
+    "834.00",
+    "-74.0"
+   ]
+  ]
+ },
+ "lag/p-longest-gap": {
+  "columns": [
+   "name",
+   "longest_gap_days"
+  ],
+  "rows": [
+   [
+    "Ben",
+    "50"
+   ],
+   [
+    "Gus",
+    "46"
+   ],
+   [
+    "Dina",
+    "45"
+   ],
+   [
+    "Ava",
+    "42"
+   ],
+   [
+    "Eli",
+    "37"
+   ],
+   [
+    "Fay",
+    "34"
+   ],
+   [
+    "Chen",
+    "33"
+   ],
+   [
+    "Hana",
+    "23"
+   ]
+  ]
+ },
+ "lag/p-more-logins-than-yesterday": {
+  "columns": [
+   "day",
+   "logins",
+   "previous_logins"
+  ],
+  "rows": [
+   [
+    "2025-01-03",
+    "2",
+    "1"
+   ],
+   [
+    "2025-01-05",
+    "3",
+    "1"
+   ],
+   [
+    "2025-01-07",
+    "2",
+    "1"
+   ],
+   [
+    "2025-01-09",
+    "2",
+    "1"
+   ],
+   [
+    "2025-01-12",
+    "2",
+    "1"
+   ]
+  ]
+ },
+ "lag/p-time-to-next": {
+  "columns": [
+   "user_id",
+   "id",
+   "next_event",
+   "minutes_to_next"
+  ],
+  "rows": [
+   [
+    "1",
+    "32",
+    "checkout",
+    "1"
+   ],
+   [
+    "2",
+    "42",
+    "add_to_cart",
+    "0"
+   ],
+   [
+    "2",
+    "43",
+    "checkout",
+    "4"
+   ],
+   [
+    "3",
+    "52",
+    "checkout",
+    "10"
+   ],
+   [
+    "5",
+    "61",
+    "checkout",
+    "3"
+   ],
+   [
+    "7",
+    "73",
+    null,
+    null
+   ]
+  ]
+ },
+ "mix/p-bought-all-displays": {
+  "columns": [
+   "name"
+  ],
+  "rows": [
+   [
+    "Ava"
+   ]
+  ]
+ },
+ "mix/p-consecutive-months": {
+  "columns": [
+   "name",
+   "months"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "4"
+   ],
+   [
+    "Fay",
+    "3"
+   ]
+  ]
+ },
+ "mix/p-discount-first-order": {
+  "columns": [
+   "discount_code",
+   "orders",
+   "first_orders"
+  ],
+  "rows": [
+   [
+    "SPRING",
+    "2",
+    "0"
+   ],
+   [
+    "WELCOME10",
+    "3",
+    "3"
+   ]
+  ]
+ },
+ "mix/p-highest-per-dept": {
+  "columns": [
+   "department",
+   "name",
+   "salary"
+  ],
+  "rows": [
+   [
+    "Engineering",
+    "Noah",
+    "180000.00"
+   ],
+   [
+    "Executive",
+    "Maya",
+    "250000.00"
+   ],
+   [
+    "Sales",
+    "Olivia",
+    "160000.00"
+   ],
+   [
+    "Support",
+    "Wen",
+    "85000.00"
+   ]
+  ]
+ },
+ "mix/p-managers-with-reports": {
+  "columns": [
+   "name",
+   "direct_reports"
+  ],
+  "rows": [
+   [
+    "Maya",
+    "3"
+   ]
+  ]
+ },
+ "mix/p-orders-histogram": {
+  "columns": [
+   "orders_placed",
+   "users"
+  ],
+  "rows": [
+   [
+    "0",
+    "2"
+   ],
+   [
+    "1",
+    "2"
+   ],
+   [
+    "2",
+    "5"
+   ],
+   [
+    "3",
+    "2"
+   ],
+   [
+    "5",
+    "1"
+   ]
+  ]
+ },
+ "mock/q1-weekly-buyers": {
+  "columns": [
+   "week",
+   "buyers",
+   "revenue"
+  ],
+  "rows": [
+   [
+    "2024-12-30",
+    "1",
+    "99.00"
+   ],
+   [
+    "2025-01-06",
+    "1",
+    "199.00"
+   ],
+   [
+    "2025-01-13",
+    "1",
+    "129.00"
+   ],
+   [
+    "2025-01-20",
+    "1",
+    "64.00"
+   ],
+   [
+    "2025-01-27",
+    "1",
+    "148.00"
+   ],
+   [
+    "2025-02-03",
+    "1",
+    "49.00"
+   ],
+   [
+    "2025-02-10",
+    "1",
+    "477.00"
+   ],
+   [
+    "2025-02-17",
+    "1",
+    "25.00"
+   ],
+   [
+    "2025-03-03",
+    "3",
+    "726.00"
+   ],
+   [
+    "2025-03-10",
+    "1",
+    "108.00"
+   ],
+   [
+    "2025-03-31",
+    "1",
+    "39.00"
+   ],
+   [
+    "2025-04-14",
+    "1",
+    "178.00"
+   ]
+  ]
+ },
+ "mock/q2-monthly-growth": {
+  "columns": [
+   "month",
+   "revenue",
+   "growth_pct",
+   "repeat_share_pct"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "491.00",
+    null,
+    "0.0"
+   ],
+   [
+    "2025-02-01",
+    "699.00",
+    "42.4",
+    "21.2"
+   ],
+   [
+    "2025-03-01",
+    "834.00",
+    "19.3",
+    "69.1"
+   ],
+   [
+    "2025-04-01",
+    "217.00",
+    "-74.0",
+    "100.0"
+   ]
+  ]
+ },
+ "mock/q3-top-product-per-month": {
+  "columns": [
+   "month",
+   "product",
+   "revenue",
+   "share_pct"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "Monitor",
+    "199.00",
+    "40.5"
+   ],
+   [
+    "2025-02-01",
+    "4K Monitor",
+    "399.00",
+    "57.1"
+   ],
+   [
+    "2025-03-01",
+    "4K Monitor",
+    "379.00",
+    "45.4"
+   ],
+   [
+    "2025-04-01",
+    "Webcam",
+    "178.00",
+    "82.0"
+   ]
+  ]
+ },
+ "nulls/aggregates-skip-null": {
+  "columns": [
+   "employees",
+   "with_salary",
+   "avg_known_salaries",
+   "avg_if_missing_is_zero"
+  ],
+  "rows": [
+   [
+    "12",
+    "11",
+    "138818.18",
+    "127250.00"
+   ]
+  ]
+ },
+ "nulls/count-variants": {
+  "columns": [
+   "rows",
+   "with_email",
+   "distinct_emails",
+   "distinct_emails_ci"
+  ],
+  "rows": [
+   [
+    "12",
+    "11",
+    "11",
+    "10"
+   ]
+  ]
+ },
+ "nulls/distinct-from": {
+  "columns": [
+   "id",
+   "discount_code",
+   "not_equal",
+   "is_distinct"
+  ],
+  "rows": [
+   [
+    "1",
+    null,
+    null,
+    "true"
+   ],
+   [
+    "2",
+    "WELCOME10",
+    "false",
+    "false"
+   ],
+   [
+    "3",
+    null,
+    null,
+    "true"
+   ],
+   [
+    "4",
+    null,
+    null,
+    "true"
+   ],
+   [
+    "5",
+    "WELCOME10",
+    "false",
+    "false"
+   ]
+  ]
+ },
+ "nulls/equals-null": {
+  "columns": [
+   "eq_null",
+   "is_null",
+   "not_us",
+   "all_users"
+  ],
+  "rows": [
+   [
+    "0",
+    "1",
+    "6",
+    "12"
+   ]
+  ]
+ },
+ "nulls/not-exists-fix": {
+  "columns": [
+   "name"
+  ],
+  "rows": [
+   [
+    "Chen"
+   ],
+   [
+    "Eli"
+   ],
+   [
+    "Gus"
+   ],
+   [
+    "Ivan"
+   ],
+   [
+    "Jo"
+   ],
+   [
+    "Kai"
+   ],
+   [
+    "Lea"
+   ]
+  ]
+ },
+ "nulls/not-in-trap": {
+  "columns": [
+   "name"
+  ],
+  "rows": []
+ },
+ "nulls/p-cancel-rate": {
+  "columns": [
+   "name",
+   "orders",
+   "cancel_rate"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "5",
+    "0.00"
+   ],
+   [
+    "Ben",
+    "3",
+    "0.00"
+   ],
+   [
+    "Chen",
+    "2",
+    "0.50"
+   ],
+   [
+    "Dina",
+    "2",
+    "0.00"
+   ],
+   [
+    "Eli",
+    "2",
+    "0.50"
+   ],
+   [
+    "Fay",
+    "3",
+    "0.00"
+   ],
+   [
+    "Gus",
+    "2",
+    "0.00"
+   ],
+   [
+    "Hana",
+    "2",
+    "0.00"
+   ],
+   [
+    "Ivan",
+    "0",
+    null
+   ],
+   [
+    "Jo",
+    "0",
+    null
+   ],
+   [
+    "Kai",
+    "1",
+    "0.00"
+   ],
+   [
+    "Lea",
+    "1",
+    "0.00"
+   ]
+  ]
+ },
+ "nulls/p-missing-contact": {
+  "columns": [
+   "name",
+   "email",
+   "country"
+  ],
+  "rows": [
+   [
+    "Chen",
+    null,
+    "US"
+   ],
+   [
+    "Dina",
+    "dina@example.com",
+    null
+   ]
+  ]
+ },
+ "nulls/p-salary-label": {
+  "columns": [
+   "name",
+   "salary_label"
+  ],
+  "rows": [
+   [
+    "Wen",
+    "85000.00"
+   ],
+   [
+    "Xavi",
+    "not set"
+   ]
+  ]
+ },
+ "range/active-on-date": {
+  "columns": [
+   "id",
+   "name",
+   "plan",
+   "started_on",
+   "ended_on"
+  ],
+  "rows": [
+   [
+    "1",
+    "Ava",
+    "pro",
+    "2025-01-02",
+    null
+   ],
+   [
+    "3",
+    "Dina",
+    "pro",
+    "2025-01-20",
+    null
+   ],
+   [
+    "5",
+    "Fay",
+    "team",
+    "2025-03-14",
+    null
+   ],
+   [
+    "6",
+    "Hana",
+    "pro",
+    "2025-03-01",
+    null
+   ],
+   [
+    "9",
+    "Eli",
+    "pro",
+    "2025-03-01",
+    "2025-04-01"
+   ],
+   [
+    "10",
+    "Chen",
+    "pro",
+    "2025-03-10",
+    "2025-03-20"
+   ],
+   [
+    "11",
+    "Chen",
+    "pro",
+    "2025-03-15",
+    null
+   ]
+  ]
+ },
+ "range/fill-gaps": {
+  "columns": [
+   "day",
+   "orders"
+  ],
+  "rows": [
+   [
+    "2025-03-01",
+    "1"
+   ],
+   [
+    "2025-03-02",
+    "0"
+   ],
+   [
+    "2025-03-03",
+    "1"
+   ],
+   [
+    "2025-03-04",
+    "0"
+   ],
+   [
+    "2025-03-05",
+    "1"
+   ],
+   [
+    "2025-03-06",
+    "0"
+   ],
+   [
+    "2025-03-07",
+    "0"
+   ],
+   [
+    "2025-03-08",
+    "1"
+   ],
+   [
+    "2025-03-09",
+    "0"
+   ],
+   [
+    "2025-03-10",
+    "0"
+   ]
+  ]
+ },
+ "range/half-open": {
+  "columns": [
+   "between_inclusive",
+   "half_open"
+  ],
+  "rows": [
+   [
+    "6",
+    "7"
+   ]
+  ]
+ },
+ "range/overlap": {
+  "columns": [
+   "room",
+   "booking_a",
+   "booking_b",
+   "overlap_from",
+   "overlap_to"
+  ],
+  "rows": [
+   [
+    "Atlas",
+    "1",
+    "2",
+    "09:30:00",
+    "10:00:00"
+   ]
+  ]
+ },
+ "range/p-active-per-month": {
+  "columns": [
+   "month",
+   "active"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "0"
+   ],
+   [
+    "2025-02-01",
+    "3"
+   ],
+   [
+    "2025-03-01",
+    "5"
+   ],
+   [
+    "2025-04-01",
+    "5"
+   ],
+   [
+    "2025-05-01",
+    "6"
+   ]
+  ]
+ },
+ "range/p-mrr": {
+  "columns": [
+   "month",
+   "mrr"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "0"
+   ],
+   [
+    "2025-02-01",
+    "60.00"
+   ],
+   [
+    "2025-03-01",
+    "100.00"
+   ],
+   [
+    "2025-04-01",
+    "130.00"
+   ],
+   [
+    "2025-05-01",
+    "150.00"
+   ]
+  ]
+ },
+ "range/p-overlapping-subscriptions": {
+  "columns": [
+   "user_id",
+   "sub_a",
+   "sub_b"
+  ],
+  "rows": [
+   [
+    "3",
+    "10",
+    "11"
+   ]
+  ]
+ },
+ "range/range-types": {
+  "columns": [
+   "booking_a",
+   "booking_b",
+   "overlap"
+  ],
+  "rows": [
+   [
+    "1",
+    "2",
+    "[\"2025-03-10 09:30:00+00\",\"2025-03-10 10:00:00+00\")"
+   ]
+  ]
+ },
+ "rank/distinct-on": {
+  "columns": [
+   "user_id",
+   "latest_order_id",
+   "created_at"
+  ],
+  "rows": [
+   [
+    "1",
+    "21",
+    "2025-04-14 22:00:00+00"
+   ],
+   [
+    "2",
+    "18",
+    "2025-04-01 09:30:00+00"
+   ],
+   [
+    "3",
+    "10",
+    "2025-02-20 19:45:00+00"
+   ],
+   [
+    "4",
+    "14",
+    "2025-03-08 12:00:00+00"
+   ],
+   [
+    "5",
+    "16",
+    "2025-03-14 10:05:00+00"
+   ],
+   [
+    "6",
+    "22",
+    "2025-04-15 10:00:00+00"
+   ],
+   [
+    "7",
+    "23",
+    "2025-04-16 18:30:00+00"
+   ],
+   [
+    "8",
+    "17",
+    "2025-03-28 11:11:00+00"
+   ],
+   [
+    "11",
+    "19",
+    "2025-04-03 20:00:00+00"
+   ],
+   [
+    "12",
+    "20",
+    "2025-04-12 08:00:00+00"
+   ]
+  ]
+ },
+ "rank/ntile": {
+  "columns": [
+   "name",
+   "spend",
+   "tercile",
+   "pct_rank"
+  ],
+  "rows": [
+   [
+    "Fay",
+    "763.00",
+    "1",
+    "1.00"
+   ],
+   [
+    "Ava",
+    "755.00",
+    "1",
+    "0.83"
+   ],
+   [
+    "Hana",
+    "258.00",
+    "1",
+    "0.67"
+   ],
+   [
+    "Ben",
+    "238.00",
+    "2",
+    "0.50"
+   ],
+   [
+    "Dina",
+    "153.00",
+    "2",
+    "0.33"
+   ],
+   [
+    "Eli",
+    "49.00",
+    "3",
+    "0.17"
+   ],
+   [
+    "Chen",
+    "25.00",
+    "3",
+    "0.00"
+   ]
+  ]
+ },
+ "rank/p-best-seller-per-month": {
+  "columns": [
+   "month",
+   "product",
+   "units"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "Mouse",
+    "3"
+   ],
+   [
+    "2025-02-01",
+    "Laptop Stand",
+    "2"
+   ],
+   [
+    "2025-03-01",
+    "Mouse",
+    "3"
+   ],
+   [
+    "2025-04-01",
+    "Webcam",
+    "2"
+   ]
+  ]
+ },
+ "rank/p-first-order": {
+  "columns": [
+   "name",
+   "first_order_id",
+   "first_order_date"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "1",
+    "2025-01-03"
+   ],
+   [
+    "Ben",
+    "2",
+    "2025-01-06"
+   ],
+   [
+    "Dina",
+    "5",
+    "2025-01-22"
+   ],
+   [
+    "Eli",
+    "7",
+    "2025-02-05"
+   ],
+   [
+    "Fay",
+    "9",
+    "2025-02-15"
+   ],
+   [
+    "Chen",
+    "10",
+    "2025-02-20"
+   ],
+   [
+    "Hana",
+    "13",
+    "2025-03-05"
+   ]
+  ]
+ },
+ "rank/p-third-price": {
+  "columns": [
+   "name",
+   "price"
+  ],
+  "rows": [
+   [
+    "Headset",
+    "129.00"
+   ],
+   [
+    "Speakers",
+    "129.00"
+   ]
+  ]
+ },
+ "rank/p-top3-salaries": {
+  "columns": [
+   "department",
+   "name",
+   "salary"
+  ],
+  "rows": [
+   [
+    "Engineering",
+    "Noah",
+    "180000.00"
+   ],
+   [
+    "Engineering",
+    "Sara",
+    "155000.00"
+   ],
+   [
+    "Engineering",
+    "Priya",
+    "150000.00"
+   ],
+   [
+    "Engineering",
+    "Quinn",
+    "150000.00"
+   ],
+   [
+    "Executive",
+    "Maya",
+    "250000.00"
+   ],
+   [
+    "Sales",
+    "Olivia",
+    "160000.00"
+   ],
+   [
+    "Sales",
+    "Uma",
+    "95000.00"
+   ],
+   [
+    "Sales",
+    "Victor",
+    "92000.00"
+   ],
+   [
+    "Support",
+    "Wen",
+    "85000.00"
+   ]
+  ]
+ },
+ "rank/three-functions": {
+  "columns": [
+   "name",
+   "price",
+   "row_number",
+   "rank",
+   "dense_rank"
+  ],
+  "rows": [
+   [
+    "4K Monitor",
+    "399.00",
+    "1",
+    "1",
+    "1"
+   ],
+   [
+    "Monitor",
+    "199.00",
+    "2",
+    "2",
+    "2"
+   ],
+   [
+    "Headset",
+    "129.00",
+    "3",
+    "3",
+    "3"
+   ],
+   [
+    "Speakers",
+    "129.00",
+    "4",
+    "3",
+    "3"
+   ],
+   [
+    "Webcam",
+    "89.00",
+    "5",
+    "5",
+    "4"
+   ],
+   [
+    "USB-C Hub",
+    "59.00",
+    "6",
+    "6",
+    "5"
+   ]
+  ]
+ },
+ "rank/top-n-per-group": {
+  "columns": [
+   "category",
+   "name",
+   "revenue"
+  ],
+  "rows": [
+   [
+    "accessories",
+    "Laptop Stand",
+    "156.00"
+   ],
+   [
+    "accessories",
+    "Keyboard",
+    "147.00"
+   ],
+   [
+    "audio",
+    "Headset",
+    "258.00"
+   ],
+   [
+    "audio",
+    "Speakers",
+    "129.00"
+   ],
+   [
+    "displays",
+    "4K Monitor",
+    "778.00"
+   ],
+   [
+    "displays",
+    "Monitor",
+    "199.00"
+   ],
+   [
+    "video",
+    "Webcam",
+    "356.00"
+   ]
+  ]
+ },
+ "rec/chain-up": {
+  "columns": [
+   "level",
+   "name"
+  ],
+  "rows": [
+   [
+    "0",
+    "Victor"
+   ],
+   [
+    "1",
+    "Tom"
+   ],
+   [
+    "2",
+    "Olivia"
+   ],
+   [
+    "3",
+    "Maya"
+   ]
+  ]
+ },
+ "rec/counting": {
+  "columns": [
+   "i"
+  ],
+  "rows": [
+   [
+    "1"
+   ],
+   [
+    "2"
+   ],
+   [
+    "3"
+   ],
+   [
+    "4"
+   ],
+   [
+    "5"
+   ]
+  ]
+ },
+ "rec/cycle-guard": {
+  "columns": [
+   "name",
+   "generation"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "1"
+   ],
+   [
+    "Ben",
+    "2"
+   ],
+   [
+    "Chen",
+    "2"
+   ],
+   [
+    "Dina",
+    "3"
+   ],
+   [
+    "Fay",
+    "4"
+   ],
+   [
+    "Hana",
+    "5"
+   ],
+   [
+    "Lea",
+    "6"
+   ]
+  ]
+ },
+ "rec/org-down": {
+  "columns": [
+   "name",
+   "depth",
+   "path"
+  ],
+  "rows": [
+   [
+    "Noah",
+    "0",
+    "Noah"
+   ],
+   [
+    "Priya",
+    "1",
+    "Noah > Priya"
+   ],
+   [
+    "Raj",
+    "2",
+    "Noah > Priya > Raj"
+   ],
+   [
+    "Sara",
+    "2",
+    "Noah > Priya > Sara"
+   ],
+   [
+    "Quinn",
+    "1",
+    "Noah > Quinn"
+   ]
+  ]
+ },
+ "rec/p-headcount": {
+  "columns": [
+   "manager",
+   "reports"
+  ],
+  "rows": [
+   [
+    "Maya",
+    "11"
+   ],
+   [
+    "Noah",
+    "4"
+   ],
+   [
+    "Olivia",
+    "3"
+   ],
+   [
+    "Priya",
+    "2"
+   ],
+   [
+    "Tom",
+    "1"
+   ],
+   [
+    "Wen",
+    "1"
+   ]
+  ]
+ },
+ "rec/p-org-path": {
+  "columns": [
+   "name",
+   "path"
+  ],
+  "rows": [
+   [
+    "Maya",
+    "Maya"
+   ],
+   [
+    "Noah",
+    "Maya > Noah"
+   ],
+   [
+    "Priya",
+    "Maya > Noah > Priya"
+   ],
+   [
+    "Raj",
+    "Maya > Noah > Priya > Raj"
+   ],
+   [
+    "Sara",
+    "Maya > Noah > Priya > Sara"
+   ],
+   [
+    "Quinn",
+    "Maya > Noah > Quinn"
+   ],
+   [
+    "Olivia",
+    "Maya > Olivia"
+   ],
+   [
+    "Tom",
+    "Maya > Olivia > Tom"
+   ],
+   [
+    "Victor",
+    "Maya > Olivia > Tom > Victor"
+   ],
+   [
+    "Uma",
+    "Maya > Olivia > Uma"
+   ],
+   [
+    "Wen",
+    "Maya > Wen"
+   ],
+   [
+    "Xavi",
+    "Maya > Wen > Xavi"
+   ]
+  ]
+ },
+ "rec/p-team-cost": {
+  "columns": [
+   "leader",
+   "team_cost"
+  ],
+  "rows": [
+   [
+    "Noah",
+    "755000.00"
+   ],
+   [
+    "Olivia",
+    "437000.00"
+   ],
+   [
+    "Wen",
+    "85000.00"
+   ]
+  ]
+ },
+ "run/moving-average": {
+  "columns": [
+   "day",
+   "logins",
+   "avg_3d"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "1",
+    "1.00"
+   ],
+   [
+    "2025-01-02",
+    "1",
+    "1.00"
+   ],
+   [
+    "2025-01-03",
+    "2",
+    "1.33"
+   ],
+   [
+    "2025-01-04",
+    "1",
+    "1.33"
+   ],
+   [
+    "2025-01-05",
+    "3",
+    "2.00"
+   ],
+   [
+    "2025-01-06",
+    "1",
+    "1.67"
+   ],
+   [
+    "2025-01-07",
+    "2",
+    "2.00"
+   ],
+   [
+    "2025-01-08",
+    "1",
+    "1.33"
+   ],
+   [
+    "2025-01-09",
+    "2",
+    "1.67"
+   ],
+   [
+    "2025-01-10",
+    "1",
+    "1.33"
+   ],
+   [
+    "2025-01-11",
+    "1",
+    "1.33"
+   ],
+   [
+    "2025-01-12",
+    "2",
+    "1.33"
+   ],
+   [
+    "2025-01-13",
+    "1",
+    "1.33"
+   ],
+   [
+    "2025-01-14",
+    "0",
+    "1.00"
+   ]
+  ]
+ },
+ "run/p-cumulative-per-user": {
+  "columns": [
+   "name",
+   "order_id",
+   "total",
+   "cumulative"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "1",
+    "99.00",
+    "99.00"
+   ],
+   [
+    "Ava",
+    "3",
+    "129.00",
+    "228.00"
+   ],
+   [
+    "Ava",
+    "6",
+    "148.00",
+    "376.00"
+   ],
+   [
+    "Ava",
+    "12",
+    "379.00",
+    "755.00"
+   ],
+   [
+    "Fay",
+    "9",
+    "477.00",
+    "477.00"
+   ],
+   [
+    "Fay",
+    "15",
+    "108.00",
+    "585.00"
+   ],
+   [
+    "Fay",
+    "22",
+    "178.00",
+    "763.00"
+   ]
+  ]
+ },
+ "run/p-monthly-cumulative": {
+  "columns": [
+   "month",
+   "revenue",
+   "ytd"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "491.00",
+    "491.00"
+   ],
+   [
+    "2025-02-01",
+    "699.00",
+    "1190.00"
+   ],
+   [
+    "2025-03-01",
+    "834.00",
+    "2024.00"
+   ],
+   [
+    "2025-04-01",
+    "217.00",
+    "2241.00"
+   ]
+  ]
+ },
+ "run/p-reach-500": {
+  "columns": [
+   "name",
+   "order_id",
+   "cumulative"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "12",
+    "755.00"
+   ],
+   [
+    "Fay",
+    "15",
+    "585.00"
+   ]
+  ]
+ },
+ "run/rows-vs-range": {
+  "columns": [
+   "id",
+   "day",
+   "range_default",
+   "rows_frame"
+  ],
+  "rows": [
+   [
+    "1",
+    "2025-01-01",
+    "1",
+    "1"
+   ],
+   [
+    "2",
+    "2025-01-02",
+    "2",
+    "2"
+   ],
+   [
+    "3",
+    "2025-01-03",
+    "4",
+    "3"
+   ],
+   [
+    "4",
+    "2025-01-03",
+    "4",
+    "4"
+   ],
+   [
+    "5",
+    "2025-01-04",
+    "5",
+    "5"
+   ],
+   [
+    "6",
+    "2025-01-05",
+    "6",
+    "6"
+   ],
+   [
+    "7",
+    "2025-01-08",
+    "7",
+    "7"
+   ],
+   [
+    "8",
+    "2025-01-09",
+    "8",
+    "8"
+   ],
+   [
+    "9",
+    "2025-01-12",
+    "9",
+    "9"
+   ]
+  ]
+ },
+ "run/running-total": {
+  "columns": [
+   "day",
+   "revenue",
+   "running_total"
+  ],
+  "rows": [
+   [
+    "2025-01-03",
+    "99.00",
+    "99.00"
+   ],
+   [
+    "2025-01-06",
+    "199.00",
+    "298.00"
+   ],
+   [
+    "2025-01-15",
+    "129.00",
+    "427.00"
+   ],
+   [
+    "2025-01-22",
+    "64.00",
+    "491.00"
+   ],
+   [
+    "2025-02-02",
+    "148.00",
+    "639.00"
+   ],
+   [
+    "2025-02-05",
+    "49.00",
+    "688.00"
+   ],
+   [
+    "2025-02-15",
+    "477.00",
+    "1165.00"
+   ],
+   [
+    "2025-02-20",
+    "25.00",
+    "1190.00"
+   ],
+   [
+    "2025-03-03",
+    "379.00",
+    "1569.00"
+   ],
+   [
+    "2025-03-05",
+    "258.00",
+    "1827.00"
+   ],
+   [
+    "2025-03-08",
+    "89.00",
+    "1916.00"
+   ],
+   [
+    "2025-03-12",
+    "108.00",
+    "2024.00"
+   ],
+   [
+    "2025-04-01",
+    "39.00",
+    "2063.00"
+   ],
+   [
+    "2025-04-15",
+    "178.00",
+    "2241.00"
+   ]
+  ]
+ },
+ "run/share-of-total": {
+  "columns": [
+   "category",
+   "revenue",
+   "pct"
+  ],
+  "rows": [
+   [
+    "displays",
+    "977.00",
+    "43.6"
+   ],
+   [
+    "accessories",
+    "521.00",
+    "23.2"
+   ],
+   [
+    "audio",
+    "387.00",
+    "17.3"
+   ],
+   [
+    "video",
+    "356.00",
+    "15.9"
+   ]
+  ]
+ },
+ "schema/logical-order": {
+  "columns": [
+   "name",
+   "sale_price"
+  ],
+  "rows": [
+   [
+    "4K Monitor",
+    "359.100"
+   ],
+   [
+    "Monitor",
+    "179.100"
+   ],
+   [
+    "Headset",
+    "116.100"
+   ],
+   [
+    "Speakers",
+    "116.100"
+   ]
+  ]
+ },
+ "schema/orders-peek": {
+  "columns": [
+   "id",
+   "user_id",
+   "status",
+   "day",
+   "items",
+   "total"
+  ],
+  "rows": [
+   [
+    "1",
+    "1",
+    "delivered",
+    "2025-01-03",
+    "2",
+    "99.00"
+   ],
+   [
+    "2",
+    "2",
+    "delivered",
+    "2025-01-06",
+    "1",
+    "199.00"
+   ],
+   [
+    "3",
+    "1",
+    "delivered",
+    "2025-01-15",
+    "1",
+    "129.00"
+   ],
+   [
+    "4",
+    "3",
+    "cancelled",
+    "2025-01-18",
+    "1",
+    "399.00"
+   ],
+   [
+    "5",
+    "4",
+    "delivered",
+    "2025-01-22",
+    "2",
+    "64.00"
+   ],
+   [
+    "6",
+    "1",
+    "delivered",
+    "2025-02-02",
+    "2",
+    "148.00"
+   ],
+   [
+    "7",
+    "5",
+    "delivered",
+    "2025-02-05",
+    "1",
+    "49.00"
+   ],
+   [
+    "8",
+    "2",
+    "refunded",
+    "2025-02-10",
+    "1",
+    "129.00"
+   ],
+   [
+    "9",
+    "6",
+    "delivered",
+    "2025-02-15",
+    "2",
+    "477.00"
+   ],
+   [
+    "10",
+    "3",
+    "delivered",
+    "2025-02-20",
+    "1",
+    "25.00"
+   ],
+   [
+    "11",
+    "7",
+    "shipped",
+    "2025-03-01",
+    "1",
+    "398.00"
+   ],
+   [
+    "12",
+    "1",
+    "delivered",
+    "2025-03-03",
+    "1",
+    "379.00"
+   ],
+   [
+    "13",
+    "8",
+    "delivered",
+    "2025-03-05",
+    "2",
+    "258.00"
+   ],
+   [
+    "14",
+    "4",
+    "delivered",
+    "2025-03-08",
+    "1",
+    "89.00"
+   ],
+   [
+    "15",
+    "6",
+    "delivered",
+    "2025-03-12",
+    "2",
+    "108.00"
+   ],
+   [
+    "16",
+    "5",
+    "cancelled",
+    "2025-03-14",
+    "1",
+    "199.00"
+   ],
+   [
+    "17",
+    "8",
+    "shipped",
+    "2025-03-28",
+    "1",
+    "75.00"
+   ],
+   [
+    "18",
+    "2",
+    "delivered",
+    "2025-04-01",
+    "1",
+    "39.00"
+   ],
+   [
+    "19",
+    "11",
+    "placed",
+    "2025-04-03",
+    "1",
+    "49.00"
+   ],
+   [
+    "20",
+    "12",
+    "placed",
+    "2025-04-12",
+    "1",
+    "129.00"
+   ],
+   [
+    "21",
+    "1",
+    "placed",
+    "2025-04-14",
+    "1",
+    "199.00"
+   ],
+   [
+    "22",
+    "6",
+    "delivered",
+    "2025-04-15",
+    "1",
+    "178.00"
+   ],
+   [
+    "23",
+    "7",
+    "placed",
+    "2025-04-16",
+    "0",
+    "0"
+   ]
+  ]
+ },
+ "schema/p-having": {
+  "columns": [
+   "name",
+   "orders"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "5"
+   ],
+   [
+    "Ben",
+    "3"
+   ],
+   [
+    "Fay",
+    "3"
+   ]
+  ]
+ },
+ "schema/p-products-by-category": {
+  "columns": [
+   "category",
+   "products",
+   "min_price"
+  ],
+  "rows": [
+   [
+    "accessories",
+    "4",
+    "25.00"
+   ],
+   [
+    "audio",
+    "2",
+    "129.00"
+   ],
+   [
+    "displays",
+    "2",
+    "199.00"
+   ],
+   [
+    "lighting",
+    "1",
+    "35.00"
+   ],
+   [
+    "video",
+    "1",
+    "89.00"
+   ]
+  ]
+ },
+ "schema/row-counts": {
+  "columns": [
+   "table_name",
+   "row_count"
+  ],
+  "rows": [
+   [
+    "users",
+    "12"
+   ],
+   [
+    "products",
+    "10"
+   ],
+   [
+    "orders",
+    "23"
+   ],
+   [
+    "order_items",
+    "28"
+   ],
+   [
+    "payments",
+    "21"
+   ],
+   [
+    "events",
+    "53"
+   ],
+   [
+    "employees",
+    "12"
+   ],
+   [
+    "subscriptions",
+    "11"
+   ],
+   [
+    "bookings",
+    "6"
+   ]
+  ]
+ },
+ "schema/users": {
+  "columns": [
+   "id",
+   "name",
+   "email",
+   "country",
+   "referred_by",
+   "signup_date",
+   "plan"
+  ],
+  "rows": [
+   [
+    "1",
+    "Ava",
+    "ava@example.com",
+    "US",
+    null,
+    "2025-01-02",
+    "pro"
+   ],
+   [
+    "2",
+    "Ben",
+    "ben@example.com",
+    "UK",
+    "1",
+    "2025-01-05",
+    "free"
+   ],
+   [
+    "3",
+    "Chen",
+    null,
+    "US",
+    "1",
+    "2025-01-05",
+    "free"
+   ],
+   [
+    "4",
+    "Dina",
+    "dina@example.com",
+    null,
+    "2",
+    "2025-01-20",
+    "pro"
+   ],
+   [
+    "5",
+    "Eli",
+    "eli@example.com",
+    "DE",
+    null,
+    "2025-02-03",
+    "free"
+   ],
+   [
+    "6",
+    "Fay",
+    "fay@example.com",
+    "UK",
+    "4",
+    "2025-02-14",
+    "team"
+   ],
+   [
+    "7",
+    "Gus",
+    "gus@example.com",
+    "US",
+    null,
+    "2025-02-28",
+    "free"
+   ],
+   [
+    "8",
+    "Hana",
+    "hana@example.com",
+    "JP",
+    "6",
+    "2025-03-01",
+    "pro"
+   ],
+   [
+    "9",
+    "Ivan",
+    "ivan@example.com",
+    "DE",
+    null,
+    "2025-03-15",
+    "free"
+   ],
+   [
+    "10",
+    "Jo",
+    "jo@example.com",
+    "US",
+    null,
+    "2025-03-20",
+    "free"
+   ],
+   [
+    "11",
+    "Kai",
+    "Ava@Example.com",
+    "US",
+    null,
+    "2025-04-02",
+    "free"
+   ],
+   [
+    "12",
+    "Lea",
+    "lea@example.com",
+    "FR",
+    "8",
+    "2025-04-10",
+    "pro"
+   ]
+  ]
+ },
+ "self/manager-name": {
+  "columns": [
+   "employee",
+   "manager"
+  ],
+  "rows": [
+   [
+    "Maya",
+    null
+   ],
+   [
+    "Noah",
+    "Maya"
+   ],
+   [
+    "Olivia",
+    "Maya"
+   ],
+   [
+    "Priya",
+    "Noah"
+   ],
+   [
+    "Quinn",
+    "Noah"
+   ],
+   [
+    "Raj",
+    "Priya"
+   ],
+   [
+    "Sara",
+    "Priya"
+   ],
+   [
+    "Tom",
+    "Olivia"
+   ],
+   [
+    "Uma",
+    "Olivia"
+   ],
+   [
+    "Victor",
+    "Tom"
+   ],
+   [
+    "Wen",
+    "Maya"
+   ],
+   [
+    "Xavi",
+    "Wen"
+   ]
+  ]
+ },
+ "self/p-earn-more-than-manager": {
+  "columns": [
+   "employee",
+   "salary",
+   "manager",
+   "manager_salary"
+  ],
+  "rows": [
+   [
+    "Sara",
+    "155000.00",
+    "Priya",
+    "150000.00"
+   ],
+   [
+    "Victor",
+    "92000.00",
+    "Tom",
+    "90000.00"
+   ]
+  ]
+ },
+ "self/p-referrals": {
+  "columns": [
+   "name",
+   "referred_by_name"
+  ],
+  "rows": [
+   [
+    "Ben",
+    "Ava"
+   ],
+   [
+    "Chen",
+    "Ava"
+   ],
+   [
+    "Dina",
+    "Ben"
+   ],
+   [
+    "Fay",
+    "Dina"
+   ],
+   [
+    "Hana",
+    "Fay"
+   ],
+   [
+    "Lea",
+    "Hana"
+   ]
+  ]
+ },
+ "self/p-same-day-signups": {
+  "columns": [
+   "user_a",
+   "user_b",
+   "signup_date"
+  ],
+  "rows": [
+   [
+    "Ben",
+    "Chen",
+    "2025-01-05"
+   ]
+  ]
+ },
+ "self/p-teammates": {
+  "columns": [
+   "employee_a",
+   "employee_b",
+   "manager"
+  ],
+  "rows": [
+   [
+    "Noah",
+    "Olivia",
+    "Maya"
+   ],
+   [
+    "Noah",
+    "Wen",
+    "Maya"
+   ],
+   [
+    "Olivia",
+    "Wen",
+    "Maya"
+   ],
+   [
+    "Priya",
+    "Quinn",
+    "Noah"
+   ],
+   [
+    "Tom",
+    "Uma",
+    "Olivia"
+   ],
+   [
+    "Raj",
+    "Sara",
+    "Priya"
+   ]
+  ]
+ },
+ "self/product-pairs": {
+  "columns": [
+   "product_a",
+   "product_b",
+   "orders"
+  ],
+  "rows": [
+   [
+    "1",
+    "2",
+    "1"
+   ],
+   [
+    "1",
+    "6",
+    "1"
+   ],
+   [
+    "2",
+    "5",
+    "1"
+   ],
+   [
+    "4",
+    "5",
+    "1"
+   ],
+   [
+    "6",
+    "7",
+    "1"
+   ],
+   [
+    "8",
+    "9",
+    "1"
+   ]
+  ]
+ },
+ "sess/flag": {
+  "columns": [
+   "user_id",
+   "id",
+   "occurred_at",
+   "event_type",
+   "new_session"
+  ],
+  "rows": [
+   [
+    "1",
+    "30",
+    "2025-01-03 09:50:00+00",
+    "page_view",
+    "1"
+   ],
+   [
+    "1",
+    "31",
+    "2025-01-03 09:55:00+00",
+    "page_view",
+    "0"
+   ],
+   [
+    "1",
+    "32",
+    "2025-01-03 09:58:00+00",
+    "add_to_cart",
+    "0"
+   ],
+   [
+    "1",
+    "33",
+    "2025-01-03 09:59:00+00",
+    "checkout",
+    "0"
+   ],
+   [
+    "1",
+    "34",
+    "2025-01-03 10:00:00+00",
+    "purchase",
+    "0"
+   ],
+   [
+    "1",
+    "35",
+    "2025-01-03 14:00:00+00",
+    "page_view",
+    "1"
+   ],
+   [
+    "1",
+    "36",
+    "2025-01-03 14:10:00+00",
+    "page_view",
+    "0"
+   ],
+   [
+    "7",
+    "70",
+    "2025-02-28 20:00:00+00",
+    "page_view",
+    "1"
+   ],
+   [
+    "7",
+    "71",
+    "2025-02-28 20:05:00+00",
+    "page_view",
+    "0"
+   ],
+   [
+    "7",
+    "72",
+    "2025-02-28 20:40:00+00",
+    "page_view",
+    "1"
+   ],
+   [
+    "7",
+    "73",
+    "2025-02-28 20:41:00+00",
+    "add_to_cart",
+    "0"
+   ]
+  ]
+ },
+ "sess/ids": {
+  "columns": [
+   "user_id",
+   "id",
+   "occurred_at",
+   "event_type",
+   "session_no"
+  ],
+  "rows": [
+   [
+    "1",
+    "30",
+    "2025-01-03 09:50:00+00",
+    "page_view",
+    "1"
+   ],
+   [
+    "1",
+    "31",
+    "2025-01-03 09:55:00+00",
+    "page_view",
+    "1"
+   ],
+   [
+    "1",
+    "32",
+    "2025-01-03 09:58:00+00",
+    "add_to_cart",
+    "1"
+   ],
+   [
+    "1",
+    "33",
+    "2025-01-03 09:59:00+00",
+    "checkout",
+    "1"
+   ],
+   [
+    "1",
+    "34",
+    "2025-01-03 10:00:00+00",
+    "purchase",
+    "1"
+   ],
+   [
+    "1",
+    "35",
+    "2025-01-03 14:00:00+00",
+    "page_view",
+    "2"
+   ],
+   [
+    "1",
+    "36",
+    "2025-01-03 14:10:00+00",
+    "page_view",
+    "2"
+   ],
+   [
+    "7",
+    "70",
+    "2025-02-28 20:00:00+00",
+    "page_view",
+    "1"
+   ],
+   [
+    "7",
+    "71",
+    "2025-02-28 20:05:00+00",
+    "page_view",
+    "1"
+   ],
+   [
+    "7",
+    "72",
+    "2025-02-28 20:40:00+00",
+    "page_view",
+    "2"
+   ],
+   [
+    "7",
+    "73",
+    "2025-02-28 20:41:00+00",
+    "add_to_cart",
+    "2"
+   ]
+  ]
+ },
+ "sess/p-conversion": {
+  "columns": [
+   "sessions",
+   "converted",
+   "conversion_pct"
+  ],
+  "rows": [
+   [
+    "8",
+    "3",
+    "37.5"
+   ]
+  ]
+ },
+ "sess/p-sessions-per-user": {
+  "columns": [
+   "user_id",
+   "sessions"
+  ],
+  "rows": [
+   [
+    "1",
+    "2"
+   ],
+   [
+    "2",
+    "1"
+   ],
+   [
+    "3",
+    "1"
+   ],
+   [
+    "5",
+    "1"
+   ],
+   [
+    "7",
+    "2"
+   ],
+   [
+    "9",
+    "1"
+   ]
+  ]
+ },
+ "sess/summary": {
+  "columns": [
+   "user_id",
+   "session_no",
+   "started_at",
+   "events",
+   "minutes",
+   "purchased"
+  ],
+  "rows": [
+   [
+    "1",
+    "1",
+    "2025-01-03 09:50:00+00",
+    "5",
+    "10",
+    "true"
+   ],
+   [
+    "1",
+    "2",
+    "2025-01-03 14:00:00+00",
+    "2",
+    "10",
+    "false"
+   ],
+   [
+    "2",
+    "1",
+    "2025-01-06 12:00:00+00",
+    "6",
+    "30",
+    "true"
+   ],
+   [
+    "3",
+    "1",
+    "2025-01-18 17:30:00+00",
+    "4",
+    "30",
+    "false"
+   ],
+   [
+    "5",
+    "1",
+    "2025-02-05 10:40:00+00",
+    "4",
+    "20",
+    "true"
+   ],
+   [
+    "7",
+    "1",
+    "2025-02-28 20:00:00+00",
+    "2",
+    "5",
+    "false"
+   ],
+   [
+    "7",
+    "2",
+    "2025-02-28 20:40:00+00",
+    "2",
+    "1",
+    "false"
+   ],
+   [
+    "9",
+    "1",
+    "2025-03-15 09:00:00+00",
+    "1",
+    "0",
+    "false"
+   ]
+  ]
+ },
+ "set/except": {
+  "columns": [
+   "user_id"
+  ],
+  "rows": [
+   [
+    "9"
+   ]
+  ]
+ },
+ "set/intersect": {
+  "columns": [
+   "user_id"
+  ],
+  "rows": [
+   [
+    "1"
+   ],
+   [
+    "2"
+   ],
+   [
+    "3"
+   ],
+   [
+    "4"
+   ]
+  ]
+ },
+ "set/p-active-in-march": {
+  "columns": [
+   "name"
+  ],
+  "rows": [
+   [
+    "Ava"
+   ],
+   [
+    "Dina"
+   ],
+   [
+    "Eli"
+   ],
+   [
+    "Fay"
+   ],
+   [
+    "Gus"
+   ],
+   [
+    "Hana"
+   ],
+   [
+    "Ivan"
+   ]
+  ]
+ },
+ "set/p-cart-no-purchase": {
+  "columns": [
+   "user_id"
+  ],
+  "rows": [
+   [
+    "3"
+   ],
+   [
+    "7"
+   ]
+  ]
+ },
+ "set/union-vs-all": {
+  "columns": [
+   "kind",
+   "rows"
+  ],
+  "rows": [
+   [
+    "union",
+    "11"
+   ],
+   [
+    "union all",
+    "76"
+   ]
+  ]
+ },
+ "solving/p-avg-order-value": {
+  "columns": [
+   "avg_order_value"
+  ],
+  "rows": [
+   [
+    "160.07"
+   ]
+  ]
+ },
+ "solving/p-signups-per-month": {
+  "columns": [
+   "month",
+   "signups"
+  ],
+  "rows": [
+   [
+    "2025-01-01",
+    "4"
+   ],
+   [
+    "2025-02-01",
+    "3"
+   ],
+   [
+    "2025-03-01",
+    "3"
+   ],
+   [
+    "2025-04-01",
+    "2"
+   ]
+  ]
+ },
+ "solving/step1-grain": {
+  "columns": [
+   "id",
+   "user_id",
+   "created_at"
+  ],
+  "rows": [
+   [
+    "1",
+    "1",
+    "2025-01-03 10:00:00+00"
+   ],
+   [
+    "2",
+    "2",
+    "2025-01-06 12:30:00+00"
+   ],
+   [
+    "3",
+    "1",
+    "2025-01-15 09:15:00+00"
+   ],
+   [
+    "5",
+    "4",
+    "2025-01-22 08:45:00+00"
+   ],
+   [
+    "6",
+    "1",
+    "2025-02-02 14:00:00+00"
+   ]
+  ]
+ },
+ "solving/step2-join": {
+  "columns": [
+   "order_id",
+   "country",
+   "line_total"
+  ],
+  "rows": [
+   [
+    "1",
+    "US",
+    "49.00"
+   ],
+   [
+    "1",
+    "US",
+    "50.00"
+   ],
+   [
+    "2",
+    "UK",
+    "199.00"
+   ],
+   [
+    "3",
+    "US",
+    "129.00"
+   ],
+   [
+    "5",
+    null,
+    "25.00"
+   ],
+   [
+    "5",
+    null,
+    "39.00"
+   ]
+  ]
+ },
+ "solving/step3-aggregate": {
+  "columns": [
+   "country",
+   "orders",
+   "revenue"
+  ],
+  "rows": [
+   [
+    "UK",
+    "5",
+    "1001.00"
+   ],
+   [
+    "US",
+    "5",
+    "780.00"
+   ],
+   [
+    "JP",
+    "1",
+    "258.00"
+   ],
+   [
+    "unknown",
+    "2",
+    "153.00"
+   ],
+   [
+    "DE",
+    "1",
+    "49.00"
+   ]
+  ]
+ },
+ "stat/median": {
+  "columns": [
+   "orders",
+   "mean",
+   "median_cont",
+   "median_disc",
+   "p90"
+  ],
+  "rows": [
+   [
+    "22",
+    "173.55",
+    "129",
+    "129.00",
+    "396.1"
+   ]
+  ]
+ },
+ "stat/mode-and-spread": {
+  "columns": [
+   "most_common_quantity",
+   "min_price",
+   "max_price",
+   "stddev_price"
+  ],
+  "rows": [
+   [
+    "1",
+    "25.00",
+    "399.00",
+    "111.27"
+   ]
+  ]
+ },
+ "stat/p-histogram": {
+  "columns": [
+   "bucket_from",
+   "orders"
+  ],
+  "rows": [
+   [
+    "0",
+    "8"
+   ],
+   [
+    "100",
+    "9"
+   ],
+   [
+    "200",
+    "1"
+   ],
+   [
+    "300",
+    "3"
+   ],
+   [
+    "400",
+    "1"
+   ]
+  ]
+ },
+ "stat/p-median-by-dept": {
+  "columns": [
+   "department",
+   "median_salary"
+  ],
+  "rows": [
+   [
+    "Engineering",
+    "150000"
+   ],
+   [
+    "Executive",
+    "250000"
+   ],
+   [
+    "Sales",
+    "93500"
+   ],
+   [
+    "Support",
+    "85000"
+   ]
+  ]
+ },
+ "stat/p-median-by-hand": {
+  "columns": [
+   "median_total"
+  ],
+  "rows": [
+   [
+    "129.0000000000000000"
+   ]
+  ]
+ },
+ "stat/z-score": {
+  "columns": [
+   "order_id",
+   "total",
+   "z"
+  ],
+  "rows": [
+   [
+    "9",
+    "477.00",
+    "2.31"
+   ],
+   [
+    "4",
+    "399.00",
+    "1.72"
+   ],
+   [
+    "11",
+    "398.00",
+    "1.71"
+   ],
+   [
+    "12",
+    "379.00",
+    "1.57"
+   ]
+  ]
+ },
+ "str/functions": {
+  "columns": [
+   "name",
+   "email_lower",
+   "local_part",
+   "initial",
+   "label",
+   "concatenated"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "ava@example.com",
+    "ava",
+    "A",
+    "Ava · US",
+    "Ava (US)"
+   ],
+   [
+    "Chen",
+    null,
+    null,
+    "C",
+    "Chen · US",
+    "Chen (US)"
+   ],
+   [
+    "Dina",
+    "dina@example.com",
+    "dina",
+    "D",
+    "Dina",
+    null
+   ]
+  ]
+ },
+ "str/p-labels": {
+  "columns": [
+   "label"
+  ],
+  "rows": [
+   [
+    "Ava <ava@example.com>"
+   ],
+   [
+    "Ben <ben@example.com>"
+   ],
+   [
+    "Chen"
+   ],
+   [
+    "Dina <dina@example.com>"
+   ],
+   [
+    "Eli <eli@example.com>"
+   ]
+  ]
+ },
+ "sub/correlated": {
+  "columns": [
+   "name",
+   "department",
+   "salary",
+   "dept_avg"
+  ],
+  "rows": [
+   [
+    "Noah",
+    "Engineering",
+    "180000.00",
+    "151000"
+   ],
+   [
+    "Sara",
+    "Engineering",
+    "155000.00",
+    "151000"
+   ],
+   [
+    "Priya",
+    "Engineering",
+    "150000.00",
+    "151000"
+   ],
+   [
+    "Quinn",
+    "Engineering",
+    "150000.00",
+    "151000"
+   ],
+   [
+    "Raj",
+    "Engineering",
+    "120000.00",
+    "151000"
+   ],
+   [
+    "Olivia",
+    "Sales",
+    "160000.00",
+    "109250"
+   ],
+   [
+    "Uma",
+    "Sales",
+    "95000.00",
+    "109250"
+   ],
+   [
+    "Victor",
+    "Sales",
+    "92000.00",
+    "109250"
+   ],
+   [
+    "Tom",
+    "Sales",
+    "90000.00",
+    "109250"
+   ]
+  ]
+ },
+ "sub/derived-table": {
+  "columns": [
+   "spend_band",
+   "customers"
+  ],
+  "rows": [
+   [
+    "500+",
+    "2"
+   ],
+   [
+    "under 500",
+    "5"
+   ]
+  ]
+ },
+ "sub/exists": {
+  "columns": [
+   "name"
+  ],
+  "rows": [
+   [
+    "Chen"
+   ],
+   [
+    "Eli"
+   ],
+   [
+    "Fay"
+   ]
+  ]
+ },
+ "sub/p-above-dept-average": {
+  "columns": [
+   "name",
+   "department",
+   "salary"
+  ],
+  "rows": [
+   [
+    "Noah",
+    "Engineering",
+    "180000.00"
+   ],
+   [
+    "Sara",
+    "Engineering",
+    "155000.00"
+   ],
+   [
+    "Olivia",
+    "Sales",
+    "160000.00"
+   ]
+  ]
+ },
+ "sub/p-latest-order": {
+  "columns": [
+   "name",
+   "order_id",
+   "created_at"
+  ],
+  "rows": [
+   [
+    "Ava",
+    "21",
+    "2025-04-14 22:00:00+00"
+   ],
+   [
+    "Ben",
+    "18",
+    "2025-04-01 09:30:00+00"
+   ],
+   [
+    "Chen",
+    "10",
+    "2025-02-20 19:45:00+00"
+   ],
+   [
+    "Dina",
+    "14",
+    "2025-03-08 12:00:00+00"
+   ],
+   [
+    "Eli",
+    "16",
+    "2025-03-14 10:05:00+00"
+   ],
+   [
+    "Fay",
+    "22",
+    "2025-04-15 10:00:00+00"
+   ],
+   [
+    "Gus",
+    "23",
+    "2025-04-16 18:30:00+00"
+   ],
+   [
+    "Hana",
+    "17",
+    "2025-03-28 11:11:00+00"
+   ],
+   [
+    "Kai",
+    "19",
+    "2025-04-03 20:00:00+00"
+   ],
+   [
+    "Lea",
+    "20",
+    "2025-04-12 08:00:00+00"
+   ]
+  ]
+ },
+ "sub/p-second-highest": {
+  "columns": [
+   "second_highest_salary"
+  ],
+  "rows": [
+   [
+    "180000.00"
+   ]
+  ]
+ },
+ "sub/scalar": {
+  "columns": [
+   "name",
+   "price",
+   "avg_price"
+  ],
+  "rows": [
+   [
+    "4K Monitor",
+    "399.00",
+    "115.20"
+   ],
+   [
+    "Monitor",
+    "199.00",
+    "115.20"
+   ],
+   [
+    "Headset",
+    "129.00",
+    "115.20"
+   ],
+   [
+    "Speakers",
+    "129.00",
+    "115.20"
+   ]
+  ]
+ },
+ "write/insert-returning": {
+  "columns": [
+   "id",
+   "name",
+   "price"
+  ],
+  "rows": [
+   [
+    "11",
+    "Docking Station",
+    "149.00"
+   ]
+  ]
+ },
+ "write/insert-select": {
+  "columns": [
+   "event_type",
+   "deleted"
+  ],
+  "rows": [
+   [
+    "login",
+    "5"
+   ],
+   [
+    "purchase",
+    "1"
+   ],
+   [
+    "checkout",
+    "1"
+   ],
+   [
+    "page_view",
+    "4"
+   ],
+   [
+    "add_to_cart",
+    "1"
+   ]
+  ]
+ },
+ "write/p-cancel-unpaid": {
+  "columns": [
+   "id",
+   "status"
+  ],
+  "rows": [
+   [
+    "19",
+    "cancelled"
+   ]
+  ]
+ },
+ "write/p-raise": {
+  "columns": [
+   "name",
+   "old_salary",
+   "new_salary"
+  ],
+  "rows": [
+   [
+    "Noah",
+    "180000.00",
+    "189000.00"
+   ],
+   [
+    "Priya",
+    "150000.00",
+    "157500.00"
+   ]
+  ]
+ },
+ "write/p-upsert-counter": {
+  "columns": [
+   "id"
+  ],
+  "rows": [
+   [
+    "99"
+   ]
+  ]
+ },
+ "write/update-from": {
+  "columns": [
+   "id",
+   "status"
+  ],
+  "rows": [
+   [
+    "11",
+    "delivered"
+   ],
+   [
+    "17",
+    "delivered"
+   ]
+  ]
+ },
+ "write/upsert": {
+  "columns": [
+   "id",
+   "name",
+   "price",
+   "was_update"
+  ],
+  "rows": [
+   [
+    "10",
+    "Desk Lamp",
+    "29.00",
+    "true"
+   ],
+   [
+    "12",
+    "Monitor Arm",
+    "79.00",
+    "false"
+   ]
+  ]
+ }
+}

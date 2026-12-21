@@ -1,0 +1,83 @@
+---
+title: The SQL pattern map
+part: Interview practice
+order: 23
+level: core
+summary: Turning a SQL question into a pattern from its wording — the cue words for anti-joins, top-N, running totals, gaps and islands, sessions, cohorts and more — plus a 60-problem practice list grouped by pattern and a four-week plan.
+---
+
+SQL interview questions repeat a small number of patterns. Recognise the pattern from the wording and you already know the shape of the query; what's left is the grain and the edge cases.
+
+## Cue → pattern
+
+| The question says… | Pattern | Chapter |
+|---|---|---|
+| "never", "without any", "who didn't" | anti-join (`NOT EXISTS`) | [Joins in depth](/sql/joins-in-depth/) |
+| "at least one", "who have ever" | semi-join (`EXISTS`) | [Joins in depth](/sql/joins-in-depth/) |
+| "including those with zero" | LEFT JOIN + `COUNT(col)`, generated calendar | [Joins](/sql/joins-in-depth/), [Dates](/sql/date-and-range-queries/) |
+| "each X with its manager / parent", "pairs", "same day as" | self-join | [Self-joins and pairs](/sql/self-joins-and-pairs/) |
+| "number of A, B and C per …", "as columns" | conditional aggregation / pivot | [Aggregation](/sql/aggregation-and-pivots/) |
+| "more than N", "at least N" of an aggregate | `HAVING` | [Aggregation](/sql/aggregation-and-pivots/) |
+| "above the average of their group" | correlated subquery or window `AVG` | [Subqueries](/sql/subqueries/) |
+| "top N per", "highest in each", "Nth highest" | `ROW_NUMBER` / `DENSE_RANK` in a CTE, then filter | [Ranking](/sql/ranking-and-top-n-per-group/) |
+| "latest", "most recent", "current status" | latest row per key (`DISTINCT ON`) | [Deduplication](/sql/deduplication-and-latest-row/) |
+| "running", "cumulative", "year to date" | window `SUM … ORDER BY` | [Running totals](/sql/running-totals-and-moving-averages/) |
+| "rolling", "moving average", "trailing 7 days" | frame `ROWS BETWEEN n PRECEDING` on a full calendar | [Running totals](/sql/running-totals-and-moving-averages/) |
+| "compared with previous", "growth", "time between" | `LAG` / `LEAD` | [LAG and LEAD](/sql/lag-lead-and-period-over-period/) |
+| "consecutive", "streak", "in a row", "missing ids" | gaps and islands | [Gaps and islands](/sql/gaps-and-islands/) |
+| "sessions", "inactive for more than" | flag + running sum | [Sessionisation](/sql/sessionisation/) |
+| "active on", "overlapping", "concurrent" | range conditions, range types | [Date and range queries](/sql/date-and-range-queries/) |
+| "retention", "cohort", "funnel", "new vs returning" | cohort / funnel templates | [Cohorts and funnels](/sql/cohorts-retention-and-funnels/) |
+| "duplicates", "keep one" | `GROUP BY … HAVING`, `ROW_NUMBER` | [Deduplication](/sql/deduplication-and-latest-row/) |
+| "all levels", "under X at any depth", "path" | recursive CTE | [Recursive CTEs](/sql/recursive-ctes/) |
+| "median", "p90", "percentile" | `percentile_cont` or row-number median | [Statistics](/sql/medians-percentiles-and-statistics/) |
+| "bought every", "in all categories" | relational division (`HAVING COUNT(DISTINCT) =`) | [Tricky questions](/sql/tricky-sql-questions-and-mock-round/) |
+
+## A 60-problem practice list
+
+Work through these on [LeetCode's database problems](https://leetcode.com/problemset/database/), [DataLemur](https://datalemur.com/) or [StrataScratch](https://www.stratascratch.com/) — or rebuild them on this volume's dataset. Names are the commonly used titles.
+
+**Joins and NULLs (8).** Combine Two Tables · Customers Who Never Order · Employee Bonus · Students and Examinations · Replace Employee ID With The Unique Identifier · Find Customer Referee (NULL trap) · Sales Person · Product Sales Analysis.
+
+**Aggregation and pivots (10).** Not Boring Movies · Average Selling Price · Project Employees · Percentage of Users Attended a Contest · Queries Quality and Percentage · Monthly Transactions · Reformat Department Table (pivot) · Count Salary Categories · Classes More Than 5 Students · Customers Who Bought All Products.
+
+**Subqueries and set operations (7).** Second Highest Salary · Nth Highest Salary · Employees Whose Manager Left the Company · Investments in 2016 · Exchange Seats · Movie Rating · Friend Requests: Who Has the Most Friends.
+
+**Ranking and top-N (8).** Rank Scores · Department Highest Salary · Department Top Three Salaries · Game Play Analysis I–IV · Product Price at a Given Date · Last Person to Fit in the Bus · Primary Department for Each Employee · Restaurant Growth.
+
+**Running totals and LAG/LEAD (8).** Rising Temperature · Running Total for Different Genders · Restaurant Growth (7-day moving average) · Immediate Food Delivery II · Monthly Active Users · Year-over-Year Growth · Time Between Orders · Biggest Single Number.
+
+**Gaps and islands, sessions (7).** Consecutive Numbers · Human Traffic of Stadium · Find the Start and End Number of Continuous Ranges · Report Contiguous Dates · Active Users (5 days in a row) · Longest login streak · User sessions with a 30-minute timeout.
+
+**Dates, cohorts and funnels (7).** Trips and Users (cancellation rate) · Game Play Analysis IV (day-1 retention) · User Activity for the Past 30 Days · Monthly cohort retention · Funnel conversion by step · New vs returning customers · Overlapping subscriptions.
+
+**Hierarchies and advanced (5).** Managers with at Least 5 Direct Reports · All People Report to the Given Manager · Median Employee Salary · Find Median Given Frequency of Numbers · Tree Node.
+
+## A four-week plan
+
+1. **Week 1 — foundations and core patterns.** Chapters 1–9. Do every practice problem without opening the solution first. Aim for joins and aggregation in under 10 minutes each.
+2. **Week 2 — window functions.** Chapters 10–14. Re-derive the top-N, running total and gaps-and-islands templates from memory each day.
+3. **Week 3 — time, cohorts and advanced.** Chapters 15–22. For each problem, also answer "what index would this need?".
+4. **Week 4 — mixed practice.** Chapter 24, then 4–5 unseen problems a day under a 15-minute timer, talking out loud. Use the [mock interview timer](/practice/mock/) for full rounds.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you prepare for a SQL interview?">
+
+I treat it as a pattern-recognition skill. I learn the dozen patterns that cover most questions — anti-joins, conditional aggregation, top-N per group, running totals, LAG and LEAD, gaps and islands, sessionisation, date ranges, cohorts, deduplication and recursive CTEs — and for each one I memorise a template and the cue words that signal it. Then I practise unseen problems under a timer, out loud, always stating the grain first and checking NULLs, ties and duplicates before I finish. Finally I make sure I can say what index each query would need, because that's the standard follow-up.
+
+<Fragment slot="deeper">
+
+- **Which dialect?** Learn standard SQL with Postgres, then skim the differences for the interview's engine: QUALIFY, DATE functions, string functions, LIMIT versus TOP.
+- **How fast should you be?** Easy questions in under 5 minutes, medium ones in 10 to 15.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Pattern recognition", "Mapping cue words in a question to a known query template."],
+  ["Relational division", "Finding rows related to every member of a set, e.g. customers who bought all products."],
+  ["Template", "The reusable shape of a pattern's query, filled in with the question's tables and columns."],
+]} />

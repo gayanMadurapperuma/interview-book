@@ -1,0 +1,69 @@
+---
+title: Aggregation, conditional aggregation and pivots
+part: Core patterns
+order: 7
+level: core
+summary: GROUP BY and HAVING done right, pivoting rows into columns with SUM … FILTER, subtotals with ROLLUP and GROUPING SETS, collapsing rows into lists with string_agg and array_agg, and counting distinct things.
+---
+
+Aggregation turns many rows into one per group. The rules are short: every column in `SELECT` must be either **in the `GROUP BY`** or **inside an aggregate**, `WHERE` filters rows before grouping, and `HAVING` filters groups after.
+
+<SqlExample id="agg/revenue-by-category" />
+
+<Callout type="note" title="Grouping by the primary key">
+  Postgres lets you `GROUP BY u.id` and still select `u.name`, because `name` is functionally dependent on the primary key. MySQL allows it too; SQL Server and Snowflake don't, so grouping by both is the portable habit.
+</Callout>
+
+## Pivot: rows into columns
+
+Reports often want one column per category or status. With a fixed, known set of values, a conditional aggregate per column is the clearest pivot:
+
+<SqlExample id="agg/pivot" />
+
+The NULLs are months with no sales in that category; wrap each column in `COALESCE(…, 0)` if the report wants zeros. If the set of columns isn't known in advance, pivot in the application or BI tool — SQL needs fixed output columns (Postgres's `crosstab` in `tablefunc` still requires you to declare them).
+
+## Subtotals: ROLLUP, CUBE, GROUPING SETS
+
+`GROUP BY ROLLUP (a, b)` returns the groups for `(a, b)`, subtotals for `(a)` and a grand total `()` in one query. `CUBE` adds every combination; `GROUPING SETS` lets you list exactly the ones you want. The subtotal rows have NULL in the rolled-up columns — `GROUPING(col)` tells a subtotal NULL from a real one.
+
+<SqlExample id="agg/rollup" />
+
+## Rows into lists
+
+<SqlExample id="agg/string-agg" />
+
+`string_agg(DISTINCT x, ', ' ORDER BY x)` builds a sorted, de-duplicated list; `array_agg` builds an array, and `jsonb_agg` a JSON array — handy for returning nested data to an API in one query.
+
+## Practice
+
+<SqlProblem id="agg/p-logins-by-device" n={1} />
+
+<SqlProblem id="agg/p-payment-methods" n={2} />
+
+<SqlProblem id="agg/p-status-by-month" n={3} />
+
+<SqlProblem id="agg/p-multi-category-buyers" n={4} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's the difference between WHERE and HAVING, and when would you use each?">
+
+WHERE filters individual rows before they're grouped, so it can't reference aggregates. HAVING filters whole groups after aggregation, so it's where conditions like COUNT(*) greater than 3 go. I put every row-level condition in WHERE, because filtering early means fewer rows to group and the planner can use indexes, and only aggregate conditions in HAVING. For example, "customers with more than three delivered orders" is WHERE status = 'delivered', GROUP BY customer, HAVING COUNT(*) greater than 3.
+
+<Fragment slot="deeper">
+
+- **Can HAVING exist without GROUP BY?** Yes — the whole table is one group, so it returns one row or none.
+- **COUNT(DISTINCT) is slow on huge tables — options?** Pre-aggregate, or use an approximate count (HyperLogLog) when exactness isn't required.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["GROUP BY", "Collapses rows with equal grouping values into one row per group."],
+  ["Conditional aggregation", "Aggregating only rows that match a condition, via FILTER or CASE."],
+  ["Pivot", "Turning distinct row values into columns."],
+  ["ROLLUP", "GROUP BY extension that adds hierarchical subtotals and a grand total."],
+  ["string_agg", "Concatenates values of a group into one string, optionally ordered and distinct."],
+]} />

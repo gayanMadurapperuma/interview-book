@@ -1,0 +1,75 @@
+---
+title: Strings, JSONB and arrays
+part: Advanced
+order: 20
+level: core
+summary: The string functions that appear in interview questions and how NULL breaks concatenation, reading and filtering JSONB with ->, ->> and @>, and Postgres arrays — array_agg, ANY, unnest — for compact answers.
+---
+
+Interview datasets increasingly include semi-structured data: event properties in JSON, tags in arrays, emails and URLs to parse. Postgres handles all three natively.
+
+## Strings
+
+<SqlExample id="str/functions" />
+
+| Need | Postgres |
+|---|---|
+| case-insensitive compare | `lower(a) = lower(b)`, `ILIKE`, or the `citext` type |
+| split | `split_part(s, '@', 2)`, `string_to_array(s, ',')` |
+| pattern | `s ~ '^[A-Z]'` (regex), `regexp_replace`, `regexp_matches` |
+| pad, trim, length | `lpad`, `btrim`, `length` |
+| format | `format('%s <%s>', name, email)`, `concat_ws(sep, …)` |
+
+`a || b` is NULL if either side is NULL; `concat` and `concat_ws` skip NULLs, which is usually what you want for labels.
+
+## JSONB
+
+`->` returns JSON, `->>` returns text; cast the text to compare numbers (`(properties ->> 'product_id')::int`). `#>>` follows a path (`properties #>> '{address,city}'`).
+
+<SqlExample id="json/extract" />
+
+`@>` tests **containment** — "does this document include these keys and values?" — and a GIN index on the column makes it fast. `?` tests whether a key exists.
+
+<SqlExample id="json/containment" />
+
+<Callout type="tip" title="When JSONB and when columns?">
+  JSONB suits sparse, varying attributes (event properties, integration payloads). Anything you filter, join or aggregate on regularly deserves a real column — or a generated column extracted from the JSON — so it gets proper types, statistics and B-tree indexes.
+</Callout>
+
+## Arrays
+
+<SqlExample id="arr/agg-unnest" />
+
+`array_agg` builds an array per group, `x = ANY(arr)` tests membership, `cardinality` counts elements, and `unnest(arr)` turns an array back into rows. `@>` and `&&` work on arrays too (contains, overlaps), with GIN index support.
+
+## Practice
+
+<SqlProblem id="str/p-labels" n={1} />
+
+<SqlProblem id="arr/p-devices-per-user" n={2} />
+
+<SqlProblem id="json/p-viewed-not-bought" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Our events table stores properties as JSONB. How do you query it efficiently?">
+
+For reading values I use ->> to get text and cast it, and for filters I prefer containment with @>, because a GIN index on the properties column — jsonb_path_ops if I only need containment — serves those queries. If one key is filtered or joined on constantly, such as product_id or tenant_id, I'd promote it to a generated column or a real column with a B-tree index, which also gives the planner statistics. I'd keep JSONB for the sparse, evolving attributes, and validate the important keys with a CHECK constraint or in the application.
+
+<Fragment slot="deeper">
+
+- **JSON vs JSONB?** JSON stores the text as-is (keeps key order and duplicates); JSONB stores a parsed binary form that's faster to query and indexable.
+- **Expand a JSON array into rows?** `jsonb_array_elements(doc -> 'items')` in a lateral join.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["->> operator", "Extracts a JSONB field as text; -> keeps it as JSONB."],
+  ["Containment (@>)", "True when the left value includes the right one; indexable with GIN."],
+  ["GIN index", "An inverted index for multi-valued data: JSONB, arrays, full-text search."],
+  ["unnest", "Expands an array into one row per element."],
+  ["concat_ws", "Joins values with a separator, skipping NULLs."],
+]} />

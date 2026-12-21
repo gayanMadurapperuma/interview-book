@@ -1,0 +1,67 @@
+---
+title: Sessionisation — grouping events by inactivity
+part: Window functions
+order: 14
+level: advanced
+summary: Turning a raw event stream into sessions with the flag-then-running-sum pattern, summarising sessions (length, events, conversion), and the choices that change the numbers — timeout, event filters and session boundaries.
+---
+
+Analytics tools define a **session** as a burst of activity: a new session starts when a user has been inactive longer than a timeout (30 minutes is the common default). Sessionisation is a favourite data and product-analytics interview question because it chains three window ideas: `LAG`, a flag, and a running sum.
+
+## The three steps
+
+1. **Flag** each event that starts a new session: it's the user's first event, or the gap since their previous event exceeds the timeout.
+2. **Number** the sessions with a running `SUM` of the flags per user — every flag increments the session number.
+3. **Summarise** by user and session number.
+
+<SqlExample id="sess/flag" />
+
+<SqlExample id="sess/ids" />
+
+<Diagram
+  caption="Flags mark session starts; their running sum is the session number."
+  chart={`flowchart LR
+    A["09:50 flag 1"] --> B["09:55 flag 0"] --> C["10:00 flag 0"] --> D["14:00 flag 1"] --> E["14:10 flag 0"]
+    A -.-> S1["session 1"]
+    D -.-> S2["session 2"]`}
+/>
+
+The same "flag, then running sum" pattern solves any **variable-gap** grouping — streaks that tolerate a missed day, trips from GPS points, or bursts of errors in logs.
+
+<SqlExample id="sess/summary" />
+
+## Decisions that change the answer
+
+- **Which events count.** Logins and background pings can keep a session alive artificially; this example uses only page views and shopping events.
+- **The timeout.** 30 minutes is conventional, not a law — and some products also cut sessions at midnight or when the traffic source changes.
+- **Ties.** Ben's duplicated add-to-cart event has the same timestamp; order by `occurred_at, id` so results are deterministic.
+- **Late events.** In streaming pipelines, events arrive out of order; session windows need a watermark (see [stream processing](/de/stream-processing/)).
+
+## Practice
+
+<SqlProblem id="sess/p-sessions-per-user" n={1} />
+
+<SqlProblem id="sess/p-conversion" n={2} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Given a table of page views (user_id, timestamp), compute sessions with a 30-minute inactivity timeout and the average session length.">
+
+I'd use LAG over each user's events ordered by time to get the previous timestamp, and flag a row as a new session when there's no previous event or the gap exceeds 30 minutes. A running SUM of that flag, partitioned by user and ordered by time, gives every event a session number. Grouping by user and session number gives each session's start, end, event count and duration, and averaging the durations answers the question. I'd point out that single-event sessions have zero duration — which drags the average down — and that the timeout and the choice of events are product decisions worth confirming.
+
+<Fragment slot="deeper">
+
+- **At scale?** The same logic runs in Spark or Flink as session windows; in a warehouse, partition by user and day to keep sorts small.
+- **Session id stable across reruns?** Hash user id plus the session's first timestamp.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Session", "A run of a user's events with no gap longer than an inactivity timeout."],
+  ["Inactivity timeout", "The gap that ends a session, commonly 30 minutes."],
+  ["Flag and running sum", "Mark group starts with 1, then a cumulative SUM numbers the groups."],
+  ["Session window", "The streaming equivalent: a window that closes after a period of inactivity."],
+]} />

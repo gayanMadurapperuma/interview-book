@@ -1,0 +1,63 @@
+---
+title: Medians, percentiles and statistics
+part: Advanced
+order: 19
+level: advanced
+summary: Ordered-set aggregates (percentile_cont, percentile_disc, mode), computing a median by hand when the engine lacks them, spread and z-score outliers, and histograms — with the reasons medians and p90s beat averages for skewed data.
+---
+
+Averages mislead on skewed data: one 4K monitor order moves the mean order value a lot, the median barely. Latency, order values and session lengths are all skewed, so interviews ask for **medians** and **percentiles** (p50, p90, p99).
+
+## Ordered-set aggregates
+
+Postgres computes percentiles with `WITHIN GROUP (ORDER BY …)`:
+
+<SqlExample id="stat/median" />
+
+- `percentile_cont(p)` **interpolates** between the two nearest values — the textbook median.
+- `percentile_disc(p)` returns an **actual value** from the data — the first one at or above the percentile.
+- `mode()` returns the most frequent value.
+
+All three work with `GROUP BY` (one median per group) but not as window functions in Postgres. Snowflake and BigQuery spell them `MEDIAN(x)`, `PERCENTILE_CONT(x, 0.5) OVER (…)` or `APPROX_QUANTILES`; MySQL has none, which is why interviewers ask for the manual version.
+
+<SqlExample id="stat/mode-and-spread" />
+
+## Outliers with a z-score
+
+A z-score says how many standard deviations a value is from the mean: `(x − mean) / stddev`. Window aggregates over an empty `OVER ()` compute the mean and deviation alongside every row.
+
+<SqlExample id="stat/z-score" />
+
+On skewed data, a rule based on the median and interquartile range (values beyond Q3 + 1.5 × IQR) is more robust than a z-score, because the outliers themselves inflate the mean and standard deviation.
+
+## Practice
+
+<SqlProblem id="stat/p-median-by-dept" n={1} />
+
+<SqlProblem id="stat/p-histogram" n={2} />
+
+<SqlProblem id="stat/p-median-by-hand" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you compute the median in SQL, and what if the database has no median function?">
+
+In Postgres I'd use percentile_cont(0.5) WITHIN GROUP (ORDER BY value), with GROUP BY for a median per group; percentile_disc if the answer must be an actual value from the data. Without those functions I'd number the rows with ROW_NUMBER ordered by the value and get the total count with COUNT(*) OVER (), then average the rows whose number is between count/2 and count/2 + 1 — that picks the single middle row for an odd count and the two middle rows for an even count. Per group, partition both window functions by the group. I'd mention that on very large data, approximate percentiles such as t-digest or APPROX_QUANTILES are the practical choice.
+
+<Fragment slot="deeper">
+
+- **Why median instead of mean for latency?** Latency is heavily right-skewed; the mean is dragged by a few slow requests, so p50 describes the typical request and p99 the tail.
+- **Can you average percentiles across shards?** No — percentiles don't compose; merge sketches or raw histograms instead.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["percentile_cont", "Continuous percentile: interpolates between neighbouring values."],
+  ["percentile_disc", "Discrete percentile: returns an actual value from the data."],
+  ["Ordered-set aggregate", "An aggregate that needs sorted input, written WITHIN GROUP (ORDER BY …)."],
+  ["z-score", "How many standard deviations a value lies from the mean."],
+  ["p99", "The value below which 99% of observations fall; describes the tail."],
+]} />

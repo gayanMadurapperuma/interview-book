@@ -1,0 +1,73 @@
+---
+title: Subqueries — scalar, correlated, EXISTS and derived tables
+part: Core patterns
+order: 8
+level: core
+summary: The four places a subquery can go, how a correlated subquery runs per row, choosing between IN, EXISTS and a join, and the classic "second highest salary" and "above the group average" questions.
+---
+
+A **subquery** is a query inside another query. Where you put it decides what it must return:
+
+| Where | Must return | Example |
+|---|---|---|
+| `SELECT` or `WHERE` with `=`, `>` | a single value (**scalar**) | `price > (SELECT AVG(price) FROM products)` |
+| `WHERE … IN` | one column | `user_id IN (SELECT …)` |
+| `WHERE EXISTS` | anything (only existence matters) | `EXISTS (SELECT 1 FROM …)` |
+| `FROM` | a table (**derived table**) | `FROM (SELECT …) t` |
+
+## Scalar subqueries
+
+<SqlExample id="sub/scalar" />
+
+A scalar subquery that returns no rows yields NULL; one that returns more than one row is an error.
+
+## Correlated subqueries
+
+A **correlated** subquery refers to the outer row (`x.department = e.department`), so conceptually it runs once per outer row. Postgres often rewrites it into a join; when it can't, it can be slow on big tables — the [window-function](/sql/ranking-and-top-n-per-group/) version usually scales better.
+
+<SqlExample id="sub/correlated" />
+
+## EXISTS, IN or a join?
+
+- **EXISTS** — "is there at least one?" Stops at the first match and is NULL-safe. Best for semi- and anti-joins.
+- **IN** — fine for a small list or a subquery on a non-NULL column. `NOT IN` is dangerous with NULLs (see [NULL and three-valued logic](/sql/null-and-three-valued-logic/)).
+- **JOIN** — when you need columns from the other table. Beware duplicates if it's one-to-many.
+
+<SqlExample id="sub/exists" />
+
+## Derived tables
+
+<SqlExample id="sub/derived-table" />
+
+A subquery in `FROM` is equivalent to a CTE; Postgres inlines both. Choose whichever reads better — CTEs win once there are two or more layers.
+
+## Practice
+
+<SqlProblem id="sub/p-second-highest" n={1} />
+
+<SqlProblem id="sub/p-above-dept-average" n={2} />
+
+<SqlProblem id="sub/p-latest-order" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you find the Nth highest salary?">
+
+For the second highest, the simplest is MAX(salary) where salary is below the overall MAX — it naturally returns NULL when there's no second value. For a general N, I'd use DENSE_RANK over salary descending in a CTE and select the rows where the rank equals N, which handles ties the way people usually mean: equal salaries share a rank and the next distinct salary is N. Alternatively, SELECT DISTINCT salary ORDER BY salary DESC OFFSET N−1 LIMIT 1, wrapped in a scalar subquery so an empty result becomes NULL. I'd confirm whether ties count as one and how NULL salaries should be treated.
+
+<Fragment slot="deeper">
+
+- **Per department?** DENSE_RANK with PARTITION BY department.
+- **Why DENSE_RANK not ROW_NUMBER?** ROW_NUMBER would treat two equal salaries as first and second.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Scalar subquery", "A subquery returning exactly one value; zero rows become NULL."],
+  ["Correlated subquery", "A subquery that references the outer row, evaluated per outer row."],
+  ["Derived table", "A subquery used in FROM as if it were a table."],
+  ["EXISTS", "True when the subquery returns at least one row; NULL-safe."],
+]} />

@@ -1,0 +1,94 @@
+---
+title: NULL and three-valued logic
+part: Foundations
+order: 3
+level: foundation
+summary: Why "= NULL" matches nothing, how NULL silently changes COUNT, AVG and NOT IN, and the tools that make missing values explicit — IS NULL, COALESCE, NULLIF and IS DISTINCT FROM.
+---
+
+**NULL means "unknown"**, not zero and not empty. Any comparison with an unknown value is itself unknown, so SQL has three truth values: `true`, `false` and `unknown`. `WHERE` keeps a row only when its condition is **true** — `unknown` rows are dropped just like `false` ones. Almost every "my query lost rows" bug in an interview is a NULL bug.
+
+<Analogy>
+  Asking "is this sealed envelope's amount equal to 50?" gets the answer "I don't know", not "no". Asking "is it different from 50?" also gets "I don't know". SQL keeps only the rows where the answer is a confident yes.
+</Analogy>
+
+## Comparisons
+
+<SqlExample id="nulls/equals-null" />
+
+- `country = NULL` is unknown for every row, so it counts nothing. Use `IS NULL` / `IS NOT NULL`.
+- `country <> 'US'` silently skips Dina, whose country is NULL: 12 users, 5 in the US, but only 6 "not in the US".
+
+| Expression | Result when x is NULL |
+|---|---|
+| `x = 1`, `x <> 1`, `x > 1` | unknown |
+| `x IS NULL` | true |
+| `x IS DISTINCT FROM 1` | true |
+| `NULL AND false` | false |
+| `NULL OR true` | true |
+| `NULL + 1`, `'a' \|\| NULL` | NULL |
+
+<SqlExample id="nulls/distinct-from" />
+
+`IS DISTINCT FROM` is the NULL-safe "not equal": two NULLs are not distinct, a NULL and a value are. It is the right tool for "did this column change?" comparisons in change-data-capture and upserts.
+
+## Aggregates skip NULLs
+
+<SqlExample id="nulls/count-variants" />
+
+`COUNT(*)` counts rows; `COUNT(column)` counts non-NULL values; `COUNT(DISTINCT column)` counts distinct non-NULL values. Kai's email differs from Ava's only by case, so comparing `lower(email)` finds one fewer distinct address — the kind of detail worth mentioning.
+
+<SqlExample id="nulls/aggregates-skip-null" />
+
+`AVG`, `SUM`, `MIN` and `MAX` ignore NULLs too. Xavi's unknown salary is left out of the average, which is usually right — but say so, because "treat missing as zero" gives a different answer.
+
+## The NOT IN trap
+
+<SqlExample id="nulls/not-in-trap" />
+
+`referred_by` contains NULLs, so for every user the test becomes `id <> 1 AND id <> 2 AND … AND id <> NULL`. The last comparison is unknown, so the whole condition is never true and the query returns **nothing**. `NOT EXISTS` doesn't have this problem:
+
+<SqlExample id="nulls/not-exists-fix" />
+
+<Callout type="pitfall" title="Prefer NOT EXISTS to NOT IN">
+  Use `NOT IN (subquery)` only when the subquery's column is `NOT NULL`. Otherwise use `NOT EXISTS` or a `LEFT JOIN … WHERE right.id IS NULL`. Both are anti-joins and Postgres plans them efficiently.
+</Callout>
+
+## Making missing values explicit
+
+- `COALESCE(a, b, c)` returns the first non-NULL argument: `COALESCE(country, 'unknown')`.
+- `NULLIF(a, b)` returns NULL when `a = b`: `x / NULLIF(y, 0)` avoids division by zero.
+- `ORDER BY x NULLS FIRST | NULLS LAST` decides where NULLs sort; Postgres puts them last in ascending order by default.
+- `GROUP BY` treats all NULLs as one group, and `DISTINCT` treats them as equal — the exceptions to "NULL equals nothing".
+
+## Practice
+
+<SqlProblem id="nulls/p-missing-contact" n={1} />
+
+<SqlProblem id="nulls/p-salary-label" n={2} />
+
+<SqlProblem id="nulls/p-cancel-rate" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why does WHERE id NOT IN (SELECT manager_id FROM employees) return no rows?">
+
+Because manager_id contains a NULL. NOT IN expands to a chain of not-equal comparisons joined with AND, and comparing anything with NULL gives unknown rather than true or false. One unknown in an AND chain means the whole condition can never be true, so WHERE drops every row. The fix is NOT EXISTS with a correlated subquery, which only checks whether a matching row exists and isn't affected by NULLs, or filtering the NULLs out of the subquery explicitly.
+
+<Fragment slot="deeper">
+
+- **Does IN have the same problem?** No — IN is an OR chain, so one true match is enough; NULLs only make non-matches unknown instead of false.
+- **How do you compare two nullable columns for equality?** `a IS NOT DISTINCT FROM b`.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Three-valued logic", "SQL's truth values true, false and unknown; WHERE keeps only true."],
+  ["COALESCE", "Returns its first non-NULL argument."],
+  ["NULLIF", "Returns NULL when its two arguments are equal, e.g. to avoid dividing by zero."],
+  ["IS DISTINCT FROM", "A NULL-safe inequality: NULL vs NULL is not distinct, NULL vs a value is."],
+  ["Anti-join", "Keep rows with no match on the other side: NOT EXISTS or LEFT JOIN … IS NULL."],
+]} />

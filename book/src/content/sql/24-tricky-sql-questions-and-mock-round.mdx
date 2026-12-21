@@ -1,0 +1,73 @@
+---
+title: Classic tricky questions and a mock SQL round
+part: Interview practice
+order: 24
+level: advanced
+summary: Six classic interview problems that combine patterns — histograms including zero, highest per group, relational division, consecutive months, attribution — then a three-part mock round in the escalating style real interviews use, with a timing plan and a self-review checklist.
+---
+
+The questions in this chapter each combine two or more patterns, the way real interview questions do. Try each one under a timer before opening the hint: **10 minutes** for medium, **15** for hard.
+
+## Classic problems
+
+<SqlProblem id="mix/p-managers-with-reports" n={1} />
+
+<SqlProblem id="mix/p-highest-per-dept" n={2} />
+
+<SqlProblem id="mix/p-orders-histogram" n={3} />
+
+<SqlProblem id="mix/p-discount-first-order" n={4} />
+
+<SqlProblem id="mix/p-bought-all-displays" n={5} />
+
+<SqlProblem id="mix/p-consecutive-months" n={6} />
+
+## The mock round
+
+Real SQL rounds are usually **one dataset and three or four escalating questions** in 30–45 minutes. The interviewer watches how you clarify, structure and verify — not only the final query. Set the [mock interview timer](/practice/mock/) to the SQL round, or give yourself 10 minutes per part.
+
+**The setting.** You're the analyst for this online shop. The head of growth wants to understand delivered revenue.
+
+<SqlProblem id="mock/q1-weekly-buyers" n={1} />
+
+<SqlProblem id="mock/q2-monthly-growth" n={2} />
+
+<SqlProblem id="mock/q3-top-product-per-month" n={3} />
+
+<Callout type="tip" title="How the round is scored">
+  1. **Clarify** — the grain, the definition of revenue (delivered only? net of refunds?), the time zone, how to break ties. 2. **Structure** — CTEs named after the steps. 3. **Correctness** — joins that don't fan out, NULLs and empty periods handled. 4. **Verification** — a sanity check, such as monthly totals adding up to the overall total. 5. **Communication** — saying what you're doing and why, and what you'd do with more time or more data.
+</Callout>
+
+## Self-review checklist
+
+After each mock, check yourself honestly:
+
+- Did I state the grain of the answer before writing anything?
+- Did I ask about at least one ambiguity (ties, time zone, status definitions)?
+- Did I check the row count after each join?
+- Did I handle NULLs, empty groups and ties explicitly?
+- Is every window function's `ORDER BY` deterministic?
+- Could I say which index each query needs?
+- Did I verify the result with a quick sanity query?
+
+## Explaining it in an interview
+
+<InterviewAnswer question="You've written the query. How do you convince yourself it's correct?">
+
+I check it in layers. First the grain: I run the innermost CTE and confirm the row count matches what I expect, then re-check the count after every join to catch fan-out. Second, I reconcile totals — the per-month numbers should add up to a simple overall total computed independently. Third, I test the edges with a handful of known cases: an entity with no rows, a tie, a NULL, a boundary timestamp. If the real data doesn't contain those, I build a tiny dataset in a CTE with VALUES and run the query against it. Finally I spot-check one or two rows by hand against the raw tables.
+
+<Fragment slot="deeper">
+
+- **The numbers don't reconcile — what next?** Bisect the query: run each CTE alone and find the first layer where the totals diverge.
+- **Production?** Turn the checks into data-quality tests (dbt tests, Great Expectations) so they run on every load.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Escalating round", "An interview format with one dataset and progressively harder questions."],
+  ["Reconciliation", "Checking that a breakdown's parts add up to an independently computed total."],
+  ["Relational division", "Rows related to every member of a set, solved with HAVING COUNT(DISTINCT …) = total."],
+]} />

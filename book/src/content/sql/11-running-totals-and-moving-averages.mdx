@@ -1,0 +1,75 @@
+---
+title: Window functions II — running totals, moving averages and frames
+part: Window functions
+order: 11
+level: core
+summary: Aggregate functions as windows, the frame clause (ROWS vs RANGE, and the default that surprises everyone), moving averages over a gap-free calendar, and share-of-total with an empty OVER ().
+---
+
+Any aggregate — `SUM`, `AVG`, `COUNT`, `MIN`, `MAX` — becomes a window function when you add `OVER (…)`. With an `ORDER BY` inside the window it becomes **cumulative**: "running", "cumulative", "year-to-date" and "rolling" in a question all point here.
+
+<SqlExample id="run/running-total" />
+
+## Frames: which rows are in the window
+
+With an `ORDER BY`, a window aggregate looks at a **frame** of rows relative to the current one:
+
+```sql
+ROWS  BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW   -- by physical row position
+RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW   -- by value: includes all peers of the current row
+ROWS  BETWEEN 6 PRECEDING AND CURRENT ROW           -- a 7-row moving window
+RANGE BETWEEN interval '6 days' PRECEDING AND CURRENT ROW  -- a 7-day window by date value
+```
+
+The **default** frame when you write `ORDER BY` without a frame is `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`. "Range" means every row with the **same** ORDER BY value (a *peer*) is included at once — so two rows on the same day get the same running total:
+
+<SqlExample id="run/rows-vs-range" />
+
+<Callout type="pitfall" title="Duplicates in the ORDER BY">
+  If the ordering column can repeat, either add a unique tie-breaker (`ORDER BY day, id`) with a `ROWS` frame, or aggregate to one row per value first. Otherwise a "running total" jumps by two rows at once.
+</Callout>
+
+## Moving averages need a complete calendar
+
+A `ROWS BETWEEN 2 PRECEDING` window counts **rows**, not days. If a day has no data, it has no row, and the "3-day" window silently spans more days. Generate every day with `generate_series` and LEFT JOIN the data onto it:
+
+<SqlExample id="run/moving-average" />
+
+Alternatively, `RANGE BETWEEN interval '2 days' PRECEDING AND CURRENT ROW` frames by date value, which handles missing days without a calendar — but missing days still won't appear as rows in the output.
+
+## Share of total
+
+An empty window `OVER ()` covers the whole result. Combined with `GROUP BY`, you can nest an aggregate inside a window aggregate: `SUM(SUM(x)) OVER ()` is the grand total of the per-group sums.
+
+<SqlExample id="run/share-of-total" />
+
+## Practice
+
+<SqlProblem id="run/p-monthly-cumulative" n={1} />
+
+<SqlProblem id="run/p-cumulative-per-user" n={2} />
+
+<SqlProblem id="run/p-reach-500" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Compute a 7-day rolling average of daily active users.">
+
+First I'd get one row per day with the distinct user count. Because days with no activity would otherwise be missing, I'd build the calendar with generate_series and LEFT JOIN the counts onto it with COALESCE to zero. Then AVG(dau) OVER (ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) gives the rolling average. I'd mention the first six days have partial windows — I'd either show them flagged or start the output on day seven — and that I'm using a ROWS frame on a gap-free calendar, which is equivalent to a 7-day RANGE frame.
+
+<Fragment slot="deeper">
+
+- **Rolling 7-day distinct users (not average of daily)?** You can't sum distinct counts; self-join each day to the previous seven days of events, or use HyperLogLog sketches.
+- **Why not RANGE everywhere?** RANGE with offsets needs a single numeric or date ORDER BY column; ROWS works with any ordering.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Running total", "A cumulative sum: SUM(x) OVER (ORDER BY …)."],
+  ["Frame", "The rows around the current row that a window aggregate uses: ROWS, RANGE or GROUPS."],
+  ["Peers", "Rows with equal ORDER BY values; a RANGE frame includes them together."],
+  ["generate_series", "Postgres function producing a sequence of numbers or timestamps, used to build calendars."],
+]} />

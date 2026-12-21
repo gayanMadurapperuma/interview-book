@@ -1,0 +1,74 @@
+---
+title: Recursive CTEs — hierarchies, paths and graphs
+part: Advanced
+order: 18
+level: advanced
+summary: How WITH RECURSIVE runs (anchor, then repeat until no new rows), walking an org chart down and up, building paths and depths, counting everyone below a manager, and protecting against cycles.
+---
+
+Some questions need an **unknown number of joins**: everyone under a manager at any depth, the full chain above an employee, every category below a parent, every node reachable in a graph. A **recursive CTE** repeats a join until there's nothing new to add.
+
+## How it runs
+
+<SqlExample id="rec/counting" />
+
+1. Run the **anchor** query once; its rows are the first working set.
+2. Run the **recursive** part with the working set as the CTE's contents; its output becomes the next working set and is appended to the result.
+3. Repeat until an iteration returns no rows.
+
+Use `UNION ALL` (fast) unless you need duplicates removed between iterations, which `UNION` does — at a cost.
+
+<Diagram
+  caption="Each iteration joins the rows found in the previous one to their children."
+  chart={`flowchart LR
+    A["anchor: Noah"] --> B["iteration 1: Priya, Quinn"] --> C["iteration 2: Raj, Sara"] --> D["iteration 3: no rows, stop"]`}
+/>
+
+## Walking down a tree
+
+Start at a node and join children to the rows found so far. Carry a **depth** and a **path** along — they are the two follow-ups interviewers ask for.
+
+<SqlExample id="rec/org-down" />
+
+## Walking up
+
+Reverse the join: start at the employee and join each row to its manager.
+
+<SqlExample id="rec/chain-up" />
+
+## Cycles
+
+Hierarchies in the real world sometimes contain a loop (A manages B, B manages A), and a recursive CTE would then run forever. Guard against it with a depth limit (`WHERE depth < 20`), by carrying an array of visited ids and stopping when the next id is already in it, or with Postgres 14's `CYCLE` clause:
+
+<SqlExample id="rec/cycle-guard" />
+
+## Practice
+
+<SqlProblem id="rec/p-org-path" n={1} />
+
+<SqlProblem id="rec/p-headcount" n={2} />
+
+<SqlProblem id="rec/p-team-cost" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Given an employees table with manager_id, find everyone who reports to a given manager, directly or indirectly.">
+
+I'd use a recursive CTE. The anchor selects the manager's direct reports — employees whose manager_id is the given id. The recursive part joins employees to the CTE on manager_id = cte.id, so each iteration adds the next level down, and it stops when an iteration finds no new rows. I'd carry a depth column, and a path for display, and use UNION ALL since a tree has no duplicates. To be safe against bad data that contains a cycle, I'd add a depth limit or Postgres's CYCLE clause. For very large, frequently queried hierarchies I'd consider storing a materialised path or using the ltree extension instead.
+
+<Fragment slot="deeper">
+
+- **Shortest path in a graph?** Carry the path array and cost, stop revisiting nodes, then pick the minimum per destination — fine for small graphs; use a graph database for large ones (see [graph databases](/db/graph-databases/)).
+- **Other engines?** SQL Server and Oracle support recursive CTEs (Oracle also CONNECT BY); MySQL since 8.0.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Recursive CTE", "WITH RECURSIVE: an anchor query plus a recursive part repeated until it returns no rows."],
+  ["Anchor", "The non-recursive starting rows of a recursive CTE."],
+  ["Materialised path", "Storing each node's full ancestor path, like Maya > Noah > Priya, for fast subtree queries."],
+  ["CYCLE clause", "Postgres 14+ syntax that detects and stops cycles in a recursive CTE."],
+]} />
