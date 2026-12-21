@@ -101,7 +101,7 @@ export const SUBJECTS: Subject[] = [
     key: 'sdi', name: 'System Design Interviews', short: 'SDI', volume: 'XIII', shelf: 'backend',
     tagline: 'Five full interview designs, one per pattern family.',
     blurb: 'What top companies ask in the system design round, grouped into pattern families, and five designs worked end to end the way you would in the interview: requirements, estimates, APIs and data, the high-level design, algorithm deep dives, failure handling, and how to adapt each pattern to related questions.',
-    parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator'],
+    parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator', 'Payment system', 'Web crawler', 'Job scheduler', 'Typeahead', 'Live comments'],
   },
   {
     key: 'dsa', name: 'Algorithms & Data Structures', short: 'DSA', volume: 'XIV', shelf: 'cs',

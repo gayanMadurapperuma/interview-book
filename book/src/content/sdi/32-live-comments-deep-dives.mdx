@@ -1,0 +1,103 @@
+---
+title: "Live comments: deep dives and scale"
+part: Live comments
+order: 32
+level: advanced
+summary: Deep dives on live comments — hot streams and sampling, scaling the pub/sub layer, connection server operations (draining, reconnect storms), moderation in real time, ordering and deduplication, live reactions and viewer counts, and the related chat and presence designs.
+---
+
+With the core from [Live comments: requirements and design](/sdi/live-comments-design/), interviewers push on the hot-stream problem and operations.
+
+## Deep dive 1: hot streams
+
+A stream with 2M viewers and 7,000 comments per second can't deliver everything to everyone — and shouldn't.
+
+- **Sampling**: each viewer receives at most ~10–20 comments per second. Connection servers (or a per-video aggregator) pick a representative sample — prioritising comments from friends, verified accounts, the creator, and highly reacted comments.
+- **Batching**: send comments in small batches every 200–500 ms instead of individually — fewer writes per connection, smoother UI.
+- **Per-video aggregator tier**: for hot videos, one stage subscribes to the raw channel, samples and batches, and republishes a reduced stream that connection servers consume — the fan-out cost is then bounded regardless of comment rate.
+- **Slow mode / rate limits** on posting during massive events.
+
+<Diagram
+  caption="Hot-stream pipeline: raw comments are sampled and batched before broadcast, bounding fan-out cost."
+  chart={`flowchart LR
+    RAW["Raw comments<br/>7,000/s"] --> AG["Per-video aggregator<br/>rank, sample, batch"]
+    AG --> PS[("Reduced channel<br/>~20/s in batches")]
+    PS --> CSN["All connection servers<br/>serving the video"]
+    CSN --> VIEW["2M viewers"]
+    RAW --> DB[("Store all comments<br/>for replay")]`}
+  steps={[
+    { nodes: ["RAW", "DB"], text: "Every comment is still stored, so nothing is lost for replay or moderation." },
+    { nodes: ["AG"], text: "An aggregator ranks and samples comments for the hot video and batches them every few hundred milliseconds." },
+    { nodes: ["PS", "CSN", "VIEW"], text: "Connection servers broadcast the reduced batches — delivery cost no longer grows with the posting rate." },
+  ]}
+/>
+
+## Deep dive 2: scaling pub/sub
+
+- **Redis Pub/Sub** is simple and fast but fire-and-forget (messages lost if a subscriber is disconnected) and a single cluster's fan-out has limits; shard channels across Redis clusters by video ID.
+- **Kafka** (partitioned by video ID) gives durability and replay; connection servers consume partitions for their videos — more operational weight, but good at very high volume.
+- **NATS / purpose-built brokers** handle millions of subjects with low latency.
+- At extreme scale, a **two-level fan-out**: pub/sub → regional relay servers → connection servers, so each layer's fan-out stays bounded.
+
+## Deep dive 3: connection servers in operation
+
+- **Tuning**: raise file descriptor limits, use async I/O, small per-connection buffers; tens of thousands to a few hundred thousand connections per server ([I/O models](/cs/io-models/)).
+- **Heartbeats** keep connections alive through load balancer idle timeouts and detect dead clients.
+- **Deploys and draining**: stop accepting new connections, then close existing ones gradually so clients reconnect elsewhere — not all at once.
+- **Reconnect storms**: if a server or region fails, millions of clients reconnect simultaneously. Clients must use **exponential backoff with jitter**; servers can shed load with `retry` hints in SSE.
+- **Backpressure**: slow clients get messages dropped (they're ephemeral) rather than buffering unboundedly ([Streams and backpressure](/node/streams-and-backpressure/)).
+
+## Deep dive 4: real-time moderation
+
+- Synchronous fast checks on post: rate limits, blocklists, link filters, spam heuristics, and a lightweight classifier — milliseconds.
+- Asynchronous deeper checks (ML models, user reports): if a comment is later removed, publish a **delete event** on the channel so clients hide it.
+- Creator tools: moderators, banned words, slow mode, followers-only mode.
+- Shadow-banning: a banned user still sees their own comments, others don't.
+
+## Deep dive 5: ordering and duplicates
+
+- Assign each comment a time-ordered ID (Snowflake-style) at the API; clients sort by it within the visible window — exact global order isn't needed ([Time and clocks](/sd/time-and-clocks/)).
+- Event IDs on the SSE stream let reconnecting clients resume; clients dedupe by comment ID.
+
+## Deep dive 6: reactions and viewer counts
+
+- **Live reactions** (hearts, emojis) are even higher volume than comments and need no individual delivery: aggregate counts per video per second in the aggregator and broadcast totals.
+- **Viewer counts**: each connection server reports local counts per video every few seconds; sum them in a counter service; broadcast approximate counts. HyperLogLog if unique viewers across reconnects matter.
+
+## What interviewers expect
+
+- **Mid** — persistent connections (WebSocket or SSE), a store for comments, publish to connected users, polling as a fallback.
+- **Senior** — connection server fleet, pub/sub channel per video with server-level subscriptions, history on join, resumption, moderation hooks, hot-stream awareness.
+- **Staff+** — sampling and aggregation tiers that bound fan-out, multi-level relays and multi-region delivery, reconnect storm management and draining, cost per viewer, abuse at scale.
+
+## Apply the pattern
+
+- **Group chat and messaging** — similar connection servers, but every message must reach every member, with durable per-user inboxes and delivery receipts ([Chat system](/sd/chat-system/)).
+- **Live sports scores and stock tickers** — low write rate, huge fan-out; edge caching and SSE through a CDN.
+- **Presence and typing indicators** — ephemeral, high-churn state; heartbeats with TTLs, broadcast deltas.
+- **Collaborative cursors** — per-document channels with throttled updates ([Docs and Dropbox](/sdi/docs-dropbox-requirements/)).
+- **Streaming LLM responses** — SSE from a server to one client, with the same draining and reconnect concerns ([ChatGPT-style assistant](/ai/design-chat-assistant-product/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A stream has two million viewers and thousands of comments per second. What breaks and how do you fix it?">
+
+Naively, each comment would be sent to two million connections — billions of deliveries a second — and nobody can read thousands of comments a second anyway. So I'd bound delivery independently of the posting rate. Every comment is still stored, but for hot videos an aggregator subscribes to the raw channel, ranks and samples comments — prioritising friends, the creator and highly reacted ones — and publishes batches of perhaps twenty a second every few hundred milliseconds to a reduced channel that connection servers broadcast. Reactions become aggregated counts rather than individual events. On the posting side, slow mode and per-user rate limits kick in. Operationally, connection servers drain gradually during deploys, clients reconnect with jittered backoff to avoid reconnect storms, and slow clients get messages dropped rather than buffered.
+
+<Fragment slot="deeper">
+
+- **Redis Pub/Sub vs Kafka here?** Simple and fast but lossy, versus durable and replayable with more operational weight.
+- **How do removed comments disappear?** A delete event on the channel tells clients to hide them.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Sampling", "Delivering a representative subset of messages when volume is too high."],
+  ["Aggregator tier", "A stage that reduces a raw stream before broadcast."],
+  ["Reconnect storm", "Many clients reconnecting simultaneously after a failure."],
+  ["Connection draining", "Gradually closing connections so clients move to other servers."],
+  ["Shadow ban", "Hiding a user's content from others without telling them."],
+]} />

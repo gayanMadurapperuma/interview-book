@@ -1,0 +1,107 @@
+---
+title: "Job scheduler: deep dives and scale"
+part: Job scheduler
+order: 28
+level: advanced
+summary: Deep dives on the job scheduler — smoothing top-of-the-minute spikes, tenant fairness and concurrency limits, retries and dead letters, cron and time zone pitfalls, partition ownership and failover, workflows and DAGs, observability, and related designs.
+---
+
+With the core from [Job scheduler: requirements and design](/sdi/job-scheduler-design/), interviewers probe the operational edges.
+
+## Deep dive 1: thundering herds at :00
+
+Humans schedule at round times: midnight, the top of the hour, 09:00 local time. Millions of executions can be due in the same second.
+
+- **Pre-fetch**: pollers load executions due in the next minute ahead of time, so dispatch is a queue push, not a database scan, at :00.
+- **Spread**: for jobs that tolerate it, add **jitter** (a "run within 5 minutes" window) at creation time; offer it as an API option.
+- **Rate-limit dispatch** per handler/tenant so downstream services aren't overwhelmed; the queue absorbs the burst ([Queueing theory](/sd/queueing-theory/)).
+- **Autoscale** workers on queue depth and scheduled-load forecasts (you know in advance what's due).
+
+## Deep dive 2: fairness and concurrency limits
+
+One tenant scheduling 10M jobs must not delay everyone else.
+
+- **Per-tenant queues** with weighted round-robin or deficit round-robin across tenants.
+- **Concurrency limits** per tenant and per handler (e.g. at most 50 concurrent executions calling a partner API), enforced with semaphores in Redis or token buckets ([Rate limiter](/lld/rate-limiter/)).
+- **Priorities** within a tenant; aging so low-priority jobs eventually run.
+
+## Deep dive 3: retries, timeouts and dead letters
+
+- Retry policy per job: max attempts, exponential backoff with jitter, which errors are retryable.
+- Execution **timeout**: if a handler runs past it, mark failed (and kill the task if possible).
+- After the final attempt → **dead** state with the error, visible in a dashboard; support manual replay and bulk redrive after fixes.
+- Distinguish **"failed to run"** (worker crash, retry automatically) from **"ran and failed"** (business error, retry per policy).
+
+## Deep dive 4: cron and time pitfalls
+
+- Store recurring schedules with an explicit **time zone**; compute next occurrences in that zone and store run times in UTC.
+- **DST**: a 02:30 local job doesn't exist on spring-forward day and happens twice on fall-back — define the behaviour (run once, skip, or run at the next valid time).
+- **Missed runs** after an outage: catch up all, run once, or skip — make it a per-job policy (`misfire` policy).
+- **Overlaps**: if a run is still going when the next is due, allow concurrent, skip, or queue — another per-job option.
+- Clock skew across nodes: use database time for claiming, not each node's clock ([Time and clocks](/sd/time-and-clocks/)).
+
+## Deep dive 5: partition ownership and failover
+
+<Diagram
+  caption="Partitions of the schedule are owned by pollers via leases in a coordination service; failed pollers' partitions move automatically."
+  chart={`flowchart LR
+    CO[("Coordination<br/>etcd / ZooKeeper / DB leases")] --> P1["Poller A<br/>owns partitions 0–31"]
+    CO --> P2["Poller B<br/>owns partitions 32–63"]
+    CO --> P3["Poller C<br/>owns partitions 64–95"]
+    P2 -. "lease expires (crash)" .-> CO
+    CO --> RE["Rebalance: A and C<br/>take 32–63"]`}
+  steps={[
+    { nodes: ["CO", "P1", "P2", "P3"], text: "Each poller holds leases on a set of partitions, renewing them periodically." },
+    { nodes: ["RE"], text: "When a poller dies, its leases expire and the partitions are reassigned. Because claiming is atomic in the database, a brief overlap during handover can't cause double dispatch." },
+  ]}
+/>
+
+No single "master scheduler" — any node can fail. Kafka-style consumer groups or a simple lease table in the database implement the same idea ([Consensus and quorums](/sd/consensus-quorums/)).
+
+## Deep dive 6: workflows
+
+When jobs depend on each other (extract → transform → load, or order → payment → shipping), a scheduler becomes a **workflow engine**:
+
+- DAG schedulers (Airflow, Dagster) for data pipelines with daily runs and backfills ([Orchestration](/de/orchestration/)).
+- Durable execution engines (Temporal, AWS Step Functions) persist each step's result so long-running business processes survive crashes and can wait days for events — a natural home for sagas ([Distributed transactions](/sd/distributed-transactions/)).
+
+## Observability
+
+Track schedule lag (actual start − scheduled time) as the key SLI, plus queue depth per tenant, execution success rate, retries, dead-letter counts, and handler latency. Alert when lag exceeds the SLO or dead letters grow.
+
+## What interviewers expect
+
+- **Mid** — a jobs table, a poller, a queue and workers; retries.
+- **Senior** — efficient due-job lookup with claiming (SKIP LOCKED or time buckets), leases and heartbeats, at-least-once plus idempotent handlers, partitioned pollers, spike handling, dead letters.
+- **Staff+** — multi-tenant fairness and isolation, cron/DST/misfire semantics, failover without a master, near-term in-memory indexes, workflow and durable execution trade-offs, cost and capacity planning from known schedules.
+
+## Apply the pattern
+
+- **Reminders and notifications** ("remind me in 2 hours") — delayed jobs feeding the [Notification service](/sd/notification-service/).
+- **Subscription renewals and dunning** — recurring jobs per subscription with idempotent charges ([Payment system](/sdi/payment-system-design/)).
+- **Expiring holds** — Ticketmaster seat holds expiring after 10 minutes are delayed jobs (or TTLs) ([Ticketmaster deep dives](/sdi/ticketmaster-deep-dives/)).
+- **Report generation and batch exports** — queued jobs with per-tenant concurrency limits.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A million jobs are scheduled for midnight. How does your scheduler cope?">
+
+I'd avoid doing the expensive work at midnight itself. Pollers pre-fetch executions due in the next minute or so, so at midnight dispatch is just pushing already-claimed work onto ready queues. The queues absorb the burst, and dispatch is rate-limited per tenant and per handler so downstream services aren't flooded, with per-tenant queues and weighted round-robin so one big tenant doesn't starve the rest. Since schedules are known in advance, workers can scale up ahead of time based on the forecast rather than reacting to queue depth. For jobs that don't need to be exact, the API offers a run-within window that adds jitter at creation. The SLI I'd watch is schedule lag — actual start minus scheduled time — against something like five seconds at p99.
+
+<Fragment slot="deeper">
+
+- **What if a poller dies?** Its partition leases expire and other pollers take over; atomic claiming prevents double dispatch.
+- **DST?** Define per-job behaviour for skipped and repeated local times.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Schedule lag", "Delay between a job's scheduled time and its actual start."],
+  ["Jitter", "Random spread added to timing to avoid synchronised spikes."],
+  ["Misfire policy", "What to do with runs missed during downtime."],
+  ["Weighted round-robin", "Serving queues in turn in proportion to their weights."],
+  ["Durable execution", "Persisting workflow progress so it survives crashes and long waits."],
+]} />

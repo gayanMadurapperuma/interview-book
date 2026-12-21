@@ -1,0 +1,128 @@
+---
+title: "Payment system: deep dives and scale"
+part: Payment system
+order: 24
+level: advanced
+summary: The hard parts of payments — the timeout-and-retry sequence, webhook handling, reconciliation, multiple PSPs and routing, refunds and disputes, pay-outs, sharding the ledger, PCI scope, and what interviewers expect at each level.
+---
+
+With the skeleton from [Payment system: requirements and design](/sdi/payment-system-design/) in place, interviewers push on failure scenarios. Each deep dive below is a question you should expect.
+
+## Deep dive 1: the lost response
+
+<Diagram
+  sequence
+  caption="The PSP charges the card, but the response never reaches us. Idempotency keys turn the retry into a safe status check."
+  chart={`sequenceDiagram
+    participant C as Checkout
+    participant P as Payment service
+    participant DB as Payments DB
+    participant S as PSP
+    C->>P: POST /payments (Idempotency-Key K)
+    P->>DB: insert payment pay_1 (PROCESSING) + key K
+    P->>S: charge (idempotency key pay_1)
+    S--xP: response lost (timeout)
+    P->>DB: mark attempt UNKNOWN
+    P-->>C: 202 Accepted, status processing
+    C->>P: retry POST /payments (same key K)
+    P-->>C: same response: processing
+    P->>S: retrieve charge by key pay_1
+    S-->>P: succeeded
+    P->>DB: AUTHORIZED, ledger entries, outbox event`}
+  notes={[
+    "The client sends the payment with its idempotency key.",
+    "We persist the payment and key in one transaction before calling the PSP.",
+    "We call the PSP using our payment ID as its idempotency key.",
+    "The PSP charged the card, but the response is lost in a timeout.",
+    "We don't know the outcome, so we record UNKNOWN rather than guessing.",
+    "The client is told the payment is still processing.",
+    "The client retries with the same key.",
+    "We return the stored response; no new charge is attempted.",
+    "A background resolver asks the PSP about the charge with the same key.",
+    "The PSP reports the charge succeeded.",
+    "We record the outcome, write balanced ledger entries and publish the event via the outbox.",
+  ]}
+/>
+
+Even if we resent the charge, the PSP's idempotency key would return the original result. Resolution also arrives via the PSP's webhook, whichever comes first.
+
+## Deep dive 2: webhooks in and out
+
+**Incoming (from PSPs):**
+
+- Verify the **signature** and timestamp; reject replays.
+- **Deduplicate** by event ID; process idempotently (state transitions only move forward).
+- Acknowledge fast (2xx) after durably storing the event, then process asynchronously.
+- Events can arrive **out of order** — use the state machine to ignore stale transitions, or fetch the latest object from the PSP.
+
+**Outgoing (to merchants/other services):** at-least-once delivery from the outbox with retries and exponential backoff, signed payloads, event IDs for consumer dedup, and a dashboard or API to replay ([Delivery and idempotency](/sd/delivery-idempotency/)).
+
+## Deep dive 3: reconciliation
+
+Distributed systems drift; reconciliation proves the books are right.
+
+- **Daily**: ingest PSP settlement files and bank statements; match each line to ledger entries by PSP reference and amount.
+- Classify mismatches: missing on our side (webhook lost), missing on theirs (capture failed), amount differences (fees, FX), duplicates.
+- Auto-resolve known patterns; route the rest to a finance operations queue.
+- **Real-time checks**: alert when payments sit in UNKNOWN or PROCESSING too long.
+
+## Deep dive 4: multiple PSPs and routing
+
+- Adapters behind a common interface; route by cost, card type, region, success rate or PSP health.
+- **Failover** on PSP outages — but only for **new** attempts; never retry an UNKNOWN attempt on another PSP (it might have succeeded on the first).
+- Store card details as **network tokens** or in a vault so you aren't locked to one PSP's tokens.
+
+## Deep dive 5: refunds, disputes and pay-outs
+
+- **Refunds** are new transactions linked to the original, idempotent, with checks that total refunds don't exceed the captured amount (enforce with a row lock or conditional update on the payment).
+- **Disputes / chargebacks** arrive as PSP events weeks later: move funds to a disputed account in the ledger, gather evidence, record the outcome.
+- **Pay-outs** to sellers: batch payable balances on a schedule, hold reserves for refunds, and send via bank transfer APIs — a mirror image of pay-ins with the same idempotency and reconciliation discipline.
+
+## Deep dive 6: scaling the data
+
+- Shard payments and ledger by **merchant or account ID** so a payment's records and its account balances live together; use globally unique IDs.
+- Hot accounts (a giant merchant's payable account) contend on balance updates: derive balances from entries asynchronously, or split into sub-accounts and sum.
+- Append-only entries partition nicely by time for archival; keep years of history for audit.
+- Reporting and analytics come from CDC into a warehouse, not from the transactional database ([CDC and the outbox pattern](/db/cdc-outbox/)).
+
+## Deep dive 7: security and compliance
+
+- Card data is entered in PSP-hosted fields or SDKs and tokenised **before** it reaches our servers, keeping most systems out of **PCI DSS** scope.
+- Encrypt sensitive data at rest, restrict access, log every access for audit.
+- Strong authentication (3-D Secure / SCA in Europe) handled through the PSP's flows.
+
+## What interviewers expect
+
+- **Mid** — idempotent create-payment API, a payment table with statuses, PSP integration, webhook handling.
+- **Senior** — idempotency at every hop, the Unknown state and its resolution, outbox, signed and deduplicated webhooks, double-entry ledger, reconciliation.
+- **Staff+** — multi-PSP routing and failover rules, ledger sharding and hot accounts, pay-outs and reserves, PCI scope reduction, financial controls and audit, organisational ownership between payments, finance and risk.
+
+## Apply the pattern
+
+- **Wallet / stored balance** — the ledger holds user balances; transfers are atomic balanced transactions with idempotency keys.
+- **Subscription billing** — scheduled charges with retries (dunning), proration via ledger entries, and invoices derived from usage events.
+- **Ride or delivery payments** — authorise at booking, capture the final amount at the end, tips as separate captures.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="The PSP call timed out. Did we charge the customer?">
+
+We don't know, and we must not guess. We'd already stored the payment and its idempotency key before calling the PSP, and we sent our payment ID as the PSP's idempotency key, so the attempt is recorded as Unknown and the client gets a "processing" status — if it retries with the same key, it gets that same response rather than a new charge. A resolver then asks the PSP for the charge by that idempotency key, and the PSP's webhook will also tell us the final outcome; whichever arrives first moves the state machine forward, writes the ledger entries and publishes the event through the outbox. We never retry an Unknown attempt on a different PSP, and daily reconciliation against settlement reports catches anything still inconsistent.
+
+<Fragment slot="deeper">
+
+- **Why not fail over the Unknown attempt to another PSP?** The first may have succeeded — that would double-charge.
+- **How do you stop over-refunding?** Conditional updates or row locks checking refunded total against captured amount.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Reconciliation", "Matching internal records against external statements to find discrepancies."],
+  ["Chargeback", "A card holder disputing a payment through their bank."],
+  ["Pay-out", "Sending collected funds to sellers or merchants."],
+  ["PCI DSS", "The security standard for systems handling card data."],
+  ["Network token", "A card-network-issued token usable across PSPs."],
+]} />

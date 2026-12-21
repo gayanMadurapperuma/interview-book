@@ -44,9 +44,9 @@ export const QUESTIONS: Question[] = [
   { q: 'Design a flash sale / limited-inventory checkout', companies: ['Amazon'], category: 'inventory', level: 'senior', link: '/sdi/ticketmaster-at-scale/' },
   { q: 'Design an e-commerce checkout and order system', companies: ['Amazon', 'Stripe'], category: 'inventory', level: 'senior', common: true, link: '/sdi/ticketmaster-at-scale/' },
   { q: 'Design a hotel / Airbnb booking system', companies: ['Airbnb', 'Amazon', 'Google'], category: 'inventory', level: 'senior', common: true, link: '/sdi/ticketmaster-at-scale/' },
-  { q: 'Design a payment system', companies: ['Stripe', 'Amazon', 'Uber', 'Meta'], category: 'inventory', level: 'senior', common: true, link: '/sdi/ticketmaster-at-scale/' },
-  { q: 'Design a double-entry ledger', companies: ['Stripe'], category: 'inventory', level: 'staff', link: '/sdi/ticketmaster-at-scale/' },
-  { q: 'Design idempotent payment APIs and webhooks', companies: ['Stripe'], category: 'inventory', level: 'senior', link: '/sd/delivery-idempotency/' },
+  { q: 'Design a payment system', companies: ['Stripe', 'Amazon', 'Uber', 'Meta'], category: 'inventory', level: 'senior', common: true, link: '/sdi/payment-system-design/' },
+  { q: 'Design a double-entry ledger', companies: ['Stripe'], category: 'inventory', level: 'staff', link: '/sdi/payment-system-design/' },
+  { q: 'Design idempotent payment APIs and webhooks', companies: ['Stripe'], category: 'inventory', level: 'senior', link: '/sdi/payment-system-deep-dives/' },
   { q: 'Design Amazon Locker / parcel slot reservation', companies: ['Amazon'], category: 'inventory', level: 'mid', link: '/sdi/ticketmaster-at-scale/' },
   { q: 'Design an online auction (eBay-style bidding)', companies: ['Amazon', 'Meta'], category: 'inventory', level: 'senior', link: '/sdi/ticketmaster-at-scale/' },
 
@@ -87,7 +87,7 @@ export const QUESTIONS: Question[] = [
   // Real-time messaging and fan-out (Volume V)
   { q: 'Design WhatsApp / Messenger', companies: ['Meta', 'Microsoft', 'Amazon'], category: 'messaging', level: 'senior', common: true, link: '/sd/chat-system/' },
   { q: 'Design the Facebook / Twitter news feed', companies: ['Meta', 'Google', 'Amazon'], category: 'messaging', level: 'senior', common: true, link: '/sd/news-feed/' },
-  { q: 'Design Facebook Live comments', companies: ['Meta'], category: 'messaging', level: 'senior', common: true, link: '/sd/chat-system/' },
+  { q: 'Design Facebook Live comments', companies: ['Meta'], category: 'messaging', level: 'senior', common: true, link: '/sdi/live-comments-design/' },
   { q: 'Design Slack / Teams chat with presence', companies: ['Microsoft', 'OpenAI'], category: 'messaging', level: 'senior', link: '/sd/chat-system/' },
   { q: 'Design a notification service', companies: ['Amazon', 'Meta', 'Uber'], category: 'messaging', level: 'mid', common: true, link: '/sd/notification-service/' },
   { q: 'Design post search for a social network', companies: ['Meta'], category: 'messaging', level: 'senior', link: '/sd/search-engines/' },
@@ -97,13 +97,14 @@ export const QUESTIONS: Question[] = [
   { q: 'Design a rate limiter', companies: ['Amazon', 'Microsoft', 'Stripe', 'Google'], category: 'infra', level: 'mid', common: true, link: '/sd/rate-limiter/' },
   { q: 'Design a distributed key-value store', companies: ['Google', 'Amazon'], category: 'infra', level: 'staff', link: '/sd/consistent-hashing/' },
   { q: 'Design a distributed cache', companies: ['Microsoft', 'Amazon'], category: 'infra', level: 'senior', link: '/sd/caching/' },
-  { q: 'Design a distributed job scheduler', companies: ['Netflix', 'Amazon', 'Google'], category: 'infra', level: 'senior', common: true, link: '/sd/messaging/' },
-  { q: 'Design a web crawler', companies: ['Google', 'OpenAI', 'Amazon'], category: 'infra', level: 'senior', common: true, link: '/sd/search-engines/' },
-  { q: 'Design search typeahead / autocomplete', companies: ['Google', 'Amazon', 'Meta'], category: 'infra', level: 'senior', link: '/sd/search-engines/' },
+  { q: 'Design a distributed job scheduler', companies: ['Netflix', 'Amazon', 'Google'], category: 'infra', level: 'senior', common: true, link: '/sdi/job-scheduler-design/' },
+  { q: 'Design a web crawler', companies: ['Google', 'OpenAI', 'Amazon'], category: 'infra', level: 'senior', common: true, link: '/sdi/web-crawler-design/' },
+  { q: 'Design search typeahead / autocomplete', companies: ['Google', 'Amazon', 'Meta'], category: 'infra', level: 'senior', link: '/sdi/typeahead-design/' },
 
   // AI systems
-  { q: 'Design ChatGPT (a chat product on an LLM)', companies: ['OpenAI', 'Google', 'Microsoft'], category: 'ai', level: 'senior', link: '/ai/streaming-responses/' },
-  { q: 'Design an LLM inference / serving platform', companies: ['OpenAI', 'Google'], category: 'ai', level: 'staff', link: '/ai/serving-and-self-hosting/' },
+  { q: 'Design ChatGPT (a chat product on an LLM)', companies: ['OpenAI', 'Google', 'Microsoft'], category: 'ai', level: 'senior', link: '/ai/design-chat-assistant-product/' },
+  { q: 'Design an LLM inference / serving platform', companies: ['OpenAI', 'Google'], category: 'ai', level: 'staff', link: '/ai/design-llm-inference-platform/' },
   { q: 'Design a RAG assistant over company documents', companies: ['OpenAI', 'Microsoft', 'Amazon'], category: 'ai', level: 'senior', link: '/ai/case-support-assistant/' },
-  { q: 'Design a recommendation system', companies: ['Netflix', 'Amazon', 'Meta', 'Google'], category: 'ai', level: 'staff', common: true, link: '/ai/embeddings-and-vector-search/' },
+  { q: 'Design a recommendation system', companies: ['Netflix', 'Amazon', 'Meta', 'Google'], category: 'ai', level: 'staff', common: true, link: '/ai/design-recommendation-system/' },
+  { q: 'Design search ranking for an e-commerce site', companies: ['Amazon', 'Google', 'Airbnb'], category: 'ai', level: 'staff', link: '/ai/design-search-ranking/' },
 ];

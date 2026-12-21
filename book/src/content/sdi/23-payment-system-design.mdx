@@ -1,0 +1,161 @@
+---
+title: "Payment system: requirements and design"
+part: Payment system
+order: 23
+level: advanced
+summary: Designing a payment system like Stripe's or an e-commerce checkout's payment service — requirements, estimates, the payment state machine, idempotency keys, the payment service provider integration, webhooks, and a double-entry ledger as the source of truth.
+---
+
+**Design a payment system**: a merchant or our own checkout asks to charge a customer; we talk to card networks through a payment service provider (PSP), record the money movement, and tell everyone the outcome. The volume is modest compared to a news feed. The difficulty is **correctness under failure**: networks time out mid-charge, clients retry, PSP webhooks arrive late or twice, and every cent must be accounted for. It's the purest **contended-correctness** problem in system design.
+
+<Analogy>
+  A bank teller with a carbon-copy receipt book. Every transaction gets a numbered slip before any money moves, the slip records each step, and at the end of the day the slips are matched against the vault. If the phone line to head office drops mid-transfer, the teller doesn't guess — they look at the slip, call back and ask "did transfer #4471 go through?"
+</Analogy>
+
+## Clarifying questions
+
+- **Are we the PSP (Stripe) or a merchant integrating one?** Assume we're a company's internal payment service integrating PSPs; mention what changes if we are the PSP (card network connections, PCI scope).
+- **Payment methods?** Cards first; wallets and bank transfers as extensions.
+- **Flows?** Pay-in (charge customers), refunds; pay-outs to sellers as an extension.
+- **Scale?** ~10M payments/day, peaks around 10× average during sales.
+- **Multi-currency?** Yes, but no FX conversion ourselves.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Clients can **create a payment** (amount, currency, customer, payment method) and get its status',
+    'The system **authorises and captures** through one or more PSPs',
+    'Clients can **refund** fully or partially',
+    'Clients receive **status updates** via webhooks and APIs',
+    'Finance can **reconcile** every payment against PSP and bank reports',
+  ]}
+  nonFunctional={[
+    '**Exactly-once effect**: a customer is never charged twice for one intent, even with retries',
+    '**No lost money**: every movement recorded in an immutable, balanced ledger',
+    '**Strong consistency** for payment state; eventual consistency acceptable for reporting',
+    'High availability (99.99% for the create-payment path), latency dominated by the PSP (~1–3 s)',
+    '**Security and compliance**: no raw card numbers stored (tokenisation, PCI DSS scope minimised), full audit trail',
+  ]}
+  outOfScope={[
+    'Fraud model internals (mention the hook)',
+    'Card network connectivity (the PSP does it)',
+    'FX and treasury',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Payment traffic" rows={[
+  ['Payments', '10M/day ÷ 10⁵ s', '≈ **100/s** average, **~1,000/s** peak'],
+  ['API calls per payment', 'create, confirm, status polls, webhooks', '≈ 5–10 → **~10k req/s** peak'],
+  ['Ledger entries', '~4 entries per payment (auth, capture, fees)', '≈ **40M rows/day**, ~15B/year'],
+  ['Storage', '15B entries × ~200 B', '≈ **3 TB/year** ledger, plus payment records'],
+]} note="Throughput is small; a well-sharded relational database handles it. The design is driven by correctness: idempotency, state machines, reconciliation." />
+
+## The payment state machine
+
+<Diagram
+  caption="A payment's lifecycle. Every transition is recorded; unknown outcomes are resolved, never guessed."
+  chart={`stateDiagram-v2
+    [*] --> Created
+    Created --> Processing: submit to PSP
+    Processing --> Authorized: PSP approves
+    Processing --> Failed: PSP declines
+    Processing --> Unknown: timeout / network error
+    Unknown --> Authorized: status check or webhook
+    Unknown --> Failed: status check or webhook
+    Authorized --> Captured: capture
+    Authorized --> Voided: cancel before capture
+    Captured --> PartiallyRefunded: refund part
+    Captured --> Refunded: refund all
+    PartiallyRefunded --> Refunded: refund rest
+    Failed --> [*]
+    Voided --> [*]
+    Refunded --> [*]`}
+/>
+
+The crucial state is **Unknown**: the request reached the PSP but the response was lost. Never retry blindly with a new charge — query the PSP using the same idempotency key, or wait for the webhook.
+
+## High-level design
+
+<Diagram
+  caption="Payment service architecture: idempotent API, durable state, PSP adapters, ledger and asynchronous webhooks."
+  chart={`flowchart LR
+    CL["Client / checkout"] --> API["Payment API<br/>idempotency keys"]
+    API --> PDB[("Payments DB<br/>payments, attempts,<br/>idempotency records")]
+    API --> RISK["Risk / fraud check"]
+    API --> EXE["Payment executor"]
+    EXE --> PSPA["PSP adapter A"]
+    EXE --> PSPB["PSP adapter B"]
+    PSPA --> PSP["PSPs<br/>(card networks)"]
+    PSP -- "webhooks" --> WH["Webhook receiver<br/>verify, dedupe"]
+    WH --> PDB
+    EXE --> LED[("Double-entry ledger<br/>append-only")]
+    WH --> LED
+    PDB --> OUT["Outbox → events"]
+    OUT --> NOT["Merchant webhooks,<br/>order service"]
+    REC["Reconciliation jobs"] --> LED
+    REC --> PSP`}
+  steps={[
+    { nodes: ["CL", "API", "PDB"], text: "The client calls the Payment API with an **idempotency key**. The API stores the payment and the key in one transaction before doing anything external." },
+    { nodes: ["RISK"], text: "A risk check runs before submission; high-risk payments may require 3-D Secure or be blocked." },
+    { nodes: ["EXE", "PSPA", "PSPB", "PSP"], text: "The executor submits to a PSP through an adapter, passing our payment ID as the PSP's idempotency key, and records each attempt." },
+    { nodes: ["WH"], text: "The PSP's webhooks confirm final outcomes asynchronously; the receiver verifies signatures and deduplicates events." },
+    { nodes: ["LED"], text: "Every money movement becomes balanced entries in an append-only ledger — the source of truth for balances." },
+    { nodes: ["OUT", "NOT"], text: "State changes go through a transactional outbox to notify merchants and the order service reliably." },
+    { nodes: ["REC"], text: "Reconciliation jobs compare the ledger with PSP settlement reports and bank statements daily." },
+  ]}
+/>
+
+## API and idempotency
+
+```http
+POST /v1/payments
+Idempotency-Key: 5f1c9c2e-7d1a-4c55-9a0e-0d3a0f6a1b2c
+
+{ "amount": 4999, "currency": "GBP", "customer_id": "cus_42",
+  "payment_method": "pm_tok_visa", "capture": true, "order_id": "ord_981" }
+```
+
+- Amounts are **integers in minor units** with a currency code ([Data encoding and serialization](/cs/data-encoding-and-serialization/)).
+- The idempotency record stores the key, a hash of the request, status and the response. A retry with the same key and body returns the stored response; same key with a different body returns 422; a retry while the first is in progress returns 409 or waits.
+- Pass **our payment ID** to the PSP as its idempotency key, so our own retries can't double-charge either.
+
+## The ledger
+
+A **double-entry ledger** records every movement as balanced debits and credits across accounts; the sum of every transaction is zero, and entries are never updated or deleted — corrections are new entries.
+
+| Transaction | Account | Debit | Credit |
+|---|---|---|---|
+| Capture £49.99 | customer_receivable (PSP) | 4,999 | |
+| | merchant_payable | | 4,850 |
+| | fee_revenue | | 149 |
+| Refund £10 | merchant_payable | 1,000 | |
+| | customer_receivable (PSP) | | 1,000 |
+
+Balances are derived by summing entries (with snapshots for speed). This makes errors detectable — books that don't balance signal a bug — and gives auditors a complete history.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a payment system. What are the core ideas?">
+
+The core problem is correctness under failure rather than scale. First, idempotency end to end: clients send an idempotency key, which we store with the payment in one transaction before calling anything external, and we pass our payment ID to the PSP as its idempotency key, so retries at any layer can't double-charge. Second, an explicit state machine with an Unknown state for timeouts — we resolve it by querying the PSP or waiting for its webhook, never by charging again. Third, a double-entry, append-only ledger as the source of truth, where every movement is balanced debits and credits and corrections are new entries. Around that: verified, deduplicated webhooks, a transactional outbox to notify other services, tokenised card data to stay out of PCI scope, and daily reconciliation against PSP and bank reports to catch anything that slipped through.
+
+<Fragment slot="deeper">
+
+- **What if the PSP call times out?** Mark the attempt Unknown and resolve it by status query or webhook using the same idempotency key.
+- **Why double-entry?** Every movement balances, history is immutable, and discrepancies become detectable.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["PSP", "Payment service provider that connects merchants to card networks."],
+  ["Authorisation and capture", "Reserving funds on a card, then actually collecting them."],
+  ["Idempotency key", "A client-supplied key ensuring a request has effect only once."],
+  ["Double-entry ledger", "Recording every movement as balanced debits and credits."],
+  ["Tokenisation", "Replacing card numbers with tokens so systems never store raw card data."],
+]} />
