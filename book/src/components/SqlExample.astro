@@ -1,0 +1,34 @@
+---
+/**
+ * A worked SQL query the reader can edit and run against the practice dataset.
+ * <SqlExample id="joins/inner" />  — the query lives in src/data/sql/items/*.ts,
+ * its output in src/data/sql/expected.json (regenerated and checked by the tests).
+ */
+import ResultTable from './ResultTable.astro';
+import { sqlItem, expectedFor } from '../data/sql';
+
+interface Props { id: string; title?: string }
+const item = sqlItem(Astro.props.id);
+const expected = expectedFor(item.id);
+const title = Astro.props.title ?? item.title;
+---
+<section class="sql-block sql-example" data-sql="example">
+  <header class="sql-head">
+    <span class="sql-kind">Query</span>
+    <span class="sql-title">{title}</span>
+  </header>
+  <textarea class="sql-editor" spellcheck="false" aria-label={`SQL: ${title}`}>{item.sql}</textarea>
+  <div class="sql-bar" data-pagefind-ignore>
+    <button type="button" class="sql-run" data-run>Run ▸</button>
+    <button type="button" class="sql-ghost" data-reset>Reset</button>
+    <span class="sql-status" aria-live="polite"></span>
+  </div>
+  <div class="sql-out">
+    {expected ? <ResultTable columns={expected.columns} rows={expected.rows} /> : <p class="rt-meta">No stored output.</p>}
+  </div>
+</section>
+
+<script>
+  import { initSql } from '../lib/sql-client';
+  initSql();
+</script>

@@ -1,4 +1,4 @@
-export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi' | 'dsa' | 'lld' | 'beh' | 'cs' | 'dlv';
+export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi' | 'dsa' | 'lld' | 'beh' | 'cs' | 'dlv' | 'sql';
 
 export type ShelfKey = 'lang' | 'cs' | 'backend' | 'infra' | 'data-ai' | 'practice';
 
@@ -132,6 +132,12 @@ export const SUBJECTS: Subject[] = [
     tagline: 'Tests, CI/CD, IaC, releases and on-call.',
     blurb: 'Getting changes to production safely: the testing strategy from unit to contract and property-based tests, TDD, Git workflows, CI/CD pipelines, infrastructure as code with Terraform and CDK, release strategies, SRE practice and incident management.',
     parts: ['Testing', 'Delivery', 'Infrastructure as code', 'Reliability'],
+  },
+  {
+    key: 'sql', name: 'SQL Practice', short: 'SQL', volume: 'XIX', shelf: 'cs',
+    tagline: 'SQL interview patterns, runnable in Postgres.',
+    blurb: 'The SQL round, drilled by pattern on one shared dataset: joins and anti-joins, aggregation and pivots, subqueries, window functions, top-N per group, gaps and islands, sessions, date ranges, cohorts and funnels, recursive queries, and writing fast, correct Postgres. Every query runs in your browser.',
+    parts: ['Foundations', 'Core patterns', 'Window functions', 'Time and ranges', 'Advanced', 'Interview practice'],
   },
 ];
 

@@ -45,6 +45,7 @@
   --beh: #8f3a5a;  --beh-bg: #f2dfe6;
   --cs: #4a4a8f;  --cs-bg: #e2e2f2;
   --dlv: #5e6b1f;  --dlv-bg: #e8ecd5;
+  --sql: #1f6b6b;  --sql-bg: #d9ecea;
 
   /* syntax */
   --sh-foreground: #3a3631;
@@ -104,6 +105,7 @@
   --beh: #7f3f55;  --beh-bg: #e6d4d6;
   --cs: #4a4a7a;  --cs-bg: #d8d8e4;
   --dlv: #5a6326;  --dlv-bg: #dcdcc0;
+  --sql: #2a6060;  --sql-bg: #cfe0d8;
 
   --sh-foreground: #4a3c2c;
   --sh-token-keyword: #8c3b4c;
@@ -161,6 +163,7 @@
   --beh: #e5a0bb;  --beh-bg: #2b1a21;
   --cs: #a8a8e8;  --cs-bg: #1d1d2c;
   --dlv: #c4d27a;  --dlv-bg: #22261a;
+  --sql: #7fd1cc;  --sql-bg: #14262a;
 
   --sh-foreground: #c9c4ba;
   --sh-token-keyword: #d79bb3;
@@ -217,3 +220,4 @@
 [data-subject='beh']  { --subj: var(--beh);  --subj-bg: var(--beh-bg); }
 [data-subject='cs']  { --subj: var(--cs);  --subj-bg: var(--cs-bg); }
 [data-subject='dlv']  { --subj: var(--dlv);  --subj-bg: var(--dlv-bg); }
+[data-subject='sql']  { --subj: var(--sql);  --subj-bg: var(--sql-bg); }

@@ -18,8 +18,10 @@ import Link from '../../components/Link.astro';
 import Requirements from '../../components/Requirements.astro';
 import Estimate from '../../components/Estimate.astro';
 import QuestionBank from '../../components/QuestionBank.astro';
+import SqlExample from '../../components/SqlExample.astro';
+import SqlProblem from '../../components/SqlProblem.astro';
 
-const mdxComponents = { Diagram, Callout, Analogy, InterviewAnswer, KeyTerms, Output, DemoLink, Scenario, Requirements, Estimate, QuestionBank, a: Link };
+const mdxComponents = { Diagram, Callout, Analogy, InterviewAnswer, KeyTerms, Output, DemoLink, Scenario, Requirements, Estimate, QuestionBank, SqlExample, SqlProblem, a: Link };
 
 export async function getStaticPaths() {
   const all = await allChapters();
