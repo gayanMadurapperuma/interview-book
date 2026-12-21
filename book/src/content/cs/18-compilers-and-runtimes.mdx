@@ -1,0 +1,109 @@
+---
+title: Compilers, interpreters and runtimes
+part: Runtimes & data
+order: 18
+level: core
+summary: How source code becomes running machine code — lexing, parsing, ASTs and intermediate representations, ahead-of-time compilation versus interpretation versus JIT, how V8 runs JavaScript with Ignition and TurboFan, garbage collection strategies, WebAssembly, and what transpilers like TypeScript actually do.
+---
+
+Every language runs through some combination of compiling and interpreting. Knowing the pipeline explains why JavaScript gets fast after warm-up, why "monomorphic" code matters, why TypeScript types vanish at runtime, and how Go, Rust, Java and Python differ in start-up time and peak performance.
+
+## The pipeline
+
+<Diagram
+  caption="The stages from source text to execution. Languages differ in which stages run ahead of time and which at runtime."
+  chart={`flowchart LR
+    SRC["Source code"] --> LEX["Lexer<br/>characters → tokens"]
+    LEX --> PAR["Parser<br/>tokens → AST"]
+    PAR --> SEM["Semantic analysis<br/>scopes, types"]
+    SEM --> IR["Intermediate representation<br/>(bytecode, SSA)"]
+    IR --> OPT["Optimiser<br/>inlining, dead code, loops"]
+    OPT --> GEN["Code generation<br/>machine code"]
+    IR --> INT["Interpreter<br/>executes IR directly"]`}
+  steps={[
+    { nodes: ["SRC", "LEX"], text: "The lexer turns characters into tokens: keywords, identifiers, literals, operators." },
+    { nodes: ["PAR"], text: "The parser builds an abstract syntax tree (AST) following the grammar — the structure linters, formatters, bundlers and codemods also operate on." },
+    { nodes: ["SEM"], text: "Semantic analysis resolves names and scopes and, in typed languages, checks types." },
+    { nodes: ["IR", "OPT"], text: "The program is lowered to an intermediate representation that's easier to optimise: inline small functions, remove dead code, hoist loop invariants." },
+    { nodes: ["GEN", "INT"], text: "Then either generate machine code (compilers) or execute the IR directly (interpreters). JITs do both at runtime." },
+  ]}
+/>
+
+## Execution strategies
+
+| Strategy | Examples | Start-up | Peak performance | Notes |
+|---|---|---|---|---|
+| Ahead-of-time (AOT) compiled | C, C++, Rust, Go | fast | high, predictable | single binary; optimises without runtime information |
+| Interpreted | CPython (mostly), Ruby (classic), shell | fast | low | simple, portable |
+| Bytecode + JIT | Java (HotSpot), .NET, JavaScript (V8), PyPy | slower (warm-up) | very high | optimises using runtime profiles; can deoptimise |
+| AOT for managed languages | GraalVM native image, .NET Native AOT | fast | good | smaller memory, faster cold start — popular for serverless |
+
+## How V8 runs JavaScript
+
+<Diagram
+  caption="V8's tiered execution: start interpreting quickly, then compile hot functions with optimisations based on observed types."
+  chart={`flowchart LR
+    JS["JavaScript source"] --> P["Parser → AST"]
+    P --> IG["Ignition<br/>bytecode interpreter<br/>+ type feedback"]
+    IG -- "warm" --> SP["Sparkplug / Maglev<br/>quick compilers"]
+    SP -- "hot" --> TF["TurboFan<br/>optimising compiler"]
+    TF -- "assumption broken:<br/>deoptimise" --> IG`}
+  steps={[
+    { nodes: ["JS", "P", "IG"], text: "V8 parses lazily and starts running bytecode in the Ignition interpreter immediately, collecting **type feedback**: which shapes of objects and types each operation sees." },
+    { nodes: ["SP"], text: "Warm functions are compiled by fast baseline/mid-tier compilers for a quick speed-up." },
+    { nodes: ["TF"], text: "Hot functions go to TurboFan, which speculates on the observed types (this property is always at offset 8; this + is always integer addition) and emits fast machine code." },
+    { nodes: ["IG"], text: "If a speculation fails — a different object shape arrives — V8 **deoptimises** back to bytecode and may re-optimise later." },
+  ]}
+/>
+
+Practical consequences:
+
+- **Hidden classes (shapes)** and **inline caches**: objects created with the same properties in the same order share a shape; property access is fast when a call site sees one shape (monomorphic) and slower with many (megamorphic). Initialise all fields in constructors; avoid `delete` on hot objects.
+- **Warm-up**: benchmarks must run long enough to reach optimised code; serverless cold starts run mostly unoptimised.
+- Keep hot functions type-stable (don't mix numbers and strings through the same parameter).
+- See [What is Node](/node/what-is-node/) and [Garbage collection](/js/garbage-collection/).
+
+## Garbage collection strategies
+
+| Strategy | Idea | Used by |
+|---|---|---|
+| Reference counting | free when count hits zero; can't collect cycles alone | CPython (plus cycle collector), Swift (ARC) |
+| Mark and sweep | trace from roots, free unreachable | most tracing GCs |
+| Generational | most objects die young; collect the young generation often and cheaply | V8 (Scavenger + Mark-Compact), JVM, .NET |
+| Concurrent / incremental | do marking alongside the program to shorten pauses | V8 Orinoco, Go, JVM G1/ZGC |
+| No GC (ownership) | compile-time ownership and borrowing | Rust |
+
+GC trades throughput, pause time and memory overhead. Pauses show up as **tail latency**; high allocation rates mean more frequent collections.
+
+## Transpilers and TypeScript
+
+A **transpiler** compiles one high-level language to another. TypeScript's compiler (or esbuild/swc, which strip types without checking) **erases types** and emits JavaScript — types never exist at runtime, so validate external input with a runtime schema (Zod, Valibot) ([TypeScript backend patterns](/ts/backend-patterns/)). Node can now run TypeScript directly by stripping type annotations. Bundlers (esbuild, Rollup, webpack) parse to ASTs to tree-shake and minify.
+
+## WebAssembly
+
+A portable, sandboxed bytecode format that runs at near-native speed in browsers and runtimes (Node, Wasmtime, Cloudflare Workers). Compile Rust, C/C++ or Go to Wasm for CPU-heavy work (image processing, parsers) or for safe plugin systems. WASI gives it system interfaces outside the browser.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does JavaScript get fast if it's an interpreted language?">
+
+Modern engines like V8 aren't just interpreters. V8 parses the source to an AST, compiles it to bytecode, and starts executing in its Ignition interpreter right away while collecting type feedback — which object shapes and types each operation actually sees. Functions that get hot are compiled by faster tiers and eventually by TurboFan, an optimising JIT that speculates based on that feedback — for example that a property is always at the same offset or that an addition is always on small integers — and generates efficient machine code. If an assumption breaks, it deoptimises back to bytecode. So JavaScript has a warm-up period, and code that keeps object shapes and types consistent stays on the fast path. Combined with a generational, mostly concurrent garbage collector, that's how it reaches performance close to statically compiled languages for many workloads.
+
+<Fragment slot="deeper">
+
+- **What's deoptimisation?** Discarding optimised code when its speculative assumptions no longer hold.
+- **Do TypeScript types help V8?** Not directly — they're erased; but type-consistent code they encourage helps.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["AST", "Abstract syntax tree: the structured representation of parsed code."],
+  ["Bytecode", "A compact intermediate instruction format executed by a virtual machine."],
+  ["JIT compilation", "Compiling code to machine code at runtime, using profiling information."],
+  ["Deoptimisation", "Falling back from optimised code when assumptions fail."],
+  ["Hidden class", "V8's internal shape describing an object's property layout."],
+  ["Generational GC", "Collecting young objects frequently and old objects rarely."],
+]} />

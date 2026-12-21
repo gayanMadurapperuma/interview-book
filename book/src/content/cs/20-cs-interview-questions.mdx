@@ -1,0 +1,61 @@
+---
+title: CS fundamentals interview questions
+part: Runtimes & data
+order: 20
+level: core
+summary: A rapid-fire review of the computer science fundamentals questions asked in backend interviews — operating systems, concurrency, networking and runtimes — with short model answers and links to the chapter that goes deeper.
+---
+
+Backend interviews increasingly include a fundamentals round or weave these questions into system design. Short, precise answers signal depth; use this chapter as a final review. Each answer links to the chapter with the full story.
+
+## Operating systems
+
+| Question | Short answer | Deeper |
+|---|---|---|
+| Process vs thread? | A process has its own address space and resources; threads share a process's memory and file descriptors but have their own stacks. | [Read](/cs/processes-and-threads/) |
+| What's a system call? | A controlled transition into the kernel to request a privileged service such as I/O or memory mapping. | [Read](/cs/processes-and-threads/) |
+| What's a context switch and why is it expensive? | Saving one thread's state and restoring another's; the bigger cost is cold CPU caches and TLB. | [Read](/cs/cpu-scheduling/) |
+| What is virtual memory? | Per-process address spaces mapped to physical pages by page tables — isolation, lazy allocation, sharing and swapping. | [Read](/cs/memory-and-virtual-memory/) |
+| Why is a container OOMKilled? | Its memory use exceeded the cgroup limit, so the kernel's OOM killer sent SIGKILL (exit 137). | [Read](/cs/containers-under-the-hood/) |
+| Does write() make data durable? | No — it reaches the page cache; fsync forces it to durable storage. | [Read](/cs/file-systems-and-storage/) |
+| Why can CPU limits cause latency spikes? | CFS quota is used early in each period by many threads, then the container is throttled until the next. | [Read](/cs/cpu-scheduling/) |
+
+## Concurrency
+
+| Question | Short answer | Deeper |
+|---|---|---|
+| Concurrency vs parallelism? | Interleaving progress on many tasks vs executing them at the same instant on multiple cores. | [Read](/cs/concurrency-and-parallelism/) |
+| What's a race condition? | Correctness depending on timing of concurrent operations, like two read-modify-writes losing an update. | [Read](/cs/concurrency-and-parallelism/) |
+| Mutex vs semaphore? | A mutex allows one owner; a semaphore allows up to N holders and is used to limit concurrency. | [Read](/cs/locks-and-synchronization/) |
+| Four conditions for deadlock? | Mutual exclusion, hold and wait, no preemption, circular wait — break one, e.g. with lock ordering. | [Read](/cs/deadlocks-and-liveness/) |
+| What's compare-and-swap? | An atomic instruction that writes a new value only if the current value matches the expected one. | [Read](/cs/memory-models-and-atomics/) |
+| How does Node handle concurrency without threads for JS? | An event loop over non-blocking sockets with epoll/kqueue, plus a thread pool for blocking work. | [Read](/cs/io-models/) |
+| Node vs Go concurrency? | Single JS thread with explicit async vs cheap goroutines scheduled across all cores. | [Read](/cs/concurrency-models/) |
+
+## Networking
+
+| Question | Short answer | Deeper |
+|---|---|---|
+| Layer 4 vs layer 7 load balancer? | L4 forwards TCP/UDP by IP and port; L7 understands HTTP and routes by path, headers and cookies. | [Read](/cs/networking-fundamentals/) |
+| TCP vs UDP? | TCP: connection, reliable, ordered, flow and congestion control. UDP: datagrams, no guarantees, low overhead. | [Read](/cs/tcp-and-udp/) |
+| What's TIME_WAIT? | A state after closing that keeps the connection identity for ~60 s; many short connections can exhaust ports. | [Read](/cs/tcp-and-udp/) |
+| How does DNS resolution work? | Stub → recursive resolver → root → TLD → authoritative; answers cached by TTL. | [Read](/cs/dns/) |
+| What does TLS provide? | Confidentiality, integrity and server authentication via certificates; TLS 1.3 handshake is one round trip. | [Read](/cs/tls-and-certificates/) |
+| HTTP/2 vs HTTP/3? | Both multiplex streams; HTTP/3 uses QUIC over UDP, removing TCP head-of-line blocking and speeding handshakes. | [Read](/cs/http-evolution/) |
+| What happens when you type a URL? | Caches, DNS, TCP+TLS to a CDN edge, load balancer, gateway, service, cache/DB, and back. | [Read](/cs/life-of-a-request/) |
+
+## Runtimes and data
+
+| Question | Short answer | Deeper |
+|---|---|---|
+| Compiled vs interpreted vs JIT? | AOT compiles before running; interpreters execute IR; JITs compile hot code at runtime using profiles. | [Read](/cs/compilers-and-runtimes/) |
+| Why is 0.1 + 0.2 not 0.3? | Binary floating point can't represent those decimals exactly; use integers or decimals for money. | [Read](/cs/data-encoding-and-serialization/) |
+| Why send 64-bit IDs as strings in JSON? | JS numbers are exact only up to 2⁵³ − 1. | [Read](/cs/data-encoding-and-serialization/) |
+| UTF-8 in one sentence? | A variable-width encoding of Unicode code points in 1–4 bytes, ASCII-compatible. | [Read](/cs/data-encoding-and-serialization/) |
+| Protobuf vs JSON? | Binary, schema-required, compact and fast vs text, self-describing and universal. | [Read](/cs/data-encoding-and-serialization/) |
+
+## How to study these
+
+1. Read each chapter's "Explaining it in an interview" answer aloud; time yourself to 60–90 seconds.
+2. For each question above, give the one-line answer, then the follow-up a curious interviewer would ask.
+3. Connect fundamentals to systems you've built: "our pods were throttled", "we exhausted the connection pool", "a certificate expired" — real stories beat textbook answers.

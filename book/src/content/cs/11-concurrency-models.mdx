@@ -1,0 +1,102 @@
+---
+title: Concurrency models compared
+part: Concurrency
+order: 11
+level: advanced
+summary: The main ways languages and runtimes structure concurrent programs — OS threads with shared memory, event loops with async/await, green threads and virtual threads, goroutines and channels (CSP), and actors — how each handles I/O, CPU work and failures, and how to choose.
+---
+
+Every language picks a **concurrency model**: a way to express many things happening at once, plus a runtime that maps it onto OS threads and cores. Knowing the main models helps you compare Node with Go, Java or Erlang in interviews — and choose the right tool for a service.
+
+## The models
+
+<Diagram
+  caption="Five concurrency models, from shared-memory threads to isolated actors."
+  chart={`flowchart LR
+    TH["OS threads +<br/>shared memory<br/>(Java classic, C++)"] --> EV["Event loop +<br/>async/await<br/>(Node, Python asyncio)"]
+    EV --> VT["Green / virtual threads<br/>(Java 21+, Kotlin coroutines)"]
+    VT --> CSP["Goroutines + channels<br/>CSP (Go)"]
+    CSP --> ACT["Actors<br/>(Erlang/Elixir, Akka)"]`}
+  steps={[
+    { nodes: ["TH"], text: "**OS threads**: preemptive, parallel, share memory protected by locks. Powerful, but each thread is expensive and races are easy." },
+    { nodes: ["EV"], text: "**Event loop**: one thread, cooperative switching at await points. Cheap concurrency for I/O; CPU work blocks everything." },
+    { nodes: ["VT"], text: "**Virtual threads**: blocking-style code; the runtime parks the lightweight thread on I/O and runs another on the same OS thread." },
+    { nodes: ["CSP"], text: "**CSP**: cheap goroutines scheduled across all cores, communicating over channels — 'share memory by communicating'." },
+    { nodes: ["ACT"], text: "**Actors**: isolated processes with mailboxes, no shared memory, supervised restarts on failure." },
+  ]}
+/>
+
+| Model | Parallel? | Cost per task | Shared memory | Typical pitfalls |
+|---|---|---|---|---|
+| OS threads | yes | high (MB stacks, kernel scheduling) | yes, with locks | races, deadlocks, thread exhaustion |
+| Event loop (Node) | no (one JS thread) | tiny (a promise/closure) | yes, but no data races | blocking the loop, logical races across awaits |
+| Virtual threads | yes | small | yes, with locks | pinning on synchronized blocks, same races as threads |
+| Goroutines + channels | yes | small (KB stacks, grow on demand) | allowed, discouraged | goroutine leaks, channel deadlocks |
+| Actors | yes | small | no | mailbox overload, complex message protocols |
+
+## Event loop and async/await
+
+- Concurrency is **explicit**: functions that do I/O are `async`; switches happen only at `await`.
+- Great for I/O-heavy services (APIs, proxies, real-time connections); one process handles thousands of connections.
+- **Function colouring**: async spreads up the call stack.
+- CPU-heavy work needs worker threads or separate processes; parallelism comes from running several processes (cluster, multiple pods).
+- See [Promises](/js/promises/), [async/await](/js/async-await/), [I/O models](/cs/io-models/).
+
+## Green threads and virtual threads
+
+The runtime multiplexes many lightweight threads onto a few OS threads (M:N scheduling). Code looks blocking (`socket.read()`), but the runtime parks the virtual thread and runs another. Java 21's virtual threads let thread-per-request servers scale like event loops without rewriting to async. Kotlin coroutines and C#'s async are related approaches.
+
+## CSP: goroutines and channels
+
+Go's model (from Hoare's Communicating Sequential Processes):
+
+```go
+jobs := make(chan Job, 100)
+results := make(chan Result)
+for w := 0; w < 8; w++ {
+    go func() { for j := range jobs { results <- process(j) } }()
+}
+```
+
+Goroutines are cheap (thousands to millions), scheduled across all cores by Go's runtime, and blocking I/O parks only the goroutine. Channels carry data between them; `select` waits on several. "Don't communicate by sharing memory; share memory by communicating."
+
+## Actors
+
+Each actor has private state and a **mailbox**; it processes one message at a time, can send messages, create actors, and change its behaviour. No locks needed — an actor's state is touched by one message handler at a time. Erlang/Elixir add **supervision trees**: crashed actors are restarted by supervisors ("let it crash"), giving remarkable fault tolerance (telecom switches, WhatsApp's early backend). Akka (JVM), Orleans (.NET) and Cloudflare Durable Objects use the model; at system scale, per-entity ownership (a Kafka partition, a document session server) is actor-like.
+
+## Choosing
+
+| Workload | Good fits |
+|---|---|
+| I/O-heavy APIs, websockets, proxies | Node event loop, Go, Java virtual threads |
+| CPU-heavy parallel computation | threads/goroutines across cores, worker pools, separate processes |
+| Many independent stateful entities (sessions, devices, game rooms) | actors, or per-key ownership |
+| Pipelines and fan-out/fan-in | channels, streams, queues |
+| Very high fault tolerance | Erlang/Elixir supervision |
+
+In practice, service architecture matters as much as language: stateless processes behind a load balancer, queues between stages, and the database handling atomicity.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does Node's concurrency model compare with Go's?">
+
+Node runs JavaScript on a single thread with an event loop: I/O is non-blocking, functions explicitly await, and the runtime switches between tasks only at await points. That makes concurrency cheap and avoids data races, but CPU-heavy work blocks every request, so parallelism comes from worker threads or running multiple processes. Go uses goroutines — very cheap, runtime-scheduled threads with growable stacks — multiplexed across all CPU cores, so you write blocking-style code and the runtime parks goroutines on I/O, and CPU work runs in parallel automatically. Goroutines communicate through channels, though shared memory with mutexes is also available, so data races are possible and Go provides a race detector. For I/O-heavy APIs both work well; for CPU-heavy or highly parallel services, Go's model is more natural.
+
+<Fragment slot="deeper">
+
+- **What are virtual threads?** Lightweight runtime-managed threads that let blocking code scale like async code.
+- **Why actors?** Isolated state and message passing remove locks; supervision handles failures.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Event loop", "A single thread processing events and callbacks as I/O completes."],
+  ["Virtual thread", "A lightweight thread scheduled by the runtime rather than the OS."],
+  ["CSP", "Communicating sequential processes: concurrent tasks communicating over channels."],
+  ["Actor", "An isolated unit of state that processes messages one at a time."],
+  ["Function colouring", "Async functions requiring their callers to be async too."],
+  ["Supervision tree", "A hierarchy of supervisors restarting failed actors."],
+]} />

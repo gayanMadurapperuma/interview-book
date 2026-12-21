@@ -1,0 +1,93 @@
+---
+title: CPU scheduling and context switches
+part: Operating systems
+order: 2
+level: core
+summary: How the kernel shares CPU cores among threads — preemption and time slices, context switch costs, scheduling algorithms from round robin to Linux's fair scheduler, priorities and nice, CPU-bound versus I/O-bound work, and CPU limits and throttling in containers.
+---
+
+A machine with 8 cores might run thousands of threads. The **scheduler** decides which thread runs on which core and for how long. Its behaviour explains latency spikes, why too many threads hurt, and why a container with a CPU limit can be slow even when the node looks idle.
+
+## Preemption and time slices
+
+Modern kernels are **preemptive**: a timer interrupt lets the kernel pause a running thread after its time slice (a few milliseconds) and run another. Threads also give up the CPU voluntarily when they block on I/O, a lock or a sleep.
+
+## Context switches
+
+Switching from one thread to another means saving registers and stack pointer, loading the next thread's, and — between processes — switching address spaces. The direct cost is microseconds; the bigger cost is indirect: **CPU caches and TLB entries** warmed for the previous thread are now cold.
+
+<Diagram
+  caption="Two threads sharing one core. Each switch saves one thread's state and restores the other's; caches lose their warm data."
+  chart={`flowchart LR
+    A1["Thread A runs<br/>(time slice)"] --> SW1["Context switch<br/>save A, load B"]
+    SW1 --> B1["Thread B runs<br/>cold caches"]
+    B1 --> BL["B blocks on I/O"]
+    BL --> SW2["Context switch<br/>save B, load A"]
+    SW2 --> A2["Thread A resumes"]`}
+  steps={[
+    { nodes: ["A1"], text: "Thread A runs until its time slice expires or it blocks." },
+    { nodes: ["SW1", "B1"], text: "The kernel saves A's registers and restores B's. B's data probably isn't in the CPU caches any more, so it runs slowly at first." },
+    { nodes: ["BL", "SW2", "A2"], text: "When B blocks on I/O, the scheduler switches back. Thousands of switches per second per core are normal; hundreds of thousands mean too many runnable threads." },
+  ]}
+/>
+
+This is the core argument for **event loops** and async I/O: a few threads handling many connections avoid the switching and memory overhead of one thread per connection (each thread stack also costs memory, often 1–8 MB reserved).
+
+## Scheduling algorithms
+
+| Algorithm | Idea | Trade-off |
+|---|---|---|
+| First-come, first-served | run to completion in order | long jobs block short ones (convoy effect) |
+| Shortest job first | run the shortest next | optimal average wait, needs to know lengths; can starve long jobs |
+| Round robin | each thread gets a time slice in turn | fair, responsive; overhead with tiny slices |
+| Priority scheduling | highest priority first | starvation unless priorities age |
+| Multilevel feedback queue | demote CPU hogs, favour interactive threads | adaptive; classic in desktop OSes |
+| **Linux CFS / EEVDF** | track each thread's virtual runtime; run the one that has had the least, weighted by priority | fair share with good latency |
+
+Linux's Completely Fair Scheduler (succeeded by EEVDF in recent kernels) gives each runnable thread a fair share of CPU weighted by its **nice** value (−20 highest to 19 lowest priority). Real-time policies (`SCHED_FIFO`) exist for latency-critical work.
+
+## CPU-bound vs I/O-bound
+
+- **I/O-bound** work spends most time blocked; more concurrency (threads, async) increases throughput until the I/O resource saturates.
+- **CPU-bound** work keeps a core busy; more threads than cores only adds switching. Size CPU pools to the number of cores.
+- In Node, CPU-bound work on the main thread blocks the event loop for everyone — offload to [worker threads](/node/scaling-cluster-workers/) (see [Event loop and CPU](/scn/event-loop-and-cpu/)).
+
+## Load average and run queues
+
+Linux **load average** counts threads running or waiting to run (and those in uninterruptible I/O wait), averaged over 1, 5 and 15 minutes. Load consistently above the number of cores means threads are queuing for CPU — latency rises even before CPU shows 100%.
+
+## CPU limits in containers
+
+Kubernetes CPU **limits** use the CFS bandwidth controller: a container with `limits.cpu: 1` gets 100 ms of CPU per 100 ms period across all its threads. A multi-threaded process can burn its quota in 25 ms on four cores and then be **throttled** for the remaining 75 ms — causing latency spikes while node CPU looks low.
+
+- Watch `container_cpu_cfs_throttled_periods_total`.
+- Many teams set CPU **requests** (for scheduling and fair share) but no CPU limits for latency-sensitive services, or set limits generously.
+- Make runtimes aware of their CPU quota (Node's thread pool, Go's `GOMAXPROCS`, JVM container awareness). See [Scaling and reliability](/k8s/scaling-and-reliability/).
+
+## Affinity and NUMA (briefly)
+
+Keeping a thread on the same core preserves warm caches (CPU affinity). On multi-socket servers, memory attached to the other socket is slower (NUMA) — databases and high-performance services pin threads and memory accordingly.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why can adding more threads make a service slower?">
+
+Beyond the number of cores, extra threads don't add CPU capacity — they just compete for it. The scheduler time-slices them, and each context switch costs saved and restored state plus, more importantly, cold CPU caches for the thread that resumes. Each thread also reserves stack memory, and more threads mean more lock contention on shared data. For CPU-bound work, the best pool size is about the number of cores. For I/O-bound work, more concurrency helps until the I/O resource saturates, which is why event loops or async I/O — a few threads handling many connections — scale better than one thread per connection. In containers there's another trap: many threads can exhaust a CPU limit early in each period and get throttled.
+
+<Fragment slot="deeper">
+
+- **What does load average measure?** Threads running or waiting for CPU (and in uninterruptible I/O on Linux).
+- **Why do CPU limits cause latency spikes?** Quota is used up early in the period, then the container is paused until the next.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Preemption", "The kernel interrupting a running thread to schedule another."],
+  ["Context switch", "Saving one thread's state and restoring another's on a CPU."],
+  ["Time slice", "How long a thread runs before it may be preempted."],
+  ["Load average", "Average number of runnable (and uninterruptible) threads over time."],
+  ["CPU throttling", "Pausing a container that has used its CPU quota for the period."],
+]} />

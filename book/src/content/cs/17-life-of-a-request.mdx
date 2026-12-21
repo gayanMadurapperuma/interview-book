@@ -1,0 +1,97 @@
+---
+title: The life of a request
+part: Networking
+order: 17
+level: core
+summary: The classic "what happens when you type a URL and press Enter" question answered end to end for a modern backend — browser cache, DNS, TCP and TLS, CDN, load balancer, ingress, service, database and back — with the latency at each hop and where things fail.
+---
+
+"What happens when you type a URL into the browser and press Enter?" is asked from new-graduate to staff interviews because it can go as deep as you like. The best answers walk the path in order, name the latency and failure points at each hop, and tailor depth to the role — for a backend engineer, the server side matters most.
+
+## The path
+
+<Diagram
+  caption="A request from browser to database and back, through a typical cloud architecture."
+  chart={`flowchart LR
+    B["Browser<br/>URL parse, caches,<br/>HSTS"] --> D["DNS<br/>resolve to CDN"]
+    D --> CDN["CDN edge<br/>TLS, cache, WAF"]
+    CDN --> LB["Load balancer<br/>(region)"]
+    LB --> IN["Ingress / gateway<br/>auth, routing, limits"]
+    IN --> SVC["Service pod<br/>Node.js handler"]
+    SVC --> CA[("Cache<br/>Redis")]
+    SVC --> DB[("Database<br/>Postgres")]
+    SVC --> RESP["Response<br/>back the same way"]`}
+  steps={[
+    { nodes: ["B"], text: "The browser parses the URL, checks HSTS (force HTTPS), its HTTP cache and service worker, and its own DNS and connection caches." },
+    { nodes: ["D"], text: "DNS resolves the hostname — often a CNAME to a CDN that returns the nearest edge via anycast or geo routing." },
+    { nodes: ["CDN"], text: "TCP and TLS terminate at the nearby edge (short round trips). The CDN serves cached content, applies WAF and bot rules, and forwards misses to the origin over warm, pooled connections." },
+    { nodes: ["LB", "IN"], text: "The regional load balancer picks a healthy target; the ingress or API gateway authenticates, rate-limits and routes by path to a service." },
+    { nodes: ["SVC", "CA", "DB"], text: "The service handler validates input, checks the cache, queries the database through a connection pool, and may call other services." },
+    { nodes: ["RESP"], text: "The response flows back, possibly cached at the CDN; the browser parses HTML, discovers CSS, JS and images, and fetches them — often in parallel over HTTP/2 or HTTP/3." },
+  ]}
+/>
+
+## Step by step with latencies
+
+| Step | What happens | Typical cost (orders of magnitude) |
+|---|---|---|
+| URL handling | parse, HSTS upgrade, check caches | under 1 ms; a cache hit ends here |
+| DNS | stub → recursive → (cached) answer | 0 ms cached, 20–100 ms cold ([DNS](/cs/dns/)) |
+| TCP handshake | SYN, SYN-ACK, ACK to the edge | 1 RTT (10–30 ms to a nearby edge) ([TCP and UDP](/cs/tcp-and-udp/)) |
+| TLS handshake | TLS 1.3 | 1 RTT ([TLS and certificates](/cs/tls-and-certificates/)) |
+| CDN | cache hit returns immediately; miss goes to origin | hit: ~ms; miss: + origin RTT |
+| Load balancer + ingress | route, auth, rate limit | 1–5 ms |
+| Application | parse, validate, business logic | 1–20 ms |
+| Cache / database | Redis ~0.5 ms; indexed DB query 1–10 ms; slow query 100 ms+ | varies |
+| Response transfer | slow start limits first ~14 KB per RTT | 1+ RTT |
+| Rendering | HTML parse, CSS, JS, images | 100s of ms on the client |
+
+With HTTP/3, TCP and TLS collapse into one round trip; with connection reuse, they disappear entirely for later requests.
+
+## Inside the server
+
+On the backend, go deeper:
+
+1. **Kernel**: the packet arrives at the NIC, the kernel's TCP stack delivers bytes to the socket; epoll wakes Node's event loop ([I/O models](/cs/io-models/)).
+2. **HTTP parsing**: the server parses the request line and headers (Node's llhttp), and your framework runs middleware: request ID, logging, auth, body parsing, validation.
+3. **Handler**: business logic; awaits for cache, database and downstream calls — each with a **timeout** and ideally running in parallel where independent.
+4. **Database**: a connection from the pool; the query planner picks an index; rows are read from the buffer cache or disk ([EXPLAIN and query plans](/db/explain/)).
+5. **Serialise and respond**: JSON stringify, compression, headers (cache-control, ETag), write to the socket; access log and metrics recorded; trace spans closed.
+
+## Where it fails
+
+| Hop | Typical failures |
+|---|---|
+| DNS | expired domain, wrong records, resolver throttling, stale caches after a change |
+| TLS | expired certificate, incomplete chain, clock skew |
+| CDN / edge | misconfigured cache keys (serving private data), origin timeouts, WAF false positives |
+| Load balancer | no healthy targets, idle timeout mismatches causing resets, uneven HTTP/2 balancing |
+| Service | event loop blocked, memory leak and OOM, crash loops, thread pool saturation |
+| Downstream | timeouts without limits causing cascading failure; retries amplifying load |
+| Database | connection pool exhausted, lock contention, missing index, replica lag |
+
+Observability ties it together: a **trace ID** propagated through every hop lets you see where the time went ([Observability and incident response](/scn/observability-and-incident-response/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What happens when you type a URL into a browser and press Enter?">
+
+The browser parses the URL, applies HSTS to force HTTPS, and checks its caches. If it needs the network, it resolves the hostname through DNS — usually to a CDN edge near the user. It opens a TCP connection and does a TLS 1.3 handshake, about two round trips — or one with HTTP/3 over QUIC. The CDN may answer from cache; otherwise it forwards over a warm connection to the origin region, where a load balancer picks a healthy instance and an API gateway or ingress handles authentication, rate limiting and routing. In the service, the event loop picks up the request, middleware runs, and the handler checks a cache and queries the database through a connection pool, each call with a timeout. The response returns the same way, possibly cached at the edge, and the browser parses the HTML and fetches its sub-resources in parallel. At each hop I'd watch for the typical failures — DNS and certificate issues, load balancer timeouts, pool exhaustion — and use trace IDs to see where latency goes.
+
+<Fragment slot="deeper">
+
+- **How would you make it faster?** CDN caching, connection reuse, HTTP/3, fewer round trips, smaller first responses, caching and indexes on the server.
+- **Where is most latency usually?** Network round trips for distant users; database and downstream calls on the server.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["HSTS", "A header telling browsers to always use HTTPS for a site."],
+  ["CDN edge", "A server near users that terminates connections and caches content."],
+  ["Round trip time (RTT)", "Time for a packet to go to a destination and back."],
+  ["Connection reuse", "Sending many requests over an existing connection to skip handshakes."],
+  ["Trace ID", "An identifier propagated through all hops of one request."],
+]} />

@@ -1,0 +1,105 @@
+---
+title: I/O models — blocking, non-blocking and event loops
+part: Operating systems
+order: 5
+level: core
+summary: The five classic I/O models, thread-per-connection versus event-driven servers, select, poll, epoll and kqueue, readiness versus completion (io_uring, IOCP), the C10K problem, and how libuv and Node.js build on them.
+---
+
+How a server waits for I/O determines how many connections it can handle and how much memory it needs. Node.js, Nginx, Redis and Netty are built on the same idea: **don't block a thread per connection; let the kernel tell you which sockets are ready.**
+
+<Analogy>
+  A restaurant. Thread-per-connection is one waiter per table who stands there until the diners decide — simple, but you need as many waiters as tables. An event loop is one waiter who takes orders from whichever tables raise their hand, never standing idle.
+</Analogy>
+
+## The I/O models
+
+| Model | How it waits | Example |
+|---|---|---|
+| Blocking | the thread sleeps in `read()` until data arrives | classic thread-per-connection servers |
+| Non-blocking | `read()` returns "would block" immediately; the caller retries | rarely used alone (busy polling) |
+| I/O multiplexing (readiness) | one call waits on **many** sockets and reports which are ready | `select`, `poll`, `epoll`, `kqueue` — Node, Nginx, Redis |
+| Signal-driven | kernel sends a signal when ready | uncommon |
+| Asynchronous (completion) | submit the operation; get notified when it **completes** | Windows IOCP, Linux `io_uring` |
+
+## Thread-per-connection vs event-driven
+
+<Diagram
+  caption="Two server designs handling 10,000 mostly idle connections."
+  chart={`flowchart LR
+    subgraph TPC["Thread per connection"]
+      direction TB
+      C1["10k connections"] --> TH["10k threads<br/>mostly blocked in read()"]
+      TH --> COST["~10 GB of stack reservations,<br/>scheduler overhead"]
+    end
+    subgraph EVT["Event loop"]
+      direction TB
+      C2["10k connections<br/>non-blocking sockets"] --> EP["epoll_wait()<br/>returns ready sockets"]
+      EP --> LOOP["1 thread handles<br/>ready events, loops"]
+    end
+    TPC ~~~ EVT`}
+  steps={[
+    { nodes: ["C1", "TH", "COST"], text: "Thread-per-connection is simple to write — sequential code that blocks — but each thread costs stack memory and scheduler time, even while idle." },
+    { nodes: ["C2", "EP"], text: "With non-blocking sockets registered in epoll, one system call waits on all of them and returns only those with data." },
+    { nodes: ["LOOP"], text: "One thread processes ready events and goes back to waiting. It scales to tens of thousands of connections — but any CPU-heavy handler blocks everyone." },
+  ]}
+/>
+
+The **C10K problem** (handling 10,000 concurrent connections, coined around 1999) drove this shift. Modern languages blur the line: Go's goroutines and Java's virtual threads give blocking-style code that runs on an event-driven runtime underneath.
+
+## select, poll, epoll, kqueue
+
+- **`select`/`poll`**: pass the full list of descriptors on every call; the kernel scans them all — O(n) per call.
+- **`epoll`** (Linux) / **`kqueue`** (BSD, macOS): register descriptors once; each wait returns only the ready ones — O(ready). This is what makes 100k connections per process feasible.
+- **Level-triggered** (notify while data is available) vs **edge-triggered** (notify only on change — must drain the socket completely).
+
+## Readiness vs completion
+
+`epoll` says "this socket is **ready** — now call `read`". Regular files are always "ready" under readiness APIs even when the disk is slow, which is why libuv runs file system operations on a **thread pool**. **Completion** APIs — `io_uring` on Linux, IOCP on Windows — accept operations (reads, writes, accepts, even file I/O) into a submission queue and report results in a completion queue, avoiding a system call per operation and handling files asynchronously.
+
+## How Node.js uses this
+
+<Diagram
+  caption="libuv combines an epoll/kqueue event loop for network I/O with a thread pool for operations that can't be done asynchronously."
+  chart={`flowchart LR
+    JS["Your JavaScript<br/>(main thread)"] --> UV["libuv event loop"]
+    UV --> EPL["epoll / kqueue / IOCP<br/>sockets, pipes, timers"]
+    UV --> TP["Thread pool (4)<br/>fs, dns.lookup, crypto, zlib"]
+    EPL -- "ready events" --> UV
+    TP -- "completed work" --> UV
+    UV -- "callbacks, promise resolutions" --> JS`}
+/>
+
+- Network sockets: non-blocking + epoll on the main thread.
+- File system, `dns.lookup`, `crypto.pbkdf2`, `zlib`: thread pool (`UV_THREADPOOL_SIZE`, default 4) — a saturation point under load ([libuv and the thread pool](/node/libuv-thread-pool/)).
+- The [event loop phases](/node/event-loop-phases/) decide the order callbacks run.
+- Everything you run in a callback blocks the loop until it returns — [Non-blocking I/O](/node/non-blocking-io/).
+
+## Backpressure
+
+Non-blocking writes can accept data faster than the network sends it; without **backpressure**, buffers grow until memory runs out. Node streams signal it via `write()` returning `false` and the `drain` event ([Streams and backpressure](/node/streams-and-backpressure/)); TCP itself signals it with its receive window ([TCP and UDP](/cs/tcp-and-udp/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How can a single-threaded Node.js process handle thousands of concurrent connections?">
+
+Because most connections are idle most of the time, waiting on the network. Node puts every socket in non-blocking mode and registers it with the kernel's readiness mechanism — epoll on Linux, kqueue on macOS. The event loop makes one system call that sleeps until any socket has data or can be written, gets back only the ready ones, runs their callbacks, and repeats. So one thread serves many connections without a thread or stack per connection. Work that can't be done this way — file system calls, DNS lookups, some crypto — runs on libuv's small thread pool and reports back to the loop. The catch is that JavaScript handlers must be quick: any CPU-heavy callback blocks every connection, so heavy work goes to worker threads or separate services.
+
+<Fragment slot="deeper">
+
+- **epoll vs select?** epoll registers descriptors once and returns only ready ones; select scans all each call.
+- **What's io_uring?** A Linux completion-based async I/O interface with shared submission and completion queues.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Blocking I/O", "The calling thread sleeps until the operation completes."],
+  ["I/O multiplexing", "Waiting on many descriptors with one call."],
+  ["epoll / kqueue", "Scalable readiness notification APIs on Linux / BSD and macOS."],
+  ["io_uring", "Linux's completion-based asynchronous I/O interface."],
+  ["C10K problem", "The challenge of serving 10,000 concurrent connections on one server."],
+  ["Backpressure", "Slowing producers when consumers can't keep up."],
+]} />

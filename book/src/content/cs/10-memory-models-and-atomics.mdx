@@ -1,0 +1,123 @@
+---
+title: Memory models, atomics and lock-free programming
+part: Concurrency
+order: 10
+level: advanced
+summary: Why CPUs and compilers reorder memory operations, cache coherence, happens-before and memory models, atomic operations and compare-and-swap, the ABA problem, lock-free versus wait-free, false sharing, and SharedArrayBuffer with Atomics in JavaScript.
+---
+
+On a multi-core machine, threads don't see a single, instantly updated memory. Each core has caches and store buffers, and compilers and CPUs **reorder** operations for speed. A **memory model** defines which reorderings are allowed and what synchronisation guarantees visibility. It's advanced material, but it explains why "just use a flag" breaks, and how lock-free structures work.
+
+## Why reordering happens
+
+- **Compilers** reorder, cache values in registers, or remove "redundant" reads.
+- **CPUs** execute out of order and buffer stores; another core may see your writes in a different order than you made them (especially on ARM; x86 is stricter but still reorders stores after loads).
+- **Caches** are kept coherent by protocols (MESI), but coherence is per memory location — ordering across locations needs barriers.
+
+```text
+// Thread 1                 // Thread 2
+data = 42                   while (!ready) {}
+ready = true                print(data)     // may print 0 without proper synchronisation!
+```
+
+Without synchronisation, Thread 2 may see `ready = true` before `data = 42` — or never see `ready` change at all if the compiler hoists the read out of the loop.
+
+## Happens-before
+
+A memory model defines a **happens-before** relation: if write W happens-before read R, R sees W (or something later). Synchronisation creates these edges:
+
+- Unlocking a mutex happens-before the next lock of the same mutex.
+- A release store on an atomic happens-before an acquire load that reads it.
+- Starting a thread happens-before its first action; its last action happens-before `join` returns.
+
+<Diagram
+  caption="Release and acquire create a happens-before edge: everything Thread 1 wrote before the release is visible to Thread 2 after the acquire."
+  chart={`flowchart LR
+    subgraph T1["Thread 1"]
+      direction TB
+      W1["data = 42"] --> REL["ready.store(true, release)"]
+    end
+    subgraph T2["Thread 2"]
+      direction TB
+      ACQ["ready.load(acquire) == true"] --> R1["read data → 42"]
+    end
+    REL -- "synchronises-with" --> ACQ`}
+  steps={[
+    { nodes: ["W1", "REL"], text: "Thread 1 writes the data, then publishes the flag with release semantics — no earlier write may be moved after it." },
+    { nodes: ["ACQ"], text: "Thread 2 reads the flag with acquire semantics — no later read may be moved before it." },
+    { nodes: ["R1"], text: "If Thread 2 sees the flag, it's guaranteed to see the data. This is how locks work internally." },
+  ]}
+/>
+
+Languages specify this: Java's memory model (`volatile`, `synchronized`), C++ `std::atomic` with memory orders, Go's memory model (channels and `sync`), and JavaScript's for `SharedArrayBuffer`. Default to **sequentially consistent** atomics or plain locks unless you're writing a high-performance library.
+
+## Atomic operations and compare-and-swap
+
+CPUs provide atomic read-modify-write instructions: fetch-and-add, exchange, and **compare-and-swap (CAS)** — "set to new if it's still old; tell me if it worked."
+
+```text
+// Lock-free increment with CAS
+loop:
+  old = counter.load()
+  if counter.compareAndSwap(old, old + 1): break   // retry if someone else changed it
+```
+
+CAS is the foundation of lock-free data structures, atomic counters, and **optimistic concurrency** — the same idea as `update … where version = $old` in a database.
+
+## Lock-free and wait-free
+
+- **Lock-free**: some thread always makes progress, even if others are paused (no thread can block everyone by holding a lock).
+- **Wait-free**: every thread completes in a bounded number of steps.
+- Examples: lock-free queues (Michael–Scott), concurrent hash maps, ring buffers (LMAX Disruptor).
+- They avoid deadlock and priority inversion but are hard to write correctly; use well-tested libraries.
+
+### The ABA problem
+
+A thread reads value A, gets paused; others change it to B and back to A; the CAS succeeds even though the state changed underneath (e.g. a freed and reused node in a lock-free stack). Fixes: version-tagged pointers, hazard pointers, garbage-collected memory.
+
+## False sharing
+
+Two threads update **different** variables that happen to sit on the same cache line (typically 64 bytes). Each write invalidates the other core's cache line, so performance collapses even with no logical sharing. Fix: pad hot per-thread counters to separate cache lines. It's why high-performance counters are often sharded per core and summed on read.
+
+## JavaScript: SharedArrayBuffer and Atomics
+
+JavaScript objects are never shared between threads; workers communicate by copying messages. The exception is `SharedArrayBuffer`, which workers can share, with `Atomics` providing atomic operations and wait/notify:
+
+```ts
+// main thread
+const sab = new SharedArrayBuffer(4);
+const counter = new Int32Array(sab);
+for (let i = 0; i < 4; i++) new Worker('./worker.js', { workerData: sab });
+
+// worker.js
+import { workerData } from 'node:worker_threads';
+const counter = new Int32Array(workerData);
+for (let i = 0; i < 1e6; i++) Atomics.add(counter, 0, 1);      // atomic; counter[0]++ would lose updates
+```
+
+`Atomics.wait` / `Atomics.notify` implement blocking waits (not allowed on a browser's main thread). Most Node apps never need this — message passing is simpler.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why isn't a plain boolean flag enough to signal between threads?">
+
+Because without synchronisation there's no guarantee about visibility or ordering. The compiler may keep the flag in a register so the reading thread never sees it change, and both the compiler and CPU can reorder memory operations, so another core might see the flag set before the data it was meant to publish. A memory model defines when writes become visible, through happens-before relationships created by synchronisation: releasing and acquiring a lock, or using an atomic variable with release and acquire semantics, guarantees that everything written before the release is visible after the acquire. So I'd use an atomic or a lock — or better, a higher-level construct like a channel or a concurrent queue.
+
+<Fragment slot="deeper">
+
+- **What's CAS used for?** Lock-free updates and optimistic concurrency — retry if the value changed.
+- **False sharing?** Independent variables on one cache line causing cache invalidation ping-pong.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Memory model", "Rules for when memory writes become visible to other threads."],
+  ["Happens-before", "An ordering guarantee created by synchronisation."],
+  ["Compare-and-swap", "An atomic instruction that updates a value only if it matches an expected value."],
+  ["Lock-free", "A guarantee that some thread always makes progress without locks."],
+  ["ABA problem", "A value changing and changing back, fooling a CAS check."],
+  ["False sharing", "Unrelated variables on one cache line causing contention."],
+]} />

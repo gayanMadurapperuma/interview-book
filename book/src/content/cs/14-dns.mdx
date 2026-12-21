@@ -1,0 +1,121 @@
+---
+title: DNS
+part: Networking
+order: 14
+level: core
+summary: How the Domain Name System resolves names — stub resolvers, recursive resolvers, root, TLD and authoritative servers — record types, TTLs and caching, DNS-based load balancing and failover, service discovery, common failure modes, and DNS in Node.js and Kubernetes.
+---
+
+DNS turns `api.example.com` into an IP address. It's a globally distributed, heavily cached database — and a classic source of outages ("it's always DNS"). Understanding resolution and caching explains slow first requests, failovers that take too long, and why Node's `dns.lookup` can stall the thread pool.
+
+## Resolution step by step
+
+<Diagram
+  sequence
+  caption="A cold lookup for api.example.com. Every answer is cached according to its TTL, so most lookups stop at the first cache."
+  chart={`sequenceDiagram
+    participant App as App (stub resolver)
+    participant R as Recursive resolver
+    participant Root as Root server
+    participant TLD as .com TLD server
+    participant Auth as example.com authoritative
+    App->>R: A api.example.com?
+    R->>Root: api.example.com?
+    Root-->>R: ask .com servers
+    R->>TLD: api.example.com?
+    TLD-->>R: ask ns1.example.com
+    R->>Auth: api.example.com?
+    Auth-->>R: A 52.1.2.3, TTL 60
+    R-->>App: 52.1.2.3`}
+  notes={[
+    "The app's stub resolver (OS) checks its cache and the hosts file, then asks the configured recursive resolver (ISP, 8.8.8.8, 1.1.1.1, or the VPC resolver).",
+    "On a cache miss, the recursive resolver starts at a root server.",
+    "The root refers it to the servers for .com.",
+    "It asks a .com TLD server.",
+    "The TLD refers it to example.com's authoritative name servers (the NS records).",
+    "It asks the authoritative server, which owns the zone.",
+    "The authoritative server answers with the record and a TTL.",
+    "The resolver caches the answer for the TTL and returns it. Later lookups are served from cache.",
+  ]}
+/>
+
+## Record types
+
+| Record | Purpose | Example |
+|---|---|---|
+| A / AAAA | name → IPv4 / IPv6 address | `api → 52.1.2.3` |
+| CNAME | alias to another name | `www → example.netlify.app` (not allowed at the zone apex) |
+| ALIAS / ANAME | apex alias, provider-specific | `example.com → load balancer` (Route 53 alias) |
+| NS | authoritative servers for a zone | delegation |
+| MX | mail servers | email routing |
+| TXT | arbitrary text | domain verification, SPF, DKIM, DMARC |
+| SRV | service host and port | service discovery (SIP, some databases) |
+| CAA | which CAs may issue certificates | certificate security |
+| HTTPS / SVCB | connection hints (HTTP/3 support, ALPN) | faster HTTP/3 discovery |
+
+## TTL and caching
+
+Each record has a **TTL** — how long resolvers may cache it. Caching happens at many layers: browser, OS, language runtime, recursive resolver.
+
+- **Low TTL** (30–60 s): faster failover and migrations, more queries.
+- **High TTL** (hours): fewer queries, resilience if DNS providers fail, but slow changes.
+- Before a migration, **lower the TTL in advance** (at least one old TTL before the change).
+- Some clients ignore TTLs (long-lived processes caching forever, old JVM defaults). Connection pools also keep using old IPs until connections close.
+- **Negative caching**: "doesn't exist" answers (NXDOMAIN) are cached too — querying a name before creating it can delay its appearance.
+
+## DNS for load balancing and failover
+
+- **Round-robin**: multiple A records; clients pick one. Crude — no health awareness, client caching skews distribution.
+- **Health-checked / failover routing**: the provider returns only healthy endpoints.
+- **Latency- or geo-based routing**: return the nearest region (Route 53, Cloudflare, NS1) — a cornerstone of multi-region designs ([Availability](/sd/availability/)).
+- **Weighted**: gradual traffic shifting between regions or stacks.
+
+Failover speed is bounded by TTLs and client caching, so DNS failover takes minutes; anycast or global load balancers react faster.
+
+## Service discovery
+
+Internal DNS maps service names to instances: Kubernetes gives each Service a name (`orders.payments.svc.cluster.local`) resolving to a stable virtual IP, and headless Services return pod IPs directly. Cloud Map/Consul provide DNS and API discovery outside Kubernetes. See [Building blocks](/sd/building-blocks/).
+
+## Security
+
+- **DNS spoofing/cache poisoning**: forged answers. **DNSSEC** signs records so resolvers can verify them.
+- **DNS over HTTPS / TLS (DoH/DoT)**: encrypt queries for privacy.
+- **Dangling CNAMEs** pointing at deprovisioned cloud resources allow **subdomain takeover** — clean up records when deleting resources.
+- Registrar account security matters: hijacked domains redirect everything.
+
+## Common failure modes
+
+- Resolver overloaded or rate-limited (cloud VPC resolvers have per-interface packet limits) → intermittent `EAI_AGAIN` or `ENOTFOUND`.
+- Kubernetes `ndots:5` causes each external lookup to try several search domains first — many wasted queries; use fully qualified names with a trailing dot or tune `ndots`.
+- Expired domains or certificates, missing glue records, wrong delegation after a provider change.
+
+## DNS in Node.js
+
+- `dns.lookup()` (used by `http`, `net` by default) calls the OS `getaddrinfo` on **libuv's thread pool** — slow DNS can block the 4 pool threads and stall file system work ([libuv and the thread pool](/node/libuv-thread-pool/)).
+- `dns.resolve*()` uses c-ares over the network, asynchronously, without the thread pool, but ignores `/etc/hosts`.
+- Node doesn't cache DNS results by itself; for heavy outbound traffic, keep-alive connections (fewer lookups) or a caching lookup function help.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What happens when you look up a domain name?">
+
+The application asks the operating system's stub resolver, which checks local caches and the hosts file, then sends the query to a configured recursive resolver — the ISP's, a public one, or the cloud VPC resolver. If that resolver doesn't have a cached answer, it walks the hierarchy: a root server refers it to the servers for the top-level domain, like .com, which refer it to the domain's authoritative name servers, which return the record — say an A record with an IP address and a TTL. The resolver caches the answer for the TTL and returns it, and the OS and application may cache it too. TTLs trade failover speed against query volume, which is why we lower them before migrations, and why DNS-based failover takes minutes rather than seconds.
+
+<Fragment slot="deeper">
+
+- **CNAME at the apex?** Not allowed by the standard; providers offer ALIAS-style records.
+- **Why can DNS slow down Node?** dns.lookup runs getaddrinfo on the small libuv thread pool.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Recursive resolver", "A server that resolves names on behalf of clients, caching answers."],
+  ["Authoritative server", "A server holding the definitive records for a zone."],
+  ["TTL", "How long a DNS answer may be cached."],
+  ["CNAME", "A record aliasing one name to another."],
+  ["DNSSEC", "Cryptographic signatures that let resolvers verify DNS answers."],
+  ["Subdomain takeover", "Claiming a resource that a dangling DNS record still points to."],
+]} />

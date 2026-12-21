@@ -1,0 +1,110 @@
+---
+title: TCP and UDP
+part: Networking
+order: 13
+level: core
+summary: How TCP provides a reliable ordered byte stream — the three-way handshake, sequence numbers and acknowledgements, retransmission, flow control and congestion control, connection teardown and TIME_WAIT, head-of-line blocking — and when UDP's simplicity wins, plus keep-alives and connection pooling in practice.
+---
+
+Almost every backend conversation runs over **TCP**, and its behaviour shows up in latency, timeouts and connection errors: the handshake adds a round trip, slow start limits new connections, packet loss stalls a whole stream, and closed connections linger in `TIME_WAIT`. **UDP** gives up these guarantees for speed and control — the foundation of DNS, video, games and QUIC.
+
+## TCP vs UDP
+
+| | TCP | UDP |
+|---|---|---|
+| Connection | connection-oriented (handshake) | connectionless |
+| Delivery | reliable, retransmits lost data | best effort; may lose, duplicate or reorder |
+| Ordering | in order, as a byte stream | each datagram independent |
+| Flow / congestion control | yes | no (application must handle it) |
+| Overhead | 20+ byte header, state per connection | 8-byte header, no state |
+| Used by | HTTP/1.1, HTTP/2, databases, SSH, most APIs | DNS, VoIP, video calls, games, QUIC (HTTP/3), metrics (StatsD) |
+
+## The three-way handshake
+
+<Diagram
+  sequence
+  caption="Opening a TCP connection takes one round trip before any data flows; TLS adds more."
+  chart={`sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: SYN (seq = x)
+    S->>C: SYN-ACK (seq = y, ack = x+1)
+    C->>S: ACK (ack = y+1)
+    C->>S: data (e.g. TLS ClientHello)`}
+  notes={[
+    "The client picks a random initial sequence number and sends SYN.",
+    "The server acknowledges it and sends its own initial sequence number. It now holds half-open connection state.",
+    "The client acknowledges. The connection is established after one full round trip.",
+    "Only now can application data flow. Across continents, this one round trip alone can be 100+ ms — which is why connection reuse matters.",
+  ]}
+/>
+
+**SYN floods** exploit the half-open state; servers defend with SYN cookies. **TCP Fast Open** allows data in the SYN on repeat connections, though deployment is limited.
+
+## Reliability: sequence numbers and acknowledgements
+
+Every byte has a sequence number. The receiver acknowledges the next byte it expects; the sender keeps unacknowledged data and **retransmits** after a timeout (RTO, adapted from measured round-trip times) or after three duplicate ACKs (**fast retransmit**). Selective acknowledgements (SACK) report exactly which ranges arrived. The receiver reassembles the stream in order.
+
+## Flow control
+
+The receiver advertises a **receive window** — how much more data it can buffer. If the application reads slowly, the window shrinks to zero and the sender pauses. This is TCP's built-in **backpressure**: a slow consumer slows the producer across the network ([I/O models](/cs/io-models/)).
+
+## Congestion control
+
+The sender also limits itself to avoid overwhelming the network, with a **congestion window**:
+
+- **Slow start**: begin small (often 10 segments, about 14 KB) and double every round trip until loss or a threshold — so new connections can't use full bandwidth immediately.
+- **Congestion avoidance**: grow linearly; on loss, cut back (classic Reno/CUBIC are loss-based).
+- **BBR** (Google) models bandwidth and round-trip time instead of reacting to loss — better on lossy, long links.
+
+Consequences: a fresh connection transfers the first ~14 KB in one round trip — a reason to keep critical responses small and to **reuse warm connections**.
+
+## Teardown and TIME_WAIT
+
+Closing uses FIN/ACK in each direction. The side that closes first enters **TIME_WAIT** for about 2 × maximum segment lifetime (60 s on Linux) so delayed packets from the old connection aren't mistaken for a new one. Servers or clients opening and closing many short connections accumulate thousands of TIME_WAIT sockets and can exhaust **ephemeral ports** — the fix is connection reuse (keep-alive, pooling), not kernel hacks.
+
+**RST** aborts a connection immediately: "connection reset by peer" usually means the other side (or a load balancer or firewall in between) dropped the connection — often an idle timeout.
+
+## Head-of-line blocking
+
+TCP delivers bytes in order, so one lost packet stalls everything behind it until it's retransmitted — even data for unrelated requests multiplexed on the same connection (HTTP/2's weakness on lossy networks). QUIC fixes this with independent streams over UDP ([HTTP/1.1, HTTP/2 and HTTP/3](/cs/http-evolution/)).
+
+## Nagle's algorithm and delayed ACKs
+
+Nagle's algorithm batches small writes until earlier data is acknowledged; combined with delayed ACKs it can add ~40 ms stalls for request–response protocols. Latency-sensitive software sets `TCP_NODELAY` (Node does by default for HTTP; `socket.setNoDelay()`).
+
+## UDP in practice
+
+UDP sends independent datagrams — no handshake, no retransmission, no ordering. Applications add only what they need: DNS retries on timeout; video calls prefer dropping late frames to waiting; games send state snapshots; **QUIC** builds reliable, encrypted, multiplexed streams on UDP in user space, so it can evolve faster than kernel TCP.
+
+## Keep-alives, timeouts and pooling
+
+- **HTTP keep-alive / connection pools**: reuse TCP (and TLS) connections across requests — the single biggest latency win for service-to-service calls. In Node, use an `Agent` with `keepAlive: true` (default in recent Node versions for the global agent) or undici's pool ([HTTP servers and clients](/node/http-servers/)).
+- **Idle timeouts** differ along the path (client pool, load balancer, server). If the server or load balancer closes idle connections first, clients reuse dead sockets and get resets. Rule: **client idle timeout shorter than server keep-alive timeout**, shorter than the load balancer idle timeout.
+- **TCP keepalive** probes detect dead peers on long-idle connections (databases, websockets) — set the interval below middlebox idle timeouts.
+- Always set **connect and read timeouts** on outbound calls; the OS defaults can be minutes.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does TCP guarantee reliable, ordered delivery, and what does that cost?">
+
+TCP numbers every byte with a sequence number; the receiver acknowledges what it has received, and the sender retransmits anything not acknowledged within a timeout or after duplicate acknowledgements signal a gap. The receiver reorders segments and hands the application a continuous byte stream. On top of that, flow control uses the receiver's advertised window so a slow reader pauses the sender, and congestion control — slow start then gradual growth, backing off on loss — keeps senders from overwhelming the network. The costs are a round trip for the handshake before any data, slow start limiting throughput on new connections, head-of-line blocking where one lost packet stalls everything behind it, and per-connection state. That's why we reuse connections with keep-alive and pools, and why HTTP/3 moved to QUIC over UDP.
+
+<Fragment slot="deeper">
+
+- **What's TIME_WAIT?** A post-close state on the side that closed first, preventing old packets from confusing new connections.
+- **Connection reset by peer?** The other side or a middlebox aborted the connection, often due to an idle timeout.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Three-way handshake", "SYN, SYN-ACK, ACK exchange that opens a TCP connection."],
+  ["Receive window", "How much data the receiver can buffer; TCP's flow control."],
+  ["Congestion window", "The sender's limit on in-flight data to avoid network overload."],
+  ["Slow start", "Starting with a small congestion window and growing it each round trip."],
+  ["TIME_WAIT", "A state after closing that holds the connection's identity for a while."],
+  ["Head-of-line blocking", "A lost packet delaying all data behind it in an ordered stream."],
+]} />

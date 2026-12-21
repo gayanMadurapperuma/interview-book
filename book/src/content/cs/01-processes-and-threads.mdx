@@ -1,0 +1,124 @@
+---
+title: Processes, threads and the kernel
+part: Operating systems
+order: 1
+level: foundation
+summary: What the operating system kernel does, user and kernel mode, system calls, processes and their address spaces, threads and what they share, fork and exec, process states, and how Node.js maps onto all of it.
+---
+
+Every backend program runs on top of an **operating system kernel** that decides who gets the CPU, memory and devices. Understanding processes, threads and system calls explains a surprising amount: why a blocked thread matters, why containers are lightweight, why Node has a thread pool, and why "out of file descriptors" crashes a server.
+
+<Analogy>
+  A hotel. The kernel is the management: it owns the building, hands out rooms (memory), keys (file descriptors) and time at the gym (CPU). A process is a guest party with its own room; threads are the people in that party — they share the room and its contents, but each has their own to-do list.
+</Analogy>
+
+## The kernel and system calls
+
+The CPU runs code in two modes:
+
+- **User mode**: your program. It can't touch hardware or other programs' memory directly.
+- **Kernel mode**: the OS kernel, with full access.
+
+To read a file, open a socket or allocate memory, a program makes a **system call** (`read`, `write`, `open`, `socket`, `mmap`, `epoll_wait`): a controlled switch into the kernel and back. System calls are cheap but not free (hundreds of nanoseconds to microseconds), which is why buffered I/O batches them. `strace` (Linux) shows every system call a process makes.
+
+## Processes
+
+A **process** is a running program with its own:
+
+- **Virtual address space** (code, heap, stack — see [Memory and virtual memory](/cs/memory-and-virtual-memory/)).
+- **File descriptor table** (open files, sockets, pipes — each an integer).
+- Credentials (user, group), environment variables, working directory.
+- One or more threads.
+
+Processes are **isolated**: one crashing doesn't corrupt another's memory. Communication goes through the kernel: pipes, sockets, shared memory, signals.
+
+## Threads
+
+A **thread** is a sequence of execution inside a process. Threads in one process **share** memory, file descriptors and code, but each has its own **stack**, registers and program counter.
+
+<Diagram
+  caption="A process owns the address space and resources; its threads share them, each with its own stack."
+  chart={`flowchart TB
+    subgraph P["Process (PID 4120)"]
+      direction TB
+      SH["Shared: code, heap, globals,<br/>file descriptors, sockets"]
+      subgraph T1["Thread 1"]
+        S1["stack + registers"]
+      end
+      subgraph T2["Thread 2"]
+        S2["stack + registers"]
+      end
+      subgraph T3["Thread 3"]
+        S3["stack + registers"]
+      end
+      T1 --> SH
+      T2 --> SH
+      T3 --> SH
+    end
+    K["Kernel scheduler"] --> T1
+    K --> T2
+    K --> T3`}
+  steps={[
+    { nodes: ["P", "SH"], text: "The process owns the address space and resources such as open sockets." },
+    { nodes: ["T1", "T2", "T3"], text: "Each thread has its own stack and registers — its own place in the code — but all can read and write the shared heap." },
+    { nodes: ["K"], text: "The kernel schedules **threads**, not processes, onto CPU cores. Shared memory makes threads fast to communicate but exposes them to race conditions ([Locks and synchronization](/cs/locks-and-synchronization/))." },
+  ]}
+/>
+
+| | Process | Thread |
+|---|---|---|
+| Memory | isolated | shared within the process |
+| Creation cost | higher (new address space) | lower |
+| Communication | IPC through the kernel | shared memory (needs synchronisation) |
+| Failure isolation | strong | a crash kills the whole process |
+
+## Creating processes: fork and exec
+
+On Unix, `fork()` duplicates the current process (cheaply, with **copy-on-write** pages), and `exec()` replaces the child's program with a new one. Shells, `child_process.spawn` in Node, and process managers all use this pair. Every process has a parent; `PID 1` (`init`, `systemd`, or your container's entrypoint) adopts orphans and must reap zombies — which is why containers use a tiny init like `tini` (see [Containers under the hood](/cs/containers-under-the-hood/)).
+
+## Process and thread states
+
+Running → **ready** (waiting for a CPU) → **blocked** (waiting for I/O, a lock or a timer) → ready → running. Most server threads spend most of their time **blocked on I/O** — the observation behind event loops.
+
+## Signals
+
+Asynchronous notifications to a process: `SIGTERM` (please stop — handle it for [graceful shutdown](/node/graceful-shutdown/)), `SIGKILL` (stop now, can't be caught), `SIGINT` (Ctrl-C), `SIGHUP` (reload config, by convention), `SIGSEGV` (invalid memory access).
+
+## How Node.js maps onto this
+
+- One process; **one main thread** runs your JavaScript and the event loop.
+- **libuv's thread pool** (4 threads by default) runs blocking work: file system operations, DNS lookups via `getaddrinfo`, some crypto and compression ([libuv and the thread pool](/node/libuv-thread-pool/)).
+- Network I/O uses non-blocking sockets and `epoll`/`kqueue` on the main thread ([I/O models](/cs/io-models/)).
+- **Worker threads** add JavaScript threads with separate heaps, communicating by messages or `SharedArrayBuffer`.
+- **Cluster / multiple processes** use all cores with isolation ([Scaling with cluster and workers](/node/scaling-cluster-workers/)).
+
+## Limits that bite in production
+
+- **File descriptors**: every socket uses one; the default soft limit (often 1024) caps concurrent connections — raise `ulimit -n`.
+- **Threads/processes per user** and container PID limits.
+- **Ephemeral ports** for outbound connections — exhausted by not reusing HTTP connections.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's the difference between a process and a thread?">
+
+A process is a running program with its own isolated virtual address space and resources — memory, open files and sockets — so processes can't corrupt each other and communicate through the kernel using pipes, sockets or shared memory. A thread is a unit of execution inside a process; threads share the process's memory and file descriptors but each has its own stack and registers. That makes threads cheaper to create and fast to communicate through shared memory, but it means they need synchronisation to avoid race conditions, and a crash in one thread takes down the whole process. The kernel schedules threads onto CPU cores. Node, for example, runs JavaScript on one main thread, uses a small thread pool for blocking work, and scales across cores with multiple processes.
+
+<Fragment slot="deeper">
+
+- **What's a system call?** A controlled entry into the kernel to perform privileged work like I/O.
+- **Copy-on-write?** Forked processes share pages until one writes, then the page is copied.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Kernel", "The core of the OS that manages CPU, memory and devices."],
+  ["System call", "A request from a user program for a kernel service."],
+  ["Process", "A running program with its own address space and resources."],
+  ["Thread", "An execution sequence within a process, sharing its memory."],
+  ["File descriptor", "An integer handle to an open file, socket or pipe."],
+  ["Copy-on-write", "Sharing memory pages until one side writes to them."],
+]} />

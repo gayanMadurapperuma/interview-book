@@ -1,0 +1,97 @@
+---
+title: File systems and storage
+part: Operating systems
+order: 4
+level: core
+summary: How storage devices differ (HDD, SSD, NVMe, network block storage), what a file system does — inodes, directories, journaling — buffered writes, fsync and durability, sequential versus random I/O, write amplification, and how databases and Kafka exploit these properties.
+---
+
+Durability — "the data is safe once we said OK" — ultimately depends on how files reach physical storage. Databases, message brokers and logs are built around storage properties: sequential writes are fast, `fsync` is expensive, and a write that returned successfully may still be only in memory.
+
+## Storage devices
+
+| Device | Random read | Sequential throughput | Notes |
+|---|---|---|---|
+| HDD | ~5–10 ms per seek | ~100–250 MB/s | moving head; random I/O is terrible |
+| SATA SSD | ~0.1 ms | ~500 MB/s | no seek; limited by interface |
+| NVMe SSD | ~20–100 µs | several GB/s | deep parallel queues |
+| Network block storage (EBS, Persistent Disk) | ~0.5–2 ms | provisioned IOPS/throughput | replicated, detachable; latency includes network |
+| Object storage (S3) | tens of ms | high aggregate | not a file system; whole-object PUT/GET |
+
+Orders of magnitude only — check your hardware and cloud volume type.
+
+## What a file system does
+
+- Maps **names to data**: directories map names to **inodes**; an inode stores metadata (size, owner, permissions, timestamps) and pointers to data blocks.
+- Allocates blocks, tracks free space, enforces permissions.
+- **Journaling** (ext4, XFS): metadata changes are written to a journal first, so a crash leaves the file system consistent (not necessarily with your latest data).
+- Copy-on-write file systems (ZFS, Btrfs) never overwrite in place, enabling snapshots and checksums.
+
+Every open file, socket and pipe is a **file descriptor** in the process; "everything is a file" lets the same `read`/`write` calls work across them.
+
+## The write path and fsync
+
+<Diagram
+  caption="A write returns as soon as data is in the page cache. Only fsync forces it to durable storage."
+  chart={`flowchart LR
+    APP["write(fd, data)"] --> PC["Page cache<br/>(RAM, dirty pages)"]
+    PC -- "returns immediately" --> APP
+    PC -- "kernel flushes later<br/>(seconds)" --> DEV["Device write cache"]
+    FS["fsync(fd)"] --> PC
+    PC -- "flush now" --> DEV
+    DEV -- "flush/FUA" --> MEDIA[("Durable media")]`}
+  steps={[
+    { nodes: ["APP", "PC"], text: "`write` copies data into the kernel's page cache and returns. If the machine loses power now, the data is gone." },
+    { nodes: ["DEV"], text: "The kernel writes dirty pages to the device in the background, typically within seconds." },
+    { nodes: ["FS", "MEDIA"], text: "`fsync` forces this file's dirty data (and metadata) all the way to durable media, including the device's own cache. It can take milliseconds — that's the cost of durability." },
+  ]}
+/>
+
+- Databases call `fsync` on their write-ahead log at commit (Postgres `synchronous_commit`, MySQL `innodb_flush_log_at_trx_commit`). Turning it off trades durability for speed.
+- **Group commit**: batch many transactions into one `fsync` to amortise its cost.
+- Creating or renaming a file also requires `fsync` on the **directory** to make the name durable. Atomic file replacement = write a temp file, `fsync` it, `rename` over the old file, `fsync` the directory.
+- Node: `fs.writeFile` doesn't fsync; use `filehandle.sync()` when durability matters.
+
+## Sequential vs random I/O
+
+Sequential I/O is dramatically faster on HDDs and still faster on SSDs (fewer operations, better prefetching). Storage engines exploit this:
+
+- **Write-ahead logs** append sequentially; data pages are updated later.
+- **LSM trees** (RocksDB, Cassandra) buffer writes in memory and flush sorted files sequentially, compacting later — great for write-heavy workloads.
+- **B-trees** (Postgres, InnoDB) update pages in place — better for reads; random writes cost more.
+- **Kafka** appends to segment files and relies on the page cache and sequential reads; consumers reading recent data are served from memory, and `sendfile` sends file data to sockets without copying through user space (**zero-copy**).
+
+## SSD details worth knowing
+
+SSDs can't overwrite in place; they write new pages and garbage-collect erased blocks. **Write amplification** (more physical writes than logical ones) affects endurance and tail latency. TRIM tells the SSD which blocks are free.
+
+## Network and distributed storage
+
+- Cloud block volumes are replicated within a zone; snapshots go to object storage. They have IOPS and throughput limits per volume and per instance — a common hidden bottleneck.
+- Network file systems (NFS, EFS) offer shared access with weaker semantics and higher latency; avoid them for databases.
+- Object storage (S3) is for whole objects with an HTTP API; see [Object storage and CDNs](/sd/object-storage-cdn/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="When a database says a transaction is committed, how does it make sure the data survives a crash?">
+
+On commit, the database appends the transaction's changes to its write-ahead log and calls fsync on the log, which forces the data out of the operating system's page cache and the device's write cache to durable storage. Only then does it acknowledge the commit. The actual table and index pages are updated in memory and written to disk later; after a crash, the database replays the log from the last checkpoint to restore committed changes and discard uncommitted ones. Because fsync is expensive — milliseconds rather than microseconds — databases batch many commits into one fsync, called group commit, and the log is written sequentially, which is the fastest access pattern for storage. Settings that skip fsync trade durability for throughput.
+
+<Fragment slot="deeper">
+
+- **Does write() guarantee durability?** No — it only reaches the page cache.
+- **Why is Kafka fast on disks?** Sequential appends, page cache reads and zero-copy sendfile.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Inode", "A file system record holding a file's metadata and block pointers."],
+  ["Journaling", "Logging file system changes first so crashes leave it consistent."],
+  ["fsync", "A system call forcing a file's data to durable storage."],
+  ["Write-ahead log", "A sequential log of changes written before data pages."],
+  ["LSM tree", "A storage structure optimised for writes via sorted, compacted files."],
+  ["Zero-copy", "Moving data between file and socket without copying through user space."],
+]} />
