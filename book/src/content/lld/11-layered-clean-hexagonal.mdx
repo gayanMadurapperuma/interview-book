@@ -1,0 +1,122 @@
+---
+title: Layered, clean and hexagonal architecture
+part: Architecture
+order: 11
+level: core
+summary: Classic layered architecture and its database-centred weakness, hexagonal (ports and adapters), clean and onion architecture and the dependency rule, a TypeScript folder structure that applies them, testing benefits, and when they're overkill.
+---
+
+Architecture styles at the code level answer one question: **which way do dependencies point?** Layered, hexagonal, onion and clean architecture are variations on the same idea — keep business rules independent of frameworks, databases and delivery mechanisms, so they can be tested and changed on their own.
+
+## Layered architecture
+
+The classic: presentation → business → data access → database. Each layer only calls the one below.
+
+It's simple and familiar, but the business layer depends on the data layer, so **the database schema shapes the domain**, and testing business logic needs a database (or heavy mocking).
+
+## Hexagonal architecture (ports and adapters)
+
+Alistair Cockburn's idea: the **application core** sits in the middle and talks to the outside world only through **ports** (interfaces the core defines). **Adapters** implement ports for specific technologies.
+
+- **Driving (primary) side**: things that call the core — HTTP controllers, CLI commands, queue consumers, tests.
+- **Driven (secondary) side**: things the core calls — databases, message brokers, payment providers, email, the clock.
+
+<Diagram
+  caption="Hexagonal architecture: adapters on both sides depend on ports owned by the core. The core depends on nothing outside itself."
+  chart={`flowchart LR
+    HTTP["HTTP controller"] --> IN(["Port: PlaceOrder use case"])
+    CLI["CLI / queue consumer"] --> IN
+    TEST["Tests"] --> IN
+    IN --> CORE["Application core<br/>use cases + domain model"]
+    CORE --> P1(["Port: OrderRepository"])
+    CORE --> P2(["Port: PaymentGateway"])
+    CORE --> P3(["Port: EventPublisher"])
+    PG["Postgres adapter"] -. "implements" .-> P1
+    ST["Stripe adapter"] -. "implements" .-> P2
+    KF["Kafka adapter"] -. "implements" .-> P3`}
+  steps={[
+    { nodes: ["HTTP", "CLI", "TEST", "IN"], text: "Driving adapters translate their world (HTTP, CLI, messages) into calls on the core's input ports. Tests drive the core the same way." },
+    { nodes: ["CORE"], text: "The core holds use cases and domain rules. It imports no framework, ORM or SDK." },
+    { nodes: ["P1", "P2", "P3"], text: "When the core needs the outside world, it calls output ports — interfaces it defines in its own terms." },
+    { nodes: ["PG", "ST", "KF"], text: "Driven adapters implement those ports. Swap Postgres for DynamoDB or Stripe for Adyen by writing a new adapter; the core doesn't change." },
+  ]}
+/>
+
+## Clean and onion architecture
+
+Same principle drawn as concentric circles: **entities** (enterprise rules) in the centre, then **use cases**, then **interface adapters** (controllers, presenters, gateways), then **frameworks and drivers** on the outside.
+
+**The dependency rule**: source-code dependencies only point **inwards**. Inner circles know nothing about outer ones — no imports of Express, Prisma or AWS SDK in entities or use cases. Data crossing a boundary is converted to the inner layer's shapes.
+
+## A TypeScript structure
+
+```text
+src/
+  domain/              entities, value objects, domain events, domain errors (no imports from outside)
+    order.ts
+    money.ts
+  application/         use cases + ports (interfaces the use cases need)
+    place-order.ts
+    ports.ts           OrderRepository, PaymentGateway, Clock, EventPublisher
+  infrastructure/      adapters implementing ports
+    pg-order-repository.ts
+    stripe-gateway.ts
+  interfaces/          driving adapters
+    http/orders-routes.ts
+    consumers/payment-webhook.ts
+  main.ts              composition root: wire adapters into use cases
+```
+
+```ts
+// application/place-order.ts
+export class PlaceOrder {
+  constructor(private orders: OrderRepository, private payments: PaymentGateway, private events: EventPublisher) {}
+  async execute(cmd: PlaceOrderCommand): Promise<OrderId> {
+    const order = Order.create(cmd.customerId, cmd.lines);          // domain rules
+    const charge = await this.payments.authorize(order.total(), cmd.paymentToken);
+    order.markAuthorized(charge.id);
+    await this.orders.save(order);
+    await this.events.publish(order.pullEvents());
+    return order.id;
+  }
+}
+```
+
+Enforce the rule with lint (`eslint-plugin-boundaries`, `dependency-cruiser`) so `domain/` can never import `infrastructure/`.
+
+## Testing benefits
+
+- **Use cases** tested with in-memory adapters: fast, deterministic, no containers.
+- **Adapters** tested against real infrastructure (Testcontainers) with **contract tests** shared with the in-memory fakes, so fakes don't drift.
+- A few end-to-end tests through HTTP.
+
+## Vertical slices — an alternative cut
+
+Instead of organising by technical layer, organise by **feature** (`features/place-order/{handler,command,repo}.ts`). Each slice can be simple or complex as needed. Slices and hexagonal combine well: features at the top level, ports and adapters inside complex ones.
+
+## When it's overkill
+
+A CRUD admin API with no business rules gains little from four layers and mappers — controllers calling an ORM is fine. Introduce ports when there's real domain logic, multiple delivery mechanisms, or infrastructure likely to change. Architecture should match the problem's complexity.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's hexagonal architecture and why would you use it?">
+
+Hexagonal architecture, or ports and adapters, puts the business logic at the centre and makes it independent of the outside world. The core defines ports — interfaces in its own terms, like OrderRepository or PaymentGateway — and adapters implement them for specific technologies such as Postgres or Stripe. On the other side, HTTP controllers, queue consumers and tests are adapters that call the core's use cases. All source-code dependencies point inwards, so the core imports no frameworks or SDKs. The payoff is that business rules can be tested quickly with in-memory adapters, infrastructure can be swapped or upgraded without touching them, and the same logic can be driven from HTTP, a CLI or a queue. For a simple CRUD service I wouldn't bother; it pays off when there's real domain logic.
+
+<Fragment slot="deeper">
+
+- **Clean vs hexagonal?** Same dependency rule; clean architecture adds named rings for entities and use cases.
+- **How to enforce it?** Lint rules on import boundaries, and a composition root as the only place that knows concrete classes.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Port", "An interface owned by the application core for interacting with the outside."],
+  ["Adapter", "An implementation of a port for a specific technology, or a caller translating into the core."],
+  ["Dependency rule", "Source-code dependencies point only inwards, towards business rules."],
+  ["Vertical slice", "Organising code by feature rather than by technical layer."],
+]} />

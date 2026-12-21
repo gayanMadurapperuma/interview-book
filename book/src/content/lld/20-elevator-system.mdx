@@ -1,0 +1,194 @@
+---
+title: "LLD: Elevator system"
+part: LLD interviews
+order: 20
+level: advanced
+summary: Designing a multi-elevator controller — requests from halls and cabins, each car as a state machine, the SCAN/LOOK algorithm, dispatch strategies, separating the controller from cars, TypeScript implementation, edge cases and concurrency.
+---
+
+**Design an elevator system** for a building with N floors and M elevators. It's a favourite because it combines a **state machine** (each car), a **scheduling algorithm** (which floors in which order), and a **dispatch strategy** (which car answers a hall call) — and it's easy to over-engineer.
+
+## 1. Requirements
+
+- Hall calls: a person on floor f presses **up** or **down**.
+- Cabin calls: a person inside presses a destination floor.
+- Each car moves one floor per tick, stops at requested floors, opens doors, then continues.
+- The controller assigns hall calls to cars to minimise waiting.
+- Out of scope: weight sensors, fire mode, VIP mode (mention as extensions).
+
+## 2. Responsibilities
+
+<Diagram
+  caption="The controller dispatches hall calls; each car owns its stops and its state. Dispatch is a strategy."
+  chart={`classDiagram
+    class ElevatorController {
+      -cars: Car[]
+      -dispatcher: DispatchStrategy
+      +hallCall(floor, direction) void
+      +cabinCall(carId, floor) void
+      +tick() void
+    }
+    class Car {
+      +id: number
+      +floor: number
+      +direction: Direction
+      +state: CarState
+      -upStops: Set
+      -downStops: Set
+      +addStop(floor) void
+      +step() void
+    }
+    class DispatchStrategy {
+      <<interface>>
+      +choose(cars, floor, direction) Car
+    }
+    class NearestCarStrategy
+    class Display {
+      +onCarUpdate(car) void
+    }
+    ElevatorController "1" *-- "many" Car
+    ElevatorController ..> DispatchStrategy
+    NearestCarStrategy ..|> DispatchStrategy
+    Car ..> Display : notifies`}
+/>
+
+## 3. Each car is a state machine
+
+<Diagram
+  caption="Car states. Doors only open when stopped; the car only moves with doors closed."
+  chart={`stateDiagram-v2
+    [*] --> Idle
+    Idle --> MovingUp : stop above
+    Idle --> MovingDown : stop below
+    MovingUp --> DoorsOpen : reached a stop
+    MovingDown --> DoorsOpen : reached a stop
+    DoorsOpen --> MovingUp : more stops in direction up
+    DoorsOpen --> MovingDown : more stops down
+    DoorsOpen --> Idle : no stops
+    Idle --> DoorsOpen : call at current floor`}
+/>
+
+## 4. Scheduling inside a car: LOOK
+
+The **SCAN** (elevator) algorithm keeps moving in one direction, serving every stop on the way, and reverses only at the end. **LOOK** reverses as soon as there are no more stops ahead — what real elevators do. It avoids starvation (unlike "nearest stop first", which can strand far floors).
+
+```ts
+type Direction = 'UP' | 'DOWN' | 'IDLE';
+
+class Car {
+  floor = 0; direction: Direction = 'IDLE'; doorsOpen = false;
+  private up = new Set<number>(); private down = new Set<number>();
+  constructor(readonly id: number, private onUpdate: (c: Car) => void = () => {}) {}
+
+  addStop(f: number) {
+    if (f > this.floor) this.up.add(f);
+    else if (f < this.floor) this.down.add(f);
+    else this.openDoors();
+  }
+  get pending() { return this.up.size + this.down.size; }
+
+  step() {                                         // called once per tick
+    if (this.doorsOpen) { this.doorsOpen = false; this.chooseDirection(); return this.onUpdate(this); }
+    if (this.direction === 'IDLE') this.chooseDirection();
+    if (this.direction === 'UP') this.floor++;
+    if (this.direction === 'DOWN') this.floor--;
+    const stops = this.direction === 'UP' ? this.up : this.down;
+    if (stops.delete(this.floor)) this.openDoors();
+    this.onUpdate(this);
+  }
+
+  private chooseDirection() {                      // LOOK: keep going while stops remain ahead
+    const ahead = (d: Direction) => (d === 'UP' ? this.up.size > 0 : this.down.size > 0);
+    if (this.direction !== 'IDLE' && ahead(this.direction)) return;
+    this.direction = this.up.size ? 'UP' : this.down.size ? 'DOWN' : 'IDLE';
+  }
+  private openDoors() { this.doorsOpen = true; }
+}
+```
+
+A real implementation also re-buckets stops when the car reverses (a stop below the car while going up stays in `down`); the sets above already handle that because stops are bucketed relative to the car's floor when added.
+
+## 5. Dispatch: which car answers a hall call?
+
+```ts
+interface DispatchStrategy { choose(cars: Car[], floor: number, dir: 'UP' | 'DOWN'): Car }
+
+/** Cost = distance, plus a penalty if the car is moving away or in the opposite direction. */
+class NearestSuitableCar implements DispatchStrategy {
+  choose(cars: Car[], floor: number, dir: 'UP' | 'DOWN') {
+    const cost = (c: Car) => {
+      const d = Math.abs(c.floor - floor);
+      if (c.direction === 'IDLE') return d;
+      const onTheWay = (c.direction === 'UP' && dir === 'UP' && c.floor <= floor) ||
+                       (c.direction === 'DOWN' && dir === 'DOWN' && c.floor >= floor);
+      return onTheWay ? d : d + 2 * 20 + c.pending;           // must finish its run first
+    };
+    return cars.reduce((best, c) => (cost(c) < cost(best) ? c : best));
+  }
+}
+
+class ElevatorController {
+  constructor(private cars: Car[], private dispatcher: DispatchStrategy) {}
+  hallCall(floor: number, dir: 'UP' | 'DOWN') { this.dispatcher.choose(this.cars, floor, dir).addStop(floor); }
+  cabinCall(carId: number, floor: number) { this.cars[carId].addStop(floor); }
+  tick() { for (const c of this.cars) c.step(); }
+}
+```
+
+Other strategies: **zoning** (cars serve floor ranges at peak times), **destination dispatch** (people enter the destination in the lobby and are grouped into cars), minimise estimated time to destination rather than distance. Swappable by time of day.
+
+## 6. Flow of one request
+
+<Diagram
+  sequence
+  caption="A hall call is dispatched to the best car, which serves it in LOOK order."
+  chart={`sequenceDiagram
+    participant H as Hall button (floor 7, down)
+    participant C as Controller
+    participant D as DispatchStrategy
+    participant E as Car 2
+    H->>C: hallCall(7, DOWN)
+    C->>D: choose(cars, 7, DOWN)
+    D-->>C: car 2 (idle at floor 4)
+    C->>E: addStop(7)
+    E->>E: tick: move up 4→5→6→7, open doors
+    E-->>H: arrived, light off`}
+  notes={[
+    "Someone on floor 7 presses down.",
+    "The controller asks the dispatch strategy for the best car.",
+    "Car 2 is idle three floors away — the lowest cost.",
+    "The stop is added to car 2's up set (7 is above floor 4).",
+    "Each tick moves one floor; at 7 the stop is removed and doors open.",
+    "The hall lantern is cleared. A cabin call for the destination then joins car 2's down set.",
+  ]}
+/>
+
+## 7. Edge cases and concurrency
+
+- Duplicate presses: sets make them idempotent.
+- Call at the car's current floor: open doors immediately.
+- A car out of service: excluded from dispatch; its pending hall calls re-dispatched.
+- Concurrency: in a real controller, button presses arrive on other threads while `tick` runs — queue events and process them on the controller's loop (actor style), or lock per car. In Node, event handlers and ticks already run one at a time.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does your elevator system decide which elevator answers a call, and in what order it stops?">
+
+There are two decisions. Inside each car, I use the LOOK algorithm: the car keeps moving in its current direction, stopping at every requested floor on the way, and reverses only when there are no more stops ahead. I keep separate sets of stops above and below the car, so it's O(1) to add and remove and no floor is starved. Across cars, a controller assigns each hall call using a pluggable dispatch strategy: the default costs each car by distance, cheapest for an idle car or one already heading towards the floor in the requested direction, and adds a penalty for cars that must finish a run first. Each car is a small state machine — idle, moving, doors open — and the controller processes events and ticks one at a time, so there are no races.
+
+<Fragment slot="deeper">
+
+- **Why not nearest stop first?** It can starve far floors when calls keep arriving nearby.
+- **Peak hours?** Swap in zoning or destination dispatch strategies.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["SCAN / LOOK", "Elevator scheduling that serves stops in one direction before reversing."],
+  ["Hall call", "A request from a floor, with a direction."],
+  ["Cabin call", "A destination request from inside a car."],
+  ["Dispatch strategy", "The rule assigning hall calls to cars."],
+]} />

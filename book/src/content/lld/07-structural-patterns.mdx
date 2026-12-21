@@ -1,0 +1,149 @@
+---
+title: Structural patterns
+part: Design patterns
+order: 7
+level: core
+summary: Adapter, decorator, facade, proxy, composite, bridge and flyweight — how each wraps or combines objects, TypeScript examples from real backends, and how to tell the look-alike wrappers apart.
+---
+
+Structural patterns are about **how objects are put together** — wrapping one object to change its interface or add behaviour, or composing many into one. Several look identical in code (a class holding another and delegating); what differs is the **intent**.
+
+## Adapter
+
+Converts one interface into the one your code expects. Essential for third-party SDKs: your domain depends on your interface, and an adapter translates.
+
+```ts
+interface SmsSender { send(to: PhoneNumber, text: string): Promise<void> }
+
+class TwilioAdapter implements SmsSender {
+  constructor(private client: Twilio, private from: string) {}
+  async send(to: PhoneNumber, text: string) {
+    await this.client.messages.create({ to: to.e164, from: this.from, body: text });   // translate shape
+  }
+}
+```
+
+Adapters are the "ports and adapters" of [hexagonal architecture](/lld/layered-clean-hexagonal/).
+
+## Decorator
+
+Adds behaviour by wrapping an object that has the **same interface**. Decorators stack — the composition alternative to subclassing.
+
+```ts
+interface UserRepo { findById(id: string): Promise<User | null> }
+
+class CachedUserRepo implements UserRepo {
+  constructor(private inner: UserRepo, private cache: Cache, private ttlS = 60) {}
+  async findById(id: string) {
+    const hit = await this.cache.get<User>(`user:${id}`);
+    if (hit) return hit;
+    const u = await this.inner.findById(id);
+    if (u) await this.cache.set(`user:${id}`, u, this.ttlS);
+    return u;
+  }
+}
+class TimedUserRepo implements UserRepo { /* records a latency metric, then delegates */ }
+
+const repo: UserRepo = new TimedUserRepo(new CachedUserRepo(new PgUserRepo(pool), redis));
+```
+
+<Diagram
+  caption="Decorators wrap the same interface. Each layer adds one concern and delegates inward."
+  chart={`flowchart LR
+    C["Caller"] --> T["TimedUserRepo<br/>metrics"]
+    T --> CA["CachedUserRepo<br/>cache-aside"]
+    CA --> PG["PgUserRepo<br/>SQL"]
+    CA -. "hit" .-> T`}
+  steps={[
+    { nodes: ["C", "T"], text: "The caller sees a plain UserRepo. The outer decorator starts a timer." },
+    { nodes: ["CA"], text: "The cache decorator returns a hit immediately, or delegates on a miss and stores the result." },
+    { nodes: ["PG"], text: "Only on a miss does the real repository run SQL. Each concern is a separate, testable class, and the order of layers is chosen at wiring time." },
+  ]}
+/>
+
+Express/Koa middleware and higher-order functions (`withRetry(fn)`) are decorators in functional form. TypeScript's `@decorator` syntax is related but is a language feature for annotating classes, not the pattern itself.
+
+## Facade
+
+A simple interface over a complicated subsystem. The facade doesn't add behaviour; it hides steps.
+
+```ts
+class CheckoutFacade {
+  constructor(private inventory: Inventory, private payments: Payments, private shipping: Shipping, private email: Mailer) {}
+  async placeOrder(cart: Cart, card: CardToken) {
+    await this.inventory.reserve(cart.items);
+    const charge = await this.payments.charge(cart.total, card);
+    const shipment = await this.shipping.schedule(cart);
+    await this.email.sendConfirmation(cart.customer, charge, shipment);
+    return { charge, shipment };
+  }
+}
+```
+
+An SDK client, an application service, and an API gateway are facades at different scales.
+
+## Proxy
+
+Same interface as the real object, controlling **access** to it: lazy loading, access control, remote calls, rate limiting.
+
+```ts
+class AuthorizedDocs implements DocStore {
+  constructor(private inner: DocStore, private user: User) {}
+  async read(id: string) {
+    if (!(await this.inner.canRead(this.user, id))) throw new ForbiddenError();
+    return this.inner.read(id);
+  }
+}
+```
+
+JavaScript's built-in `Proxy` object intercepts property access dynamically — used by ORMs, Vue's reactivity and mocking libraries (see [Symbols, Proxy and Reflect](/js/symbols-proxy-reflect/)).
+
+## Composite
+
+Treat a tree of objects and single objects uniformly: a folder and a file both have `size()`; a folder's size sums its children.
+
+```ts
+interface Rule { evaluate(ctx: Ctx): boolean }
+class AllOf implements Rule { constructor(private rules: Rule[]) {} evaluate(c: Ctx) { return this.rules.every((r) => r.evaluate(c)); } }
+class AnyOf implements Rule { constructor(private rules: Rule[]) {} evaluate(c: Ctx) { return this.rules.some((r) => r.evaluate(c)); } }
+class CountryIs implements Rule { constructor(private code: string) {} evaluate(c: Ctx) { return c.country === this.code; } }
+// new AllOf([new CountryIs('LK'), new AnyOf([...])]) — feature flags, permissions, pricing rules
+```
+
+## Bridge and flyweight (briefly)
+
+- **Bridge**: separate an abstraction from its implementation so both vary independently — a `Notification` hierarchy (alert, digest) using a `Channel` hierarchy (email, SMS, push) instead of a class per combination.
+- **Flyweight**: share immutable common state across many objects to save memory — interned strings, shared glyphs in an editor, a shared `Product` object referenced by millions of cart lines.
+
+## Telling the wrappers apart
+
+| Pattern | Same interface as wrapped? | Intent |
+|---|---|---|
+| Adapter | no — converts | make an incompatible thing fit |
+| Decorator | yes | add behaviour, stackable |
+| Proxy | yes | control access (auth, lazy, remote) |
+| Facade | no — simplifies | one simple entry to many parts |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's the difference between an adapter, a decorator and a proxy?">
+
+All three wrap another object, but for different reasons. An adapter changes the interface: it makes a third-party client fit the interface my code expects, like wrapping Twilio's SDK behind my own SmsSender. A decorator keeps the same interface and adds behaviour, and decorators can be stacked — for example caching, then metrics, around a repository. A proxy also keeps the same interface but controls access to the real object — checking permissions, loading it lazily, or forwarding calls over the network. So I ask: am I translating, adding behaviour, or guarding access?
+
+<Fragment slot="deeper">
+
+- **Facade vs adapter?** A facade simplifies a whole subsystem; an adapter converts one interface.
+- **Decorators in Node?** Middleware chains and higher-order functions like withRetry.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Adapter", "Translates one interface into another that clients expect."],
+  ["Decorator", "Wraps an object with the same interface to add behaviour."],
+  ["Facade", "A simple interface over a complex subsystem."],
+  ["Proxy", "A stand-in that controls access to another object."],
+  ["Composite", "Treats individual objects and trees of objects uniformly."],
+]} />

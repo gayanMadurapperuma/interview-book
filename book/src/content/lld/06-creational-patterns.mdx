@@ -1,0 +1,145 @@
+---
+title: Creational patterns
+part: Design patterns
+order: 6
+level: core
+summary: Factory function and factory method, abstract factory, builder, singleton and why modules usually replace it, prototype, object pools, and dependency injection as the creational pattern that matters most in TypeScript backends.
+---
+
+Creational patterns control **how objects are made**, so that code using an object doesn't depend on how it was constructed or which concrete class it got. In TypeScript, many classic patterns shrink to a function or a module — knowing both the classic form and the idiomatic one is what interviewers look for.
+
+## Factory
+
+A **factory** hides which concrete class is created behind a function or method.
+
+```ts
+interface PaymentGateway { charge(amountCents: number, token: string): Promise<ChargeResult> }
+
+function createGateway(cfg: Config): PaymentGateway {
+  switch (cfg.provider) {
+    case 'stripe': return new StripeGateway(cfg.stripeKey);
+    case 'adyen':  return new AdyenGateway(cfg.adyenKey);
+    case 'fake':   return new FakeGateway();
+  }
+}
+```
+
+The **factory method** pattern is the class-based variant: a base class calls an abstract `createX()` that subclasses override. **Abstract factory** creates families of related objects that must match (a `CloudFactory` producing an AWS queue *and* an AWS blob store, never mixing providers).
+
+Use when: the concrete type depends on configuration or input; construction is complex; you want tests to receive fakes.
+
+## Builder
+
+A **builder** assembles a complex object step by step, validating at the end. Useful for many optional parameters or objects that must be valid before use.
+
+```ts
+class HttpRequestBuilder {
+  private headers: Record<string, string> = {};
+  private body?: string; private timeoutMs = 5000;
+  constructor(private method: 'GET' | 'POST', private url: string) {}
+  header(k: string, v: string) { this.headers[k] = v; return this; }
+  json(data: unknown) { this.body = JSON.stringify(data); return this.header('content-type', 'application/json'); }
+  timeout(ms: number) { this.timeoutMs = ms; return this; }
+  build(): Readonly<HttpRequest> {
+    if (this.method === 'GET' && this.body) throw new Error('GET cannot have a body');
+    return Object.freeze({ method: this.method, url: this.url, headers: { ...this.headers }, body: this.body, timeoutMs: this.timeoutMs });
+  }
+}
+const req = new HttpRequestBuilder('POST', '/orders').json({ sku: 'A1' }).timeout(2000).build();
+```
+
+In TypeScript, an **options object** with defaults often replaces a builder: `createClient({ timeoutMs: 2000 })`. Use a real builder when steps depend on each other or validation spans fields. Query builders (Knex, Kysely) and test data builders are the common real-world cases.
+
+## Singleton — and why modules usually replace it
+
+A **singleton** guarantees one instance with global access. Its problems: hidden global state, hard-to-replace dependencies in tests, and lifecycle issues.
+
+In Node, a module is evaluated once and cached, so an exported instance is already a singleton:
+
+```ts
+// db.ts — one pool per process
+export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+```
+
+Better still, create the instance once in the **composition root** and pass it to what needs it (dependency injection) — one instance, no global access.
+
+Genuine single-instance needs: connection pools, loggers, configuration, caches — created once, injected everywhere.
+
+## Prototype and object pools
+
+- **Prototype**: create new objects by cloning an existing one (`structuredClone(template)`). JavaScript's own inheritance is prototype-based.
+- **Object pool**: reuse expensive objects instead of creating them — database connections, worker threads. Needs borrow/return discipline and a maximum size.
+
+## Dependency injection
+
+**Dependency injection (DI)** means an object receives its collaborators instead of creating them. It's the creational pattern that matters most in backends because it makes [dependency inversion](/lld/solid-principles/) practical.
+
+```ts
+class SignupService {
+  constructor(private users: UserRepository, private mailer: Mailer, private clock: Clock) {}
+}
+
+// main.ts — the composition root
+const pool = new Pool(cfg.db);
+const signup = new SignupService(new PgUserRepository(pool), new SesMailer(cfg.ses), systemClock);
+
+// test
+const svc = new SignupService(new InMemoryUsers(), new FakeMailer(), fixedClock('2026-01-01'));
+```
+
+<Diagram
+  caption="With dependency injection, one composition root creates every object and passes dependencies down. Nothing else calls 'new' on infrastructure."
+  chart={`flowchart TB
+    MAIN["main.ts<br/>composition root"] --> POOL["Pool"]
+    MAIN --> REPO["PgUserRepository(pool)"]
+    MAIN --> MAIL["SesMailer"]
+    MAIN --> SVC["SignupService(repo, mailer, clock)"]
+    MAIN --> HTTP["HTTP routes(signupService)"]
+    POOL -.-> REPO
+    REPO -.-> SVC
+    MAIL -.-> SVC
+    SVC -.-> HTTP`}
+  steps={[
+    { nodes: ["MAIN"], text: "One place knows every concrete class — the composition root, run at startup." },
+    { nodes: ["POOL", "REPO", "MAIL"], text: "Infrastructure is created first, from configuration." },
+    { nodes: ["SVC"], text: "Services receive their dependencies through the constructor; they never import infrastructure directly." },
+    { nodes: ["HTTP"], text: "Routes receive services. Tests build the same graph with fakes — no mocking frameworks or module patching needed." },
+  ]}
+/>
+
+DI containers (NestJS, InversifyJS, tsyringe) automate wiring with decorators; for most services, manual wiring in one file is clearer and enough.
+
+## Choosing
+
+| Need | Pattern |
+|---|---|
+| Choose an implementation from config | factory function |
+| Families of matching objects | abstract factory |
+| Many optional fields, validation across them | builder (or options object) |
+| One shared instance | create once in the composition root; inject |
+| Reuse expensive resources | pool |
+| Testable services | constructor injection |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Is the singleton pattern a good idea?">
+
+It solves a real need — exactly one instance of something like a connection pool or configuration — but the classic form, a class with a static getInstance, also introduces hidden global state. Any code can reach it, dependencies stop being visible in constructors, and tests can't easily substitute a fake or reset its state. In Node, modules are cached, so exporting an instance already gives one per process. My preferred approach is to create the single instance in the composition root at startup and pass it to whatever needs it through constructors. You keep the single instance but lose the global access, so dependencies are explicit and testable.
+
+<Fragment slot="deeper">
+
+- **Singletons and multiple processes?** Each Node process or worker has its own instance — not a cluster-wide singleton.
+- **When is a DI container worth it?** Large apps with many modules and scoped lifetimes, like per-request instances.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Factory", "A function or method that decides which concrete object to create."],
+  ["Builder", "Constructs a complex object step by step, validating before returning it."],
+  ["Singleton", "A class restricted to one instance with global access."],
+  ["Dependency injection", "Supplying an object's collaborators from outside rather than creating them inside."],
+  ["Composition root", "The startup code that wires all concrete dependencies."],
+]} />

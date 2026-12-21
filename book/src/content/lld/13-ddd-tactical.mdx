@@ -1,0 +1,133 @@
+---
+title: Domain-driven design — tactical patterns
+part: Architecture
+order: 13
+level: advanced
+summary: Entities and value objects, aggregates and their invariants, choosing aggregate boundaries, domain events, domain services, factories and repositories, a rich domain model in TypeScript versus an anaemic one, and eventual consistency between aggregates.
+---
+
+DDD's **tactical** patterns are the building blocks for a rich domain model inside one bounded context. The most important — and most-asked — idea is the **aggregate**: a cluster of objects that changes together and protects its own rules.
+
+## Entities and value objects
+
+- **Entity**: has an identity that persists as its attributes change. A `Customer` is the same customer after changing address. Compared by ID.
+- **Value object**: defined only by its values, immutable, compared by value. `Money(10, 'USD')` equals any other `Money(10, 'USD')`. Validate in the constructor so invalid values can't exist.
+
+```ts
+export class Money {
+  private constructor(readonly cents: number, readonly currency: 'USD' | 'LKR' | 'EUR') {}
+  static of(cents: number, currency: Money['currency']) {
+    if (!Number.isInteger(cents)) throw new Error('cents must be an integer');
+    return new Money(cents, currency);
+  }
+  add(o: Money) { this.sameCurrency(o); return new Money(this.cents + o.cents, this.currency); }
+  equals(o: Money) { return this.cents === o.cents && this.currency === o.currency; }
+  private sameCurrency(o: Money) { if (o.currency !== this.currency) throw new Error('currency mismatch'); }
+}
+```
+
+Prefer value objects: `Email`, `Money`, `DateRange`, `Address`, `Quantity`. They remove primitive obsession and centralise validation.
+
+## Aggregates
+
+An **aggregate** is a cluster of entities and value objects treated as one unit for changes, with one entity as the **aggregate root**. Rules:
+
+1. Outside code references only the **root** (by ID), never inner objects directly.
+2. All changes go through the root's methods, which enforce **invariants** — rules that must always be true.
+3. One transaction modifies **one aggregate**. Other aggregates update through domain events (eventual consistency).
+
+```ts
+export class Order {
+  private lines: OrderLine[] = [];
+  private status: 'draft' | 'placed' | 'cancelled' = 'draft';
+  private events: DomainEvent[] = [];
+  private constructor(readonly id: OrderId, readonly customerId: CustomerId) {}
+
+  static create(id: OrderId, customerId: CustomerId) { return new Order(id, customerId); }
+
+  addLine(sku: Sku, qty: number, unitPrice: Money) {
+    if (this.status !== 'draft') throw new DomainError('order is not editable');
+    if (qty <= 0) throw new DomainError('quantity must be positive');
+    if (this.lines.length >= 50) throw new DomainError('too many lines');      // invariant
+    const existing = this.lines.find((l) => l.sku === sku);
+    existing ? existing.increase(qty) : this.lines.push(new OrderLine(sku, qty, unitPrice));
+  }
+
+  place() {
+    if (!this.lines.length) throw new DomainError('empty order');
+    this.status = 'placed';
+    this.events.push({ type: 'OrderPlaced', orderId: this.id, total: this.total() });
+  }
+
+  total(): Money { return this.lines.reduce((m, l) => m.add(l.subtotal()), Money.of(0, 'USD')); }
+  pullEvents() { const e = this.events; this.events = []; return e; }
+}
+```
+
+<Diagram
+  caption="Aggregates reference each other by ID. A transaction changes one aggregate; others react to its events."
+  chart={`flowchart LR
+    subgraph OA["Order aggregate"]
+      O["Order (root)"] --> L1["OrderLine"]
+      O --> L2["OrderLine"]
+    end
+    subgraph CA["Customer aggregate"]
+      C["Customer (root)"] --> AD["Address (value)"]
+    end
+    subgraph IA["Inventory aggregate"]
+      S["StockItem (root)"]
+    end
+    O -. "customerId" .-> C
+    O -- "OrderPlaced event" --> S`}
+  steps={[
+    { nodes: ["O", "L1", "L2"], text: "Order is the root. Lines are only changed through Order's methods, so 'at most 50 lines' and 'no edits after placing' can't be bypassed." },
+    { nodes: ["C", "AD"], text: "Customer is a separate aggregate. Order stores only the customer ID, not a Customer object." },
+    { nodes: ["S"], text: "Reserving stock is a separate transaction on the inventory aggregate, triggered by the OrderPlaced event — eventually consistent." },
+  ]}
+/>
+
+## Choosing aggregate boundaries
+
+- Include only what's needed to enforce **true invariants** in one transaction.
+- Keep aggregates **small** — big aggregates cause lock contention and load lots of data.
+- Ask the business: "must X and Y be consistent *instantly*, or is a few seconds fine?" Usually seconds are fine — use events.
+- Example: "order total ≤ customer credit limit" — is that a real-time invariant? If yes, either put the check in a domain service with a reservation, or model a `CreditAccount` aggregate that orders reserve against.
+
+## Domain events
+
+Something that happened that domain experts care about, named in the past tense: `OrderPlaced`, `PaymentFailed`, `SeatReleased`. The aggregate records events; after saving, the application publishes them (via the [outbox](/db/cdc-outbox/)). Handlers update other aggregates, send emails, update read models.
+
+## Domain services, factories, repositories
+
+- **Domain service**: a stateless operation that doesn't belong to one entity — `TransferService.transfer(from, to, amount)`, `PricingService.quote(cart, customer)`.
+- **Factory**: encapsulates complex creation of an aggregate in a valid state (`Order.create`, `BookingFactory.fromHold(hold)`).
+- **Repository**: one per aggregate root, loading and saving the whole aggregate (see [Patterns in Node backends](/lld/backend-patterns/)).
+
+## Rich vs anaemic models
+
+An **anaemic** model has data classes with getters/setters and puts all rules in services (`OrderService.addLine(order, …)` checking everything). Rules scatter and get duplicated. A **rich** model puts behaviour with the data it protects. Use rich models for the core domain; anaemic is fine for simple CRUD contexts.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's an aggregate in domain-driven design, and how do you choose its boundaries?">
+
+An aggregate is a cluster of objects that changes as a unit and protects its own rules. One entity is the root, and all access and changes go through it, so its methods can enforce invariants — for an order, that you can't add lines after it's placed or exceed a line limit. Other code references the aggregate only by its ID, and a transaction modifies just one aggregate. To choose boundaries, I include only what must be consistent immediately to enforce a real business invariant, and keep everything else separate, updating it through domain events with eventual consistency. Smaller aggregates mean less contention and less data loaded per operation, so I check with the business whether a rule truly needs to be instant.
+
+<Fragment slot="deeper">
+
+- **Entity vs value object?** Entities have identity over time; value objects are immutable and compared by value.
+- **Cross-aggregate rules?** A domain service with a reservation, or a process manager reacting to events.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Entity", "An object with a persistent identity."],
+  ["Value object", "An immutable object defined only by its values."],
+  ["Aggregate", "A consistency boundary of objects changed together through one root."],
+  ["Invariant", "A business rule that must always hold."],
+  ["Domain event", "A record of something significant that happened in the domain."],
+  ["Anaemic model", "Data-only classes with behaviour placed in separate services."],
+]} />

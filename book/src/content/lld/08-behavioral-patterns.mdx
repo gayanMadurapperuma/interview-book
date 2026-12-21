@@ -1,0 +1,175 @@
+---
+title: Behavioural patterns
+part: Design patterns
+order: 8
+level: core
+summary: Strategy, observer, command, state, template method, chain of responsibility, iterator, visitor and mediator — what problem each solves, idiomatic TypeScript versions, and the ones that appear in almost every LLD interview.
+---
+
+Behavioural patterns are about **how objects divide work and communicate**. Four of them — strategy, observer, state and command — appear in nearly every low-level design interview, so learn those cold.
+
+## Strategy
+
+Encapsulate interchangeable algorithms behind one interface and choose at runtime.
+
+```ts
+interface PricingStrategy { price(ride: Ride): Money }
+class StandardPricing implements PricingStrategy { price(r: Ride) { return Money.of(2 + 1.2 * r.km); } }
+class SurgePricing implements PricingStrategy {
+  constructor(private base: PricingStrategy, private multiplier: number) {}
+  price(r: Ride) { return this.base.price(r).times(this.multiplier); }
+}
+class FareService { constructor(private strategy: PricingStrategy) {} quote(r: Ride) { return this.strategy.price(r); } }
+```
+
+In TypeScript a strategy is often just a function type: `type Pricing = (r: Ride) => Money`. Use classes when the strategy has configuration or several methods. Classic uses: pricing, parking fees, eviction policies (LRU/LFU), payment methods, sorting comparators.
+
+## Observer (publish/subscribe)
+
+Subjects notify subscribers of events without knowing who they are.
+
+```ts
+type Listener<T> = (event: T) => void;
+class EventBus<Events extends Record<string, unknown>> {
+  private listeners = new Map<keyof Events, Set<Listener<any>>>();
+  on<K extends keyof Events>(type: K, fn: Listener<Events[K]>) {
+    (this.listeners.get(type) ?? this.listeners.set(type, new Set()).get(type)!).add(fn);
+    return () => this.listeners.get(type)!.delete(fn);              // unsubscribe
+  }
+  emit<K extends keyof Events>(type: K, event: Events[K]) { this.listeners.get(type)?.forEach((fn) => fn(event)); }
+}
+const bus = new EventBus<{ orderPlaced: { orderId: string } }>();
+bus.on('orderPlaced', (e) => sendReceipt(e.orderId));
+```
+
+Node's `EventEmitter` is the built-in version (see [EventEmitter](/node/event-emitter/)). Across services, the same idea becomes a message broker. Pitfalls: memory leaks from forgotten subscriptions, errors thrown inside listeners, and hard-to-follow control flow.
+
+## State
+
+An object changes behaviour when its internal state changes; each state is a class (or a transition table), so you avoid giant `if (status === …)` blocks.
+
+```ts
+interface VendingState {
+  insertCoin(m: VendingMachine, cents: number): void;
+  select(m: VendingMachine, sku: string): void;
+}
+class Idle implements VendingState {
+  insertCoin(m: VendingMachine, c: number) { m.credit += c; m.setState(new HasCredit()); }
+  select() { throw new Error('insert coin first'); }
+}
+class HasCredit implements VendingState {
+  insertCoin(m: VendingMachine, c: number) { m.credit += c; }
+  select(m: VendingMachine, sku: string) {
+    const item = m.inventory.get(sku);
+    if (!item || item.qty === 0) throw new Error('sold out');
+    if (m.credit < item.price) throw new Error('insufficient credit');
+    m.dispense(sku); m.credit -= item.price;
+    m.setState(m.credit > 0 ? this : new Idle());
+  }
+}
+```
+
+<Diagram
+  caption="State pattern for a vending machine: each state handles every event, and only valid transitions exist."
+  chart={`stateDiagram-v2
+    [*] --> Idle
+    Idle --> HasCredit : insertCoin
+    HasCredit --> HasCredit : insertCoin / select (credit left)
+    HasCredit --> Idle : select (no credit left) / refund
+    HasCredit --> Maintenance : fault
+    Idle --> Maintenance : fault
+    Maintenance --> Idle : repaired`}
+/>
+
+For simple lifecycles, a **transition table** (`Record<State, Partial<Record<Event, State>>>`) plus a guard function is lighter than classes. Uses: orders, elevators, traffic lights, payment flows, document approval.
+
+## Command
+
+Turn a request into an object: queue it, log it, retry it, undo it.
+
+```ts
+interface Command { execute(): void; undo(): void }
+class InsertText implements Command {
+  constructor(private doc: Doc, private pos: number, private text: string) {}
+  execute() { this.doc.insert(this.pos, this.text); }
+  undo() { this.doc.delete(this.pos, this.text.length); }
+}
+class Editor {
+  private done: Command[] = []; private undone: Command[] = [];
+  run(c: Command) { c.execute(); this.done.push(c); this.undone = []; }
+  undo() { const c = this.done.pop(); if (c) { c.undo(); this.undone.push(c); } }
+  redo() { const c = this.undone.pop(); if (c) { c.execute(); this.done.push(c); } }
+}
+```
+
+Backend versions: job payloads on a queue, CQRS commands, migration steps with up/down.
+
+## Template method
+
+A base class defines the skeleton of an algorithm; subclasses fill in steps. In TypeScript, passing the varying steps as functions (strategy) is often cleaner.
+
+```ts
+abstract class Importer {
+  async run(file: string) { const rows = await this.parse(file); const valid = rows.filter((r) => this.validate(r)); await this.save(valid); }
+  protected abstract parse(file: string): Promise<Row[]>;
+  protected validate(_r: Row) { return true; }          // hook with a default
+  protected abstract save(rows: Row[]): Promise<void>;
+}
+```
+
+## Chain of responsibility
+
+Pass a request along a chain of handlers until one handles it — or each does its part. Express middleware is the canonical example.
+
+```ts
+type Handler = (req: Req, next: () => Promise<Res>) => Promise<Res>;
+const chain = (handlers: Handler[], final: (r: Req) => Promise<Res>) => (req: Req) => {
+  const call = (i: number): Promise<Res> => (i === handlers.length ? final(req) : handlers[i](req, () => call(i + 1)));
+  return call(0);
+};
+// chain([authenticate, rateLimit, validate], handleOrder)
+```
+
+Also: approval workflows (manager → director → VP by amount), logging levels, ATM dispensing by denomination.
+
+## Iterator, visitor, mediator (briefly)
+
+- **Iterator**: traverse a collection without exposing its structure — built into JavaScript via `Symbol.iterator` and generators (see [Iterators and generators](/js/iterators-and-generators/)).
+- **Visitor**: add operations over a fixed set of node types without changing them — AST processing (linters, compilers). With TypeScript discriminated unions, a `switch` with exhaustiveness checking usually replaces it.
+- **Mediator**: objects communicate through a central coordinator instead of directly — an air-traffic controller, a chat room, an orchestrator service.
+
+## Which pattern for which LLD problem?
+
+| Problem | Patterns |
+|---|---|
+| Parking lot | strategy (fees), factory (spots/tickets), singleton-ish lot via DI |
+| Vending machine, ATM | state, chain of responsibility (cash dispensing) |
+| Elevator | state, strategy (scheduling), observer (displays) |
+| Text editor | command (undo/redo), memento, composite |
+| Notification system | observer, strategy (channels), decorator (retries) |
+| Rate limiter | strategy (algorithms), factory |
+| Splitwise | strategy (split types) |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you implement undo and redo in an editor?">
+
+I'd use the command pattern. Every user action becomes a command object with execute and undo methods — for example InsertText records the position and text so it can delete them again. The editor keeps two stacks: when a new command runs, it executes and goes onto the undo stack, and the redo stack is cleared. Undo pops a command, calls its undo method and pushes it onto the redo stack; redo does the reverse. For complex actions I can group several commands into one composite command, and for actions that are hard to reverse I can store a snapshot instead — the memento pattern — at the cost of memory.
+
+<Fragment slot="deeper">
+
+- **Why clear redo on a new action?** The redo history no longer applies to the new document state.
+- **Collaborative editing?** Commands must be transformed against concurrent ones — operational transformation or CRDTs.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Strategy", "Interchangeable algorithms behind one interface, chosen at runtime."],
+  ["Observer", "Subscribers are notified of events from a subject."],
+  ["State", "Behaviour changes with internal state, with each state encapsulated."],
+  ["Command", "A request turned into an object that can be queued, logged or undone."],
+  ["Chain of responsibility", "A request passes through a sequence of handlers."],
+]} />

@@ -1,0 +1,105 @@
+---
+title: Domain-driven design — strategic design
+part: Architecture
+order: 12
+level: advanced
+summary: Ubiquitous language, subdomains (core, supporting, generic), bounded contexts and why one model can't fit everything, context maps and integration patterns like anti-corruption layers, event storming, and how bounded contexts guide service boundaries.
+---
+
+**Domain-driven design (DDD)**, from Eric Evans, is an approach for complex business software: model the code closely on the business, in the business's own language, and split a large domain into parts that each have a clear, consistent model. Its **strategic** half — about language and boundaries — is what most helps architecture decisions, including where to draw microservice lines.
+
+<Analogy>
+  The word "account" in a bank. To a customer it's where money sits; to the risk team it's an exposure; to marketing it's a lead. Forcing one definition on everyone produces a monster nobody understands. DDD gives each department its own clear meaning and defines how they translate when they talk.
+</Analogy>
+
+## Ubiquitous language
+
+Developers and domain experts agree on terms and use them **everywhere** — conversations, tickets, class names, database tables. If the business says "a booking is *held* then *confirmed*", the code says `booking.hold()` and `booking.confirm()`, not `setStatus(2)`. Mismatched language is a design smell that hides misunderstanding.
+
+## Subdomains
+
+| Type | What | Investment |
+|---|---|---|
+| **Core** | what makes the business different (pricing for an airline, matching for a ride app) | best people, rich model, build in-house |
+| **Supporting** | needed and specific, but not a differentiator (loyalty points rules) | simpler design, maybe outsource |
+| **Generic** | solved problems (auth, email, payments, accounting) | buy or use SaaS |
+
+Spend modelling effort where it pays off: the core domain.
+
+## Bounded contexts
+
+A **bounded context** is a boundary within which one model and its language are consistent. The same real-world thing appears differently in different contexts.
+
+<Diagram
+  caption="'Product' means different things in each bounded context. Each owns its own model and data; they integrate through explicit translations."
+  chart={`flowchart LR
+    subgraph CAT["Catalog context"]
+      P1["Product<br/>title, images, description"]
+    end
+    subgraph INV["Inventory context"]
+      P2["StockItem<br/>sku, warehouse, quantity"]
+    end
+    subgraph ORD["Ordering context"]
+      P3["OrderLine<br/>sku, price at purchase, qty"]
+    end
+    subgraph SHP["Shipping context"]
+      P4["Parcel<br/>weight, dimensions"]
+    end
+    CAT -- "ProductPublished" --> ORD
+    ORD -- "OrderPlaced" --> INV
+    ORD -- "OrderPaid" --> SHP`}
+  steps={[
+    { nodes: ["P1"], text: "To Catalog, a product is marketing content: titles, images, descriptions." },
+    { nodes: ["P2"], text: "To Inventory, it's a stock-keeping unit with quantities per warehouse." },
+    { nodes: ["P3"], text: "To Ordering, it's a line with the price *at the time of purchase* — it must not change when the catalog price changes." },
+    { nodes: ["P4"], text: "To Shipping, it's weight and dimensions. One shared 'Product' table would couple all four teams." },
+  ]}
+/>
+
+Signs you need a boundary: the same word means different things to different teams, one entity has dozens of fields used by disjoint groups, or teams keep blocking each other on shared tables.
+
+## Context maps: how contexts relate
+
+| Pattern | Meaning |
+|---|---|
+| **Shared kernel** | two contexts share a small model (and must coordinate changes) |
+| **Customer–supplier** | downstream's needs influence upstream's roadmap |
+| **Conformist** | downstream just adopts upstream's model (e.g. a big vendor API) |
+| **Anti-corruption layer (ACL)** | downstream translates upstream's model into its own, protecting it from upstream's quirks |
+| **Open host service / published language** | upstream offers a stable, documented API or event schema for many consumers |
+| **Separate ways** | no integration; duplicate if needed |
+
+An **anti-corruption layer** is an adapter at context scale: when integrating a legacy ERP or a third-party API, translate its concepts at the boundary so they don't leak into your core model.
+
+## Event storming
+
+A workshop technique for discovering the domain: domain experts and engineers place sticky notes for **domain events** (past tense: "Order placed", "Payment failed") along a timeline, then add the **commands** that cause them, the **actors**, **policies** ("when payment fails, notify customer"), and **aggregates**. Clusters of events reveal bounded contexts.
+
+## Bounded contexts and microservices
+
+A bounded context is a strong candidate for a service boundary: one team, one model, its own data, communicating through APIs and events. But it's a **logical** boundary — several contexts can live in one deployable ([a modular monolith](/lld/modular-monoliths/)), and splitting a context across services usually creates chatty, coupled services. Start with boundaries in code; split deployments when there's a reason (scaling, team autonomy, release cadence).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is a bounded context, and how does it relate to microservices?">
+
+A bounded context is a boundary inside which one model and its vocabulary are consistent. In a large business the same word means different things to different teams — a product to catalog is content, to inventory it's stock per warehouse, to ordering it's a price frozen at purchase — and forcing one shared model on all of them creates a tangled, fragile system. So each context owns its own model and data, and contexts integrate through explicit contracts, translating at the boundary, sometimes with an anti-corruption layer. Bounded contexts are good candidates for microservice boundaries because each has cohesive logic and its own data. But they're a logical boundary first: I'd often keep several contexts in one modular monolith and only split them into services when scaling or team independence justifies the operational cost.
+
+<Fragment slot="deeper">
+
+- **How do you find contexts?** Event storming, and listening for words that change meaning between teams.
+- **What's an anti-corruption layer?** A translation layer that keeps another system's model out of yours.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Ubiquitous language", "A shared vocabulary used by experts and code alike."],
+  ["Core domain", "The part of the business that differentiates it; where modelling effort goes."],
+  ["Bounded context", "A boundary within which one model is consistent."],
+  ["Context map", "A picture of bounded contexts and how they integrate."],
+  ["Anti-corruption layer", "A translation layer protecting a model from another system's concepts."],
+  ["Event storming", "A workshop that maps a domain through its events."],
+]} />

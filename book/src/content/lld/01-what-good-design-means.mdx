@@ -1,0 +1,99 @@
+---
+title: What good design means
+part: Principles
+order: 1
+level: foundation
+summary: Why design matters more as code lives longer, cohesion and coupling as the two measures behind every principle, abstractions and information hiding, designing for change without over-engineering, and how this volume is organised.
+---
+
+Code is read and changed far more often than it is written. **Good design** is whatever keeps change cheap: a new requirement touches few files, a bug is easy to find, and a newcomer can understand one part without understanding everything. Every principle and pattern in this volume is a way to get there — and every one can be overdone.
+
+<Analogy>
+  A well-organised kitchen. Knives in one drawer, spices in one rack, the oven controls in one place. You can replace the toaster without rewiring the fridge. A badly designed kitchen works too — until you try to change anything.
+</Analogy>
+
+## The two measures: cohesion and coupling
+
+- **Cohesion**: how closely the things inside one module belong together. High cohesion — an `Invoice` class that only does invoicing — is good.
+- **Coupling**: how much one module depends on the details of another. Low coupling — talking through a small interface rather than reaching into internals — is good.
+
+<Diagram
+  caption="Low cohesion and high coupling (left) versus high cohesion and low coupling (right). Changes on the right stay inside one box."
+  chart={`flowchart LR
+    subgraph BAD["Tangled"]
+      direction TB
+      U1["UserService<br/>users + emails + billing"] <--> O1["OrderService<br/>orders + users' table"]
+      O1 <--> P1["PaymentUtils<br/>reads orders directly"]
+      P1 <--> U1
+    end
+    subgraph GOOD["Modular"]
+      direction TB
+      U2["Users"] --> I1(["UserLookup interface"])
+      O2["Orders"] --> I1
+      O2 --> I2(["PaymentGateway interface"])
+      P2["Payments"] -. "implements" .-> I2
+    end
+    BAD ~~~ GOOD`}
+  steps={[
+    { nodes: ["U1", "O1", "P1"], text: "On the left, each module does several jobs (low cohesion) and reaches into the others' data (high coupling). Changing the orders table breaks payments and users." },
+    { nodes: ["U2", "O2", "P2"], text: "On the right, each module has one job." },
+    { nodes: ["I1", "I2"], text: "They depend on small interfaces, not each other's internals. Payments can change its database or provider without Orders noticing." },
+  ]}
+/>
+
+Nearly every principle reduces to one of these: SOLID's single responsibility is cohesion; dependency inversion and interface segregation are about coupling.
+
+## Abstraction and information hiding
+
+An **abstraction** exposes what something does and hides how. A good module has a **small interface and a deep implementation** — lots of functionality behind few, simple methods (John Ousterhout's "deep modules"). A shallow module that exposes every detail adds complexity without hiding any.
+
+Hide the decisions most likely to change: the database, the payment provider, the file format, the pricing rules.
+
+## Designing for change — without over-engineering
+
+- **Identify what varies** and put it behind an interface; leave what's stable concrete.
+- **YAGNI** ("you aren't gonna need it"): don't build extension points for imagined futures. Three similar cases justify an abstraction; one doesn't.
+- Prefer designs that are **easy to change later** over designs that predict the future.
+
+## What reviewers and interviewers look for
+
+| Signal | Looks like |
+|---|---|
+| Clear responsibilities | each class can be described in one sentence without "and" |
+| Explicit dependencies | collaborators passed in (constructor injection), not created inside |
+| Domain language | `reserveSeat`, `Invoice.markPaid` — not `processData`, `Manager2` |
+| Invalid states are hard to create | constructors validate, types encode rules |
+| Testability | core logic runs without a database or network |
+| Appropriate simplicity | no patterns used just to show off |
+
+## How this volume is organised
+
+- **Principles** — SOLID, composition, the smaller principles, UML for whiteboards, smells and refactoring.
+- **Design patterns** — the creational, structural and behavioural patterns that actually show up in TypeScript backends, plus backend-specific and concurrency patterns.
+- **Architecture** — layered, clean and hexagonal architecture, domain-driven design, modular monoliths, and dependency injection.
+- **LLD interviews** — the low-level design round, with six problems worked end to end.
+
+It builds on [Interfaces and SOLID](/ts/interfaces-and-solid/) and [Inheritance and composition](/ts/inheritance-and-composition/) from the TypeScript volume; the system-level view is in [Coupling and microservices](/sd/coupling-microservices/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What makes a design good?">
+
+A good design keeps change cheap. Concretely, I look for high cohesion — each module has one clear job — and low coupling — modules depend on small, stable interfaces rather than each other's internals — so a change usually stays in one place. Dependencies should be explicit and point towards the stable core business logic, so that logic can be tested without databases or networks. Names should come from the domain, and the types should make invalid states hard to represent. And it should be no more complex than the problem needs: I add abstractions where things genuinely vary, not for imagined futures.
+
+<Fragment slot="deeper">
+
+- **How do you spot high coupling?** Small changes ripple across many files, or tests need lots of mocks.
+- **Deep module?** A simple interface hiding substantial functionality.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Cohesion", "How strongly the parts of a module belong together."],
+  ["Coupling", "How much a module depends on the internals of others."],
+  ["Information hiding", "Concealing design decisions likely to change behind an interface."],
+  ["YAGNI", "Don't build functionality until it's actually needed."],
+]} />

@@ -1,0 +1,196 @@
+---
+title: "LLD: LRU cache and in-memory key-value store with TTL"
+part: LLD interviews
+order: 18
+level: core
+summary: Designing an in-memory key-value store with expiry and a size limit — interfaces, eviction as a strategy (LRU, LFU), lazy and active expiry, a clock for testability, the LRU implementation, thread safety, and extensions toward a Redis-like server.
+---
+
+**Design an in-memory key-value store** with `get`, `set` (with optional TTL), `delete`, and a capacity limit that evicts entries. It tests data-structure design (O(1) operations), clean extension points (eviction policies) and attention to time-based behaviour.
+
+## 1. Requirements
+
+- `set(key, value, ttlMs?)`, `get(key)`, `delete(key)`, `size()`.
+- Expired keys are never returned.
+- When full, evict according to a policy — **LRU** by default, **LFU** as an option.
+- O(1) average for every operation.
+- Out of scope: persistence, networking, clustering (discuss as extensions).
+
+## 2. Design
+
+<Diagram
+  caption="The store delegates eviction to a policy and time to an injected clock, so both are swappable and testable."
+  chart={`classDiagram
+    class KVStore~V~ {
+      -data: Map
+      -capacity: number
+      -policy: EvictionPolicy
+      -clock: Clock
+      +get(key) V
+      +set(key, value, ttlMs) void
+      +delete(key) bool
+      +sweepExpired() number
+    }
+    class Entry~V~ {
+      +value: V
+      +expiresAt: number
+    }
+    class EvictionPolicy {
+      <<interface>>
+      +onAccess(key) void
+      +onInsert(key) void
+      +onRemove(key) void
+      +victim() string
+    }
+    class LruPolicy
+    class LfuPolicy
+    class Clock {
+      <<interface>>
+      +now() number
+    }
+    KVStore *-- Entry
+    KVStore ..> EvictionPolicy
+    KVStore ..> Clock
+    LruPolicy ..|> EvictionPolicy
+    LfuPolicy ..|> EvictionPolicy`}
+/>
+
+## 3. Core code
+
+```ts
+interface Clock { now(): number }
+const systemClock: Clock = { now: () => Date.now() };
+
+interface EvictionPolicy {
+  onInsert(key: string): void;
+  onAccess(key: string): void;
+  onRemove(key: string): void;
+  victim(): string | undefined;
+}
+
+// LRU via Map insertion order: re-insert on access; the first key is least recent.
+class LruPolicy implements EvictionPolicy {
+  private order = new Map<string, true>();
+  onInsert(k: string) { this.order.delete(k); this.order.set(k, true); }
+  onAccess(k: string) { this.onInsert(k); }
+  onRemove(k: string) { this.order.delete(k); }
+  victim() { return this.order.keys().next().value; }
+}
+
+interface Entry<V> { value: V; expiresAt: number }   // Infinity = no expiry
+
+class KVStore<V> {
+  private data = new Map<string, Entry<V>>();
+  constructor(private capacity: number, private policy: EvictionPolicy = new LruPolicy(), private clock: Clock = systemClock) {
+    if (capacity <= 0) throw new Error('capacity must be positive');
+  }
+
+  get(key: string): V | undefined {
+    const e = this.data.get(key);
+    if (!e) return undefined;
+    if (this.isExpired(e)) { this.remove(key); return undefined; }   // lazy expiry
+    this.policy.onAccess(key);
+    return e.value;
+  }
+
+  set(key: string, value: V, ttlMs?: number): void {
+    if (ttlMs !== undefined && ttlMs <= 0) throw new Error('ttl must be positive');
+    const expiresAt = ttlMs ? this.clock.now() + ttlMs : Infinity;
+    if (!this.data.has(key) && this.data.size >= this.capacity) this.evictOne();
+    this.data.set(key, { value, expiresAt });
+    this.policy.onInsert(key);
+  }
+
+  delete(key: string): boolean { return this.remove(key); }
+  size() { return this.data.size; }
+
+  /** Active expiry: call periodically. Samples keys like Redis does, so cost stays bounded. */
+  sweepExpired(sample = 20): number {
+    let removed = 0, seen = 0;
+    for (const [k, e] of this.data) {
+      if (seen++ >= sample) break;
+      if (this.isExpired(e)) { this.remove(k); removed++; }
+    }
+    return removed;
+  }
+
+  private evictOne() {
+    // Prefer an expired key if one is cheap to find; otherwise ask the policy.
+    const victim = this.policy.victim();
+    if (victim !== undefined) this.remove(victim);
+  }
+  private remove(k: string) { this.policy.onRemove(k); return this.data.delete(k); }
+  private isExpired(e: Entry<V>) { return e.expiresAt <= this.clock.now(); }
+}
+```
+
+For the explicit hash-map + doubly-linked-list LRU that interviewers often ask to see, see [Linked lists](/dsa/linked-lists/).
+
+## 4. Expiry: lazy plus active
+
+<Diagram
+  caption="Two expiry mechanisms together: lazy checks on read keep results correct; periodic sampling reclaims memory from keys nobody reads."
+  chart={`flowchart LR
+    G["get(key)"] --> CHK{"expired?"}
+    CHK -- "yes" --> DEL["delete, return miss"]
+    CHK -- "no" --> RET["return value"]
+    T["timer every 100 ms"] --> SM["sample 20 keys"]
+    SM --> EXP["delete expired ones"]
+    EXP -- "many expired (over 25%)" --> SM`}
+  steps={[
+    { nodes: ["G", "CHK", "DEL", "RET"], text: "**Lazy expiry**: every read checks the expiry time, so an expired value is never returned — correctness doesn't depend on timers." },
+    { nodes: ["T", "SM", "EXP"], text: "**Active expiry**: a timer samples a few keys and deletes expired ones, so memory is reclaimed for keys that are never read again." },
+    { nodes: ["EXP"], text: "If many sampled keys were expired, sample again immediately (Redis's adaptive approach) — bounded work per tick, without scanning everything." },
+  ]}
+/>
+
+An alternative is a min-heap (or timing wheel) ordered by expiry time — exact and efficient for many TTLs, at the cost of extra memory and heap maintenance on updates.
+
+## 5. LFU policy
+
+Least Frequently Used evicts the key with the lowest access count, breaking ties by recency. O(1) version: `key → count` map plus `count → ordered set of keys` and a `minCount` pointer; on access, move the key from bucket c to c + 1 and bump `minCount` if bucket c emptied.
+
+## 6. Testing with a fake clock
+
+```ts
+class FakeClock implements Clock { t = 0; now() { return this.t; } advance(ms: number) { this.t += ms; } }
+
+const clock = new FakeClock();
+const kv = new KVStore<string>(2, new LruPolicy(), clock);
+kv.set('a', '1', 1000);
+clock.advance(1001);
+expect(kv.get('a')).toBeUndefined();
+```
+
+Injecting time makes TTL behaviour deterministic — no sleeps in tests.
+
+## 7. Concurrency and extensions
+
+- **Node**: operations are synchronous, so each is atomic within a process. Across workers, each has its own store (not shared).
+- **Multithreaded**: a single lock is simplest; for throughput, **shard** by key hash into N independent stores, each with its own lock (lock striping).
+- **Size by bytes**, not count: track approximate entry sizes and evict until under the limit.
+- **Persistence**: append-only log of writes (like Redis AOF) or periodic snapshots.
+- **Networked**: a protocol layer over the store; then replication and sharding — the [distributed cache](/sd/caching/) system design question.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you handle expiry in your key-value store?">
+
+I combine lazy and active expiry. Each entry stores an absolute expiry time, and every read checks it against an injected clock: if it has passed, the entry is deleted and the read is a miss, so expired data is never returned regardless of timers. That alone would leak memory for keys nobody reads again, so a periodic task samples a small number of keys and deletes expired ones, repeating immediately if a large share were expired — bounded work per tick, like Redis. Eviction for capacity is a separate pluggable policy, LRU by default, and the clock is injected so tests can advance time deterministically.
+
+<Fragment slot="deeper">
+
+- **Why not a timer per key?** Millions of timers cost memory and CPU; sampling or a heap scales better.
+- **Expiry in a heap?** Exact ordering of expiry times, at the cost of maintaining the heap on every update.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Lazy expiry", "Checking expiry when a key is accessed."],
+  ["Active expiry", "Periodically removing expired keys in the background."],
+  ["Eviction policy", "The rule for choosing which entry to remove when full."],
+  ["Lock striping", "Splitting data into shards, each with its own lock."],
+]} />

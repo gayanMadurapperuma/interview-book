@@ -1,0 +1,137 @@
+---
+title: Composition, DRY, KISS and the smaller principles
+part: Principles
+order: 3
+level: core
+summary: Composition over inheritance and when inheritance is still right, DRY and the danger of wrong abstractions, KISS and YAGNI, the Law of Demeter, tell-don't-ask, making invalid states unrepresentable, and immutability.
+---
+
+Beyond SOLID, a handful of shorter principles do most of the day-to-day work in code review. Each is easy to state and easy to misapply, so it's worth knowing both the rule and its limits.
+
+## Composition over inheritance
+
+Inheritance couples a subclass to its parent's internals and fixes the relationship at compile time. **Composition** — holding collaborators and delegating to them — keeps pieces independent and swappable.
+
+```ts
+// Inheritance explosion: every combination needs a class.
+class Notifier {}
+class EmailNotifier extends Notifier {}
+class RetryingEmailNotifier extends EmailNotifier {}
+class RetryingLoggedEmailNotifier extends RetryingEmailNotifier {}
+
+// Composition: combine behaviours at runtime.
+interface Sender { send(to: string, msg: string): Promise<void> }
+class EmailSender implements Sender { async send() { /* … */ } }
+class Retrying implements Sender {
+  constructor(private inner: Sender, private attempts = 3) {}
+  async send(to: string, msg: string) {
+    for (let i = 1; ; i++) {
+      try { return await this.inner.send(to, msg); } catch (e) { if (i >= this.attempts) throw e; }
+    }
+  }
+}
+const sender = new Logged(new Retrying(new EmailSender()));
+```
+
+<Diagram
+  caption="Inheritance multiplies classes for each combination; composition wraps independent pieces."
+  chart={`flowchart LR
+    subgraph INH["Inheritance"]
+      direction TB
+      N["Notifier"] --> E["EmailNotifier"] --> R["RetryingEmailNotifier"] --> L["RetryingLoggedEmailNotifier"]
+      N --> S["SmsNotifier"] --> RS["RetryingSmsNotifier"]
+    end
+    subgraph COMP["Composition"]
+      direction TB
+      LG["Logged"] --> RT["Retrying"] --> ES["EmailSender or SmsSender"]
+    end
+    INH ~~~ COMP`}
+/>
+
+**Inheritance is still right** for genuine "is-a" relationships with shared invariants, framework extension points (an abstract base the framework calls), and shallow hierarchies (one level). Deep hierarchies are the warning sign.
+
+## DRY — and the wrong abstraction
+
+**Don't Repeat Yourself** is about **knowledge**, not text: each business rule should live in one place. Two pieces of code that look alike but change for different reasons are not duplication — merging them creates coupling.
+
+> Duplication is far cheaper than the wrong abstraction. — Sandi Metz
+
+Rule of three: tolerate duplication twice; abstract on the third occurrence, when you can see what truly varies.
+
+## KISS and YAGNI
+
+- **Keep It Simple**: the simplest design that meets today's requirements, written clearly.
+- **You Aren't Gonna Need It**: no plugin systems, config flags or generic frameworks for hypothetical needs. Make the code easy to change instead.
+
+## Law of Demeter (least knowledge)
+
+A method should talk to its immediate collaborators, not their collaborators: avoid `order.getCustomer().getAddress().getCountry().getTaxRate()`.
+
+```ts
+// Reaching through objects couples you to their structure.
+const rate = order.customer.address.country.taxRate;
+// Ask the object that owns the knowledge.
+const rate2 = order.taxRate();
+```
+
+Data-only structures (DTOs, config objects) are exempt — navigating plain data is fine.
+
+## Tell, don't ask
+
+Instead of pulling data out, deciding, and pushing results back, tell the object to do the work. It keeps rules next to the data they protect.
+
+```ts
+// Ask: the rule lives outside the account.
+if (account.balance >= amount) account.balance -= amount; else throw new Error('insufficient');
+// Tell: the account protects its own invariant.
+account.withdraw(amount);
+```
+
+## Make invalid states unrepresentable
+
+Use types so impossible combinations don't compile.
+
+```ts
+// Allows nonsense: status 'paid' with no paidAt, or 'failed' with a receipt.
+type PaymentBad = { status: string; paidAt?: Date; receiptUrl?: string; error?: string };
+
+// Discriminated union: each state carries exactly its data.
+type Payment =
+  | { status: 'pending' }
+  | { status: 'paid'; paidAt: Date; receiptUrl: string }
+  | { status: 'failed'; error: string };
+```
+
+Also: branded types for IDs (`UserId` vs `OrderId`), value objects that validate in their constructor (`Email.parse`), and `readonly` fields.
+
+## Immutability
+
+Objects that never change can be shared freely, cached, and reasoned about without tracing who mutated them. Prefer `readonly` properties and returning new values from operations (`money.add(other)` returns a new `Money`). Keep mutation inside aggregates that guard invariants.
+
+## Fail fast
+
+Validate inputs at boundaries and throw (or return an error result) immediately, close to the cause. Silent defaults hide bugs until they surface far away.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why do people say 'prefer composition over inheritance'?">
+
+Inheritance ties a subclass to its parent's implementation details and fixes the relationship at compile time, so hierarchies become brittle: a change in the base class ripples into every subclass, and combining behaviours — say retries plus logging plus email or SMS — explodes into a class for every combination. With composition, an object holds collaborators behind interfaces and delegates to them, so behaviours are small independent pieces you can combine and swap at runtime and test separately. I still use inheritance for genuine is-a relationships with a shallow hierarchy, or where a framework expects a base class, but my default is composition.
+
+<Fragment slot="deeper">
+
+- **Pattern that shows composition well?** Decorator — wrapping a sender with retrying and logging layers.
+- **Is DRY always good?** No — merging code that changes for different reasons creates the wrong abstraction.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Composition", "Building behaviour by combining objects that delegate to each other."],
+  ["DRY", "Each piece of knowledge has one authoritative representation."],
+  ["Law of Demeter", "Talk only to immediate collaborators."],
+  ["Tell, don't ask", "Ask objects to perform behaviour rather than pulling out their data."],
+  ["Discriminated union", "A union type tagged by a field, so each variant has exactly its own data."],
+]} />

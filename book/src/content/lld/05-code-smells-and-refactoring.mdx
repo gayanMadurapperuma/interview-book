@@ -1,0 +1,112 @@
+---
+title: Code smells and refactoring
+part: Principles
+order: 5
+level: core
+summary: Recognising the common code smells, the safe refactoring loop under tests, the core refactorings with TypeScript examples, working with legacy code through seams and characterisation tests, and the strangler approach for large rewrites.
+---
+
+**Refactoring** changes the structure of code without changing its behaviour, in small, safe steps. **Code smells** are the surface symptoms that suggest a refactoring might help. Interviewers test this with "here's some code, how would you improve it?" — and real jobs are mostly this.
+
+<Analogy>
+  Renovating a house while living in it. You don't knock down every wall at once; you fix one room at a time, keeping the water and power on, and check nothing broke after each step.
+</Analogy>
+
+## The refactoring loop
+
+<Diagram
+  caption="Refactoring in small steps, each one verified by tests, keeps the code working at all times."
+  chart={`flowchart LR
+    T["Tests pass<br/>(add characterisation<br/>tests if missing)"] --> S["One small<br/>structural change"]
+    S --> R["Run tests"]
+    R -- "green" --> C["Commit"]
+    C --> S
+    R -- "red" --> U["Undo, take a<br/>smaller step"]
+    U --> S`}
+  steps={[
+    { nodes: ["T"], text: "Never refactor without a safety net. If there are no tests, first write tests that pin down current behaviour — even odd behaviour." },
+    { nodes: ["S"], text: "Make one small change: rename, extract a function, move a method. IDE-automated refactorings are safest." },
+    { nodes: ["R", "C"], text: "Run tests after every step and commit when green. Small commits make reviews easy and rollbacks cheap." },
+    { nodes: ["U"], text: "If tests fail, undo rather than debug — the step was too big. Behaviour changes go in separate commits from refactors." },
+  ]}
+/>
+
+## Common smells and the fix
+
+| Smell | Symptom | Typical refactoring |
+|---|---|---|
+| Long function | scrolls off the screen, comments separating sections | Extract Function |
+| Large class / God object | many unrelated fields and methods | Extract Class by responsibility |
+| Long parameter list | 5+ parameters, booleans | Introduce Parameter Object |
+| Primitive obsession | strings for emails, numbers for money | Replace Primitive with Value Object |
+| Feature envy | a method uses another class's data more than its own | Move Function |
+| Data clumps | the same fields travel together | Extract Class / type |
+| Switch on type repeated | same `switch (kind)` in several places | Replace Conditional with Polymorphism |
+| Shotgun surgery | one change edits many files | Move related code together |
+| Divergent change | one class changes for many reasons | Split by responsibility (SRP) |
+| Flag arguments | `render(true, false)` | Split into named functions |
+| Speculative generality | unused hooks and parameters | Inline / remove |
+| Comments explaining *what* | code is unclear | Rename, extract; keep comments for *why* |
+
+## Core refactorings in TypeScript
+
+```ts
+// Before: long function, primitive obsession, flag argument.
+function checkout(cart: Item[], coupon: string, isMember: boolean): number {
+  let total = 0;
+  for (const i of cart) total += i.price * i.qty;
+  if (coupon === 'SAVE10') total *= 0.9;
+  if (isMember) total -= 5;
+  if (total < 0) total = 0;
+  return Math.round(total * 100) / 100;
+}
+
+// After: extracted, named, value object for money, explicit policy objects.
+function checkout(cart: Cart, discounts: Discount[]): Money {
+  const subtotal = cart.subtotal();
+  const discounted = discounts.reduce((m, d) => d.apply(m), subtotal);
+  return discounted.atLeast(Money.zero());
+}
+```
+
+- **Replace conditional with polymorphism**: when the same `switch` on a type appears in several places, give each type a class implementing a common interface.
+- **Guard clauses**: return early for edge cases to flatten nested `if`s.
+- **Introduce parameter object**: `createUser({ name, email, role })` instead of positional args.
+- **Encapsulate collection**: return a read-only view, offer `addItem` instead of exposing the array.
+
+## Legacy code
+
+Michael Feathers defines legacy code as **code without tests**. To change it safely:
+
+1. **Characterisation tests** — call the code with representative inputs and assert what it does now (snapshot outputs).
+2. **Find seams** — places to substitute behaviour without editing: constructor parameters, module boundaries, a function you can wrap.
+3. **Sprout** new code in new, tested functions/classes and call them from the old code; **wrap** old methods to add behaviour before or after.
+4. Break dependencies (extract interface, parameterise constructor) until the code you need to change can run in a test.
+
+## Big changes: strangler fig
+
+Rewrites from scratch usually fail. Instead, route traffic through a facade, build new functionality alongside the old, migrate feature by feature, and delete the old code when nothing calls it. See [Data migrations at scale](/scn/data-migrations-at-scale/) and [Refactoring and error handling](/scn/refactoring-and-error-handling/) for production scenarios.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="You inherit a 2,000-line service class with no tests. How do you improve it?">
+
+I wouldn't start by rewriting it. First I'd add characterisation tests around the behaviour I need to change — calling its public methods with realistic inputs and pinning down current outputs, even strange ones — so I have a safety net. Then I'd find seams: dependencies created inside the class that I can pass in instead, so the code runs in tests. With that in place I'd refactor in small steps, running tests after each: extract functions with clear names, group related methods into new classes by responsibility, and introduce value objects for primitives like money. Behaviour changes would go in separate commits. Over time the god class shrinks into cohesive pieces, and the code stays shippable the whole way.
+
+<Fragment slot="deeper">
+
+- **When is a rewrite justified?** Rarely — when the platform is dead or the domain changed completely; even then, migrate incrementally with a strangler.
+- **Refactor during feature work?** Yes: refactor first to make the change easy, then make the easy change.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Refactoring", "Improving structure without changing behaviour."],
+  ["Code smell", "A surface sign of a deeper design problem."],
+  ["Characterisation test", "A test that records current behaviour before changing code."],
+  ["Seam", "A place where behaviour can be substituted without editing the code there."],
+  ["Strangler fig", "Incrementally replacing a system by routing features to new code."],
+]} />
