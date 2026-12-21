@@ -1,0 +1,116 @@
+---
+title: Machine learning fundamentals for engineers
+part: ML foundations
+order: 33
+level: core
+summary: The ML concepts a backend or AI engineer needs to collaborate with data scientists and pass ML-flavoured interviews — supervised and unsupervised learning, features and labels, training, validation and test splits, overfitting, common models, evaluation metrics, and how LLMs relate to classic ML.
+---
+
+You don't need to train models from scratch to build AI products, but you do need the vocabulary and intuitions of machine learning: how models learn from data, how they fail, and how to measure them. These concepts appear in ML system design interviews and in every conversation with a data science team.
+
+<Analogy>
+  Studying for an exam with past papers. You learn patterns from practice questions (training), check yourself on a few papers you held back (validation), and the real exam (test) shows whether you learned the subject or just memorised the answers to the practice papers (overfitting).
+</Analogy>
+
+## The kinds of learning
+
+| Type | Data | Examples |
+|---|---|---|
+| **Supervised** | inputs with labels | spam or not, price prediction, fraud scoring, click probability |
+| **Unsupervised** | inputs only | clustering customers, anomaly detection, embeddings |
+| **Self-supervised** | labels derived from the data itself | language models predicting the next token |
+| **Reinforcement learning** | actions and rewards | game playing, ranking with feedback, RLHF for LLMs |
+
+Supervised problems split into **classification** (predict a category) and **regression** (predict a number).
+
+## Features, labels and models
+
+- **Features**: the inputs the model sees — numeric (age, price), categorical (country, encoded), text (embeddings), aggregates (purchases in the last 7 days).
+- **Label**: the target to predict (did the user click?).
+- **Model**: a function with parameters learned from data to map features to predictions.
+- **Feature engineering** often matters more than the model choice for tabular data.
+
+## Training, validation, test
+
+<Diagram
+  caption="Data splits and the training loop. The test set is touched once, at the end."
+  chart={`flowchart LR
+    D[("Labelled data")] --> TR["Training set ~70%<br/>fit parameters"]
+    D --> VA["Validation set ~15%<br/>tune, choose model"]
+    D --> TE["Test set ~15%<br/>final, unbiased estimate"]
+    TR --> M["Model"]
+    M --> EV["Evaluate on validation"]
+    EV -- "adjust features /<br/>hyperparameters" --> TR
+    EV --> FINAL["Final check on test"]`}
+  steps={[
+    { nodes: ["D", "TR"], text: "The model learns its parameters by minimising a loss (prediction error) on the training set, usually with gradient descent." },
+    { nodes: ["VA", "EV"], text: "The validation set guides choices — features, model type, hyperparameters — without contaminating the final estimate." },
+    { nodes: ["TE", "FINAL"], text: "The test set is used once to estimate real-world performance. Tuning on it makes the number meaningless." },
+  ]}
+/>
+
+**Time-based splits** matter for anything predictive: train on the past, validate on the future. Random splits leak future information (e.g. a user's later behaviour) into training — **data leakage**, one of the most common ML bugs.
+
+## Overfitting and underfitting
+
+- **Overfitting**: the model memorises training data, including noise; great training score, poor on new data. Remedies: more data, simpler model, regularisation, early stopping, dropout.
+- **Underfitting**: too simple to capture the pattern; poor everywhere. Remedies: richer features, more capable model.
+- The **bias–variance trade-off** names this tension.
+
+## Common models
+
+| Model | Good for | Notes |
+|---|---|---|
+| Linear / logistic regression | baselines, interpretable scoring | fast, needs feature engineering |
+| Decision trees, random forests | tabular data | handle non-linearities |
+| Gradient-boosted trees (XGBoost, LightGBM) | **tabular data — usually the strongest default** | fraud, ranking, churn |
+| Neural networks | images, audio, text, very large data | need lots of data and compute |
+| Embedding models | similarity, retrieval, clustering | see [Embeddings and vector search](/ai/embeddings-and-vector-search/) |
+| Large language models | language tasks, reasoning, generation | prompted or fine-tuned |
+
+## Evaluation metrics
+
+**Classification** — from the confusion matrix (true/false positives/negatives):
+
+- **Precision** = TP / (TP + FP): of what we flagged, how much was right? (Fraud: avoid blocking good customers.)
+- **Recall** = TP / (TP + FN): of all real positives, how many did we catch? (Fraud: catch most fraud.)
+- **F1**: harmonic mean of the two.
+- **ROC-AUC / PR-AUC**: threshold-independent ranking quality; PR-AUC is better for rare positives.
+- **Accuracy** is misleading with imbalanced classes — 99.9% accurate fraud detection may catch no fraud.
+
+**Regression**: MAE (average absolute error), RMSE (penalises large errors).
+
+**Ranking**: precision@k, recall@k, NDCG, MRR — see [Evaluating RAG](/ai/evaluating-rag/) and [search ranking](/ai/design-search-ranking/).
+
+**Calibration**: does a predicted 0.8 mean 80% in reality? Matters when probabilities drive decisions (pricing, thresholds).
+
+**Online metrics** ultimately matter: click-through, conversion, revenue, retention — measured with A/B tests.
+
+## How LLMs relate
+
+LLMs are huge neural networks pre-trained with self-supervised learning on text, then tuned with supervised examples and reinforcement learning from feedback. Using them is mostly **prompting and retrieval** rather than training; fine-tuning adapts behaviour on specific tasks. Classic ML is still the right tool for many structured problems (fraud scores, demand forecasting) — cheaper, faster and easier to evaluate. See [How LLMs work](/ai/how-llms-work/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Your fraud model has 99.5% accuracy. Is it good?">
+
+Not necessarily. Fraud is rare — if only 0.5% of transactions are fraudulent, a model that predicts "not fraud" for everything is 99.5% accurate and useless. I'd look at precision and recall on the fraud class instead: precision tells us how many flagged transactions are really fraud, which drives customer friction, and recall tells us how much fraud we catch, which drives losses. I'd look at the precision–recall curve to choose a threshold based on the business cost of each error, check calibration if scores feed decisions, and validate on a time-based split so we're not leaking future information. Ultimately I'd confirm with an online test measuring fraud losses and false declines.
+
+<Fragment slot="deeper">
+
+- **What's data leakage?** Information unavailable at prediction time leaking into training, inflating offline scores.
+- **Gradient-boosted trees vs neural nets?** Trees usually win on tabular data; neural nets on text, images and audio.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Feature", "An input signal the model uses."],
+  ["Label", "The target value a supervised model learns to predict."],
+  ["Overfitting", "Fitting noise in training data so the model generalises poorly."],
+  ["Data leakage", "Training on information that won't be available at prediction time."],
+  ["Precision / recall", "Correctness of positive predictions / coverage of real positives."],
+  ["Calibration", "Whether predicted probabilities match observed frequencies."],
+]} />

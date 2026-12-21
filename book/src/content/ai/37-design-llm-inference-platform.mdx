@@ -1,0 +1,123 @@
+---
+title: "ML system design: an LLM inference platform"
+part: ML system design
+order: 37
+level: advanced
+summary: Designing an internal platform that serves large language models to many teams — the two phases of inference, KV cache and continuous batching, GPU memory maths, quantisation and parallelism, prefix caching and speculative decoding, routing and autoscaling, multi-tenancy, quotas and cost.
+---
+
+"Design an LLM serving platform" is increasingly common for infrastructure and AI engineering roles: many teams want to call open-weight models (and route to hosted APIs) with good latency, high GPU utilisation and fair sharing. The design is driven by how LLM inference actually uses hardware.
+
+<Callout type="note" title="Check before you quote">
+
+Inference engines and GPU generations change quickly. The mechanisms here — KV cache, batching, quantisation, parallelism — are stable; check specific numbers for your hardware and engine.
+
+</Callout>
+
+## 1. Requirements
+
+- Serve several models (e.g. an 8B and a 70B open-weight model, plus embeddings) to dozens of internal teams.
+- OpenAI/Anthropic-style chat API with streaming; route some traffic to hosted APIs.
+- Targets: time to first token (TTFT) p95 under 1 s, steady tokens/s per stream, high GPU utilisation.
+- Per-team quotas, cost attribution, isolation of noisy neighbours.
+
+## 2. How inference works
+
+- **Prefill**: process the whole prompt in parallel — compute-bound; determines **TTFT**.
+- **Decode**: generate one token at a time, each step reading all model weights and the **KV cache** — memory-bandwidth-bound; determines **time per output token (TPOT)**.
+- **KV cache**: keys and values for every previous token in each layer, kept so each new token doesn't recompute the whole sequence. It grows with context length × batch size and often dominates GPU memory.
+
+Rough memory maths (FP16): weights ≈ 2 bytes × parameters — a 70B model needs ~140 GB, so it needs several GPUs (or quantisation). KV cache per token ≈ 2 (K and V) × layers × KV heads × head dim × 2 bytes; long contexts and big batches multiply it.
+
+## 3. The serving engine
+
+<Diagram
+  caption="Inside a modern inference engine: continuous batching keeps the GPU busy while paged KV memory avoids waste."
+  chart={`flowchart LR
+    RQ["Incoming requests"] --> SCH["Scheduler<br/>continuous batching"]
+    SCH --> PF["Prefill new requests"]
+    SCH --> DC["Decode step for<br/>all active sequences"]
+    PF --> KV[("Paged KV cache<br/>blocks allocated on demand")]
+    DC --> KV
+    KV --> PC["Prefix cache<br/>shared system prompts"]
+    DC --> OUT["Stream tokens"]
+    DC -. "finished sequence frees blocks" .-> SCH`}
+  steps={[
+    { nodes: ["RQ", "SCH"], text: "**Continuous batching**: instead of waiting for a whole batch to finish, the scheduler adds new requests and removes finished ones at every decode step, keeping the GPU saturated." },
+    { nodes: ["PF", "DC"], text: "Prefill (compute-heavy) and decode (bandwidth-heavy) are interleaved; some systems split them onto different GPU pools (disaggregated serving)." },
+    { nodes: ["KV"], text: "**Paged attention** (vLLM's idea) stores the KV cache in fixed-size blocks like virtual memory, avoiding fragmentation and allowing much larger batches." },
+    { nodes: ["PC"], text: "**Prefix caching** reuses KV blocks for identical prompt prefixes (system prompts, few-shot examples), cutting TTFT and cost." },
+    { nodes: ["OUT"], text: "Tokens stream back as they're generated; finished sequences free their blocks immediately for waiting requests." },
+  ]}
+/>
+
+Engines: vLLM, SGLang, TensorRT-LLM, Hugging Face TGI. They expose OpenAI-compatible APIs and implement most of the techniques below.
+
+## 4. Making it faster and cheaper
+
+| Technique | Effect | Trade-off |
+|---|---|---|
+| Quantisation (FP8, INT8, INT4 — AWQ, GPTQ) | smaller weights → fewer GPUs, faster decode | small quality loss; evaluate per task |
+| Tensor parallelism | split each layer across GPUs in a node | needs fast interconnect (NVLink) |
+| Pipeline parallelism | split layers across GPUs/nodes | pipeline bubbles, more latency |
+| Speculative decoding | a small draft model proposes tokens; the big one verifies several at once | gains depend on acceptance rate |
+| Prefix caching | reuse prompt KV | memory for cached blocks |
+| Disaggregated prefill/decode | separate pools tuned for each phase | more complex routing |
+| Smaller / distilled models | far cheaper for simple tasks | route by task difficulty |
+
+## 5. Platform architecture
+
+<Diagram
+  caption="The platform around the engines: a gateway for auth, quotas and routing; model pools that autoscale on queue depth."
+  chart={`flowchart LR
+    T["Team services"] --> GW["LLM gateway<br/>auth, quotas, routing,<br/>logging, cost tags"]
+    GW --> R{"Router"}
+    R --> P8["Pool: 8B model<br/>vLLM replicas"]
+    R --> P70["Pool: 70B model<br/>TP across 4 GPUs"]
+    R --> EMB["Pool: embeddings"]
+    R --> EXT["Hosted API<br/>(fallback / premium)"]
+    P8 --> M["Metrics<br/>TTFT, TPOT, queue depth,<br/>KV usage, GPU util"]
+    P70 --> M
+    M --> AS["Autoscaler"]
+    AS --> P8
+    AS --> P70`}
+/>
+
+- **Gateway**: API keys per team, request validation, token-based **rate limits and quotas** (input + output tokens), priority classes (interactive vs batch), logging with PII controls, cost attribution. See [Reliability and fallbacks](/ai/reliability-and-fallbacks/) and [Cost and latency](/ai/cost-and-latency/).
+- **Router**: picks model and pool; **prefix-aware routing** sends requests sharing a prompt prefix to the same replica to hit its cache; least-loaded by queue depth and KV utilisation, not just request count.
+- **Autoscaling**: on queue depth / KV cache utilisation / TTFT, not CPU. GPU nodes take minutes to start and load weights — keep warm capacity, pre-pull images, cache weights on local NVMe.
+- **Batch tier**: offline jobs (evals, backfills) fill idle capacity at low priority and are pre-empted by interactive traffic.
+- **Fallbacks**: overflow or outages route to a hosted API or a smaller model.
+
+## 6. Multi-tenancy and fairness
+
+Token-bucket quotas per team, priority queues, per-request max tokens, and admission control when KV memory is near full (queue rather than thrash). Separate pools for latency-critical tenants if needed.
+
+## 7. Observability and evaluation
+
+TTFT, TPOT, tokens/s, queue wait, KV cache hit rate, GPU utilisation and memory, error and truncation rates, cost per 1k tokens per team. Gate model or quantisation changes behind eval suites (see [Iterating safely](/ai/iterating-safely/)). Details: [Serving and self-hosting](/ai/serving-and-self-hosting/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you serve a 70B-parameter open model to many internal teams efficiently?">
+
+I'd start from the hardware maths: in 16-bit the weights alone are around 140 GB, so I'd either use tensor parallelism across several GPUs in one node or quantise to FP8 or 4-bit after checking quality on our evals. I'd run a modern engine like vLLM, which uses continuous batching to keep GPUs busy and paged KV-cache memory to fit large batches, plus prefix caching for shared system prompts. In front sits a gateway handling per-team auth, token quotas, priorities and cost attribution, and a router that's prefix-aware and balances on queue depth and KV utilisation. Pools autoscale on queue depth and time to first token, with warm capacity because GPU nodes start slowly, and a batch tier soaks up idle capacity. Overflow or outages fall back to a hosted API. I'd monitor TTFT, time per output token and GPU utilisation, and gate changes behind evals.
+
+<Fragment slot="deeper">
+
+- **Why is decode slow?** Each token needs the full weights and KV cache read from memory — it's bandwidth-bound.
+- **What's speculative decoding?** A small model drafts tokens that the large model verifies in one pass.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Prefill / decode", "Processing the prompt in parallel / generating tokens one at a time."],
+  ["KV cache", "Stored attention keys and values for previous tokens."],
+  ["Continuous batching", "Adding and removing sequences from the batch at every decode step."],
+  ["Paged attention", "Storing the KV cache in fixed-size blocks to avoid fragmentation."],
+  ["TTFT / TPOT", "Time to first token / time per output token."],
+  ["Speculative decoding", "Drafting tokens with a small model and verifying them with the large one."],
+]} />

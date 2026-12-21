@@ -95,7 +95,7 @@ export const SUBJECTS: Subject[] = [
     key: 'ai', name: 'AI Engineering', short: 'AI', volume: 'XII', shelf: 'data-ai',
     tagline: 'Building products on LLMs: RAG, agents, evals.',
     blurb: 'Shipping features on top of large language models as a backend engineer: how models work, calling them well, prompt and context engineering, retrieval, tools and agents, MCP, evals, cost and reliability in production, security, and three systems built end to end.',
-    parts: ['Foundations', 'Talking to models', 'Prompts & context', 'Retrieval', 'Tools & agents', 'Evals', 'Production', 'Safety & security', 'Case studies'],
+    parts: ['Foundations', 'Talking to models', 'Prompts & context', 'Retrieval', 'Tools & agents', 'Evals', 'Production', 'Safety & security', 'Case studies', 'Engineering with AI', 'ML foundations', 'ML system design'],
   },
   {
     key: 'sdi', name: 'System Design Interviews', short: 'SDI', volume: 'XIII', shelf: 'backend',

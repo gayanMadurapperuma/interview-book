@@ -1,0 +1,100 @@
+---
+title: Reviewing and verifying AI-generated code
+part: Engineering with AI
+order: 32
+level: core
+summary: The failure modes specific to AI-generated code — hallucinated APIs, subtle logic errors, security gaps, over-engineering, tests that test nothing — a review checklist for backend changes, verification techniques from property-based tests to mutation testing, and supply-chain risks.
+---
+
+AI-generated code is **plausible by construction**: it compiles, follows conventions and reads well — which makes its mistakes harder to spot than a beginner's. Reviewing it well is now a core engineering skill. The good news: the same habits that catch human bugs catch these, applied deliberately.
+
+## Failure modes to expect
+
+| Failure | Example |
+|---|---|
+| Hallucinated or outdated APIs | a method that doesn't exist in your library version, a removed config option |
+| Subtle logic errors | off-by-one in pagination, wrong timezone handling, inverted condition on an edge case |
+| Missing error handling | happy path only; unhandled promise rejection; swallowed errors |
+| Security gaps | string-built SQL, missing authorization check, secrets in logs, permissive CORS, SSRF via user URLs |
+| Concurrency bugs | check-then-act races, non-idempotent retries, shared mutable state |
+| Performance traps | N+1 queries, loading whole tables, unbounded concurrency, sync crypto in hot paths |
+| Over-engineering | abstractions and config nobody asked for, duplicated helpers that already exist |
+| Weak tests | tests asserting the implementation's own output, mocking the thing under test, no edge cases |
+| Scope creep | unrelated files reformatted or "improved" |
+
+## A review checklist for backend changes
+
+<Diagram
+  caption="Review in passes, from 'is this the right change' down to details. Each pass looks for different bugs."
+  chart={`flowchart TB
+    A["1. Intent<br/>does it solve the spec, only the spec?"] --> B["2. Correctness<br/>edge cases, errors, concurrency"]
+    B --> C["3. Security<br/>input, authz, secrets, injection"]
+    C --> D["4. Operability<br/>logs, metrics, timeouts, migrations"]
+    D --> E["5. Tests<br/>would they fail if the code were wrong?"]
+    E --> F["6. Fit<br/>conventions, reuse, simplicity"]`}
+  steps={[
+    { nodes: ["A"], text: "Compare the diff to the spec. Unrequested changes are a red flag — ask why or revert them." },
+    { nodes: ["B"], text: "Walk the edge cases: empty, null, huge, duplicate, concurrent, partial failure. Check every awaited call's failure path." },
+    { nodes: ["C"], text: "Trace untrusted input to sinks (SQL, shell, HTML, URLs, file paths). Check authorization on every new endpoint or query." },
+    { nodes: ["D"], text: "Will you be able to debug this at 3 a.m.? Timeouts, structured logs, metrics, safe migrations, feature flags." },
+    { nodes: ["E"], text: "Do the tests check behaviour and edge cases? Would they fail if you broke the code?" },
+    { nodes: ["F"], text: "Does it reuse existing helpers, follow conventions, and stay as simple as the problem needs?" },
+  ]}
+/>
+
+Specific checks worth automating or always doing:
+
+- **Dependencies**: every new package exists, is the intended one (typo-squatting and "slopsquatting" — packages registered under names models tend to invent), is maintained, and is necessary. See [npm and the supply chain](/node/npm-and-supply-chain/).
+- **API reality check**: open the library docs or types for any unfamiliar call.
+- **Migrations**: locking behaviour on large tables, backfill strategy, reversibility.
+- **Secrets and data**: nothing sensitive logged or committed.
+
+## Verification techniques
+
+- **Tests first** (or at least before trusting): you or the spec define the expected behaviour, not the generated code.
+- **Property-based tests** check invariants over many generated inputs — great at finding edge cases generated code misses:
+
+```ts
+import fc from 'fast-check';
+test('split shares always sum to the amount', () => {
+  fc.assert(fc.property(fc.integer({ min: 1, max: 1e7 }), fc.integer({ min: 1, max: 50 }), (amount, n) => {
+    const shares = equalSplit(amount, n);
+    return shares.reduce((a, b) => a + b, 0) === amount && Math.max(...shares) - Math.min(...shares) <= 1;
+  }));
+});
+```
+
+- **Mutation testing** (Stryker): automatically introduces bugs; surviving mutants reveal tests that don't test anything.
+- **Type strictness**: `strict`, `noUncheckedIndexedAccess` catch a class of generated mistakes for free.
+- **Static analysis and security scanning**: ESLint security rules, Semgrep/CodeQL, dependency audits in CI.
+- **Run it**: exercise the feature locally or in a preview environment; read the logs it produces.
+- **Differential testing** for refactors and migrations: run old and new implementations on the same inputs and compare.
+
+See [Testing strategy](/dlv/testing-strategy/) and [Property-based and contract tests](/dlv/contract-and-property-testing/) for depth.
+
+## Using AI to review
+
+AI reviewers are useful as a **second pass** — they catch inconsistencies, missing null checks, and unclear names quickly — but they share blind spots with AI authors. Keep a human accountable for every merge, especially for security, data and architecture.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What do you look for when reviewing code written by an AI assistant?">
+
+First, intent: does the diff do exactly what the spec asked and nothing else? Generated code often adds unrequested changes. Then correctness at the edges — empty and huge inputs, error paths on every awaited call, retries and concurrent requests — since happy paths are usually fine. Then security: I trace untrusted input to SQL, shell, URLs and HTML, check authorization on new endpoints, and confirm no secrets are logged. I verify any unfamiliar library call against real documentation, because hallucinated or outdated APIs are common, and I check new dependencies really exist and are needed. Finally the tests: would they fail if the code were wrong? Property-based tests and occasional mutation testing are good at exposing tests that only mirror the implementation.
+
+<Fragment slot="deeper">
+
+- **What's slopsquatting?** Attackers registering package names that models tend to hallucinate.
+- **Should AI review AI code?** As a second pass, with a human accountable for the merge.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Hallucinated API", "A function, option or package that the model invents or recalls from an old version."],
+  ["Property-based test", "A test that checks an invariant across many generated inputs."],
+  ["Mutation testing", "Injecting bugs to check whether tests detect them."],
+  ["Slopsquatting", "Registering package names that AI tools tend to hallucinate, to distribute malware."],
+]} />
