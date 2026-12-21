@@ -1,0 +1,151 @@
+---
+title: "Ticketmaster: deep dives"
+part: Ticketmaster
+order: 5
+level: advanced
+summary: Preventing double booking under contention — pessimistic locks, conditional updates, Redis locks with TTLs — expiring holds reliably, a virtual waiting room for on-sale spikes, pushing seat-map changes instead of polling, and making payment and booking agree with idempotency and webhooks.
+---
+
+The high-level design works on a quiet day. The deep dives are where you earn a senior rating: each one takes a **non-functional requirement** — no double booking, survive the spike, never charge without a ticket — and shows the mechanism, the alternatives, and why you chose one.
+
+## Deep dive 1: no double booking
+
+Thousands of users can click "hold" on the same seat within milliseconds. Exactly one may win.
+
+| Approach | How | Pros | Cons |
+|---|---|---|---|
+| Check then write in app code | `SELECT` status, if available `UPDATE` | simple | **race condition** — two requests both see "available" |
+| Pessimistic lock | `SELECT … FOR UPDATE` in a transaction, then update | correct, familiar | holds row locks during the transaction; lock queues on hot seats; deadlocks if seat order differs |
+| **Conditional (atomic) update** | `UPDATE … SET status='held' WHERE … AND status='available'`, check rows affected | correct, one round trip, no lock held across requests | must design the condition carefully |
+| Optimistic versioning | read `version`, `UPDATE … WHERE version = :v` | good for read-modify-write of richer state | retries under heavy contention |
+| Distributed lock (Redis `SET NX PX`) | lock key per seat with TTL, then write DB | takes load off the DB | **two sources of truth**; lock can expire while the holder is paused; still need DB check |
+
+The strong answer: **the database is the source of truth, and the hold is a single conditional update**:
+
+```sql
+-- Hold seats A12 and A13 for hold :hold_id, all or nothing
+BEGIN;
+UPDATE event_seat
+   SET status = 'held', hold_id = :hold_id, hold_expires_at = now() + interval '10 minutes', version = version + 1
+ WHERE event_id = :event_id
+   AND seat_id  = ANY(:seat_ids)
+   AND (status = 'available' OR (status = 'held' AND hold_expires_at < now()))   -- expired holds count as free
+RETURNING seat_id;
+-- In application code: if rows returned <> number of seats requested → ROLLBACK and return 409 with the missing seats
+COMMIT;
+```
+
+<Diagram
+  sequence
+  caption="Two users race for seat A12. The conditional update lets exactly one win, with no lock held between requests."
+  chart={`sequenceDiagram
+    participant A as User A
+    participant B as User B
+    participant DB as Postgres
+    A->>DB: UPDATE A12 → held(A) WHERE available
+    B->>DB: UPDATE A12 → held(B) WHERE available
+    DB-->>A: 1 row (A wins)
+    DB-->>B: 0 rows (condition false after A's commit)
+    Note over B: API returns 409, client shows seat taken`}
+  notes={[
+    "User A's update arrives first and takes the row lock for the duration of a single statement.",
+    "User B's identical update waits briefly on that row lock.",
+    "A's transaction commits. One row was updated, so A holds the seat.",
+    "When B's update re-evaluates the condition, the status is now held, so zero rows match. B gets a 409 immediately: nobody double-books and nobody waits long.",
+  ]}
+/>
+
+Notes worth saying:
+
+- **Expired holds count as free in the condition** ("lazy expiry"), so correctness doesn't depend on a background job running on time.
+- Sort `seat_ids` consistently if you ever take explicit locks, to avoid deadlocks.
+- Redis can still help as a **fast pre-check** (seat map cache marks a seat held so most users never even try), but the database decides.
+
+## Deep dive 2: expiring holds
+
+A hold must end if the user walks away. Combine:
+
+1. **Lazy expiry** in the hold condition (above) — correctness.
+2. **A sweeper** every few seconds: `UPDATE event_seat SET status='available', hold_id=NULL WHERE status='held' AND hold_expires_at < now()` — so the seat map shows the seat as free again, and emits change events.
+3. **Explicit release** when the user abandons checkout.
+
+Alternatives: a Redis key with TTL and keyspace notifications, or a delayed message per hold (SQS delay queue). These are fine as triggers, but the database row with `hold_expires_at` stays authoritative.
+
+## Deep dive 3: surviving the on-sale stampede
+
+2M users for 50k seats. If they all hit the inventory service, the database melts and the experience is a lottery of timeouts. The answer is a **virtual waiting room**:
+
+<Diagram
+  caption="A virtual waiting room in front of the purchase flow. Users get a place in line; only admitted users can reach holds and booking."
+  chart={`flowchart LR
+    U["2M users"] --> CDN["CDN + bot protection"]
+    CDN --> WR["Waiting room service<br/>issues queue position"]
+    WR --> Q[("Redis sorted set<br/>event queue")]
+    AD["Admission controller<br/>N users/s"] --> Q
+    AD --> TK["Signed access token<br/>valid 15 min"]
+    TK --> SHOP["Purchase flow<br/>seat map · holds · booking"]
+    U -. "SSE: position, ETA" .-> WR`}
+  steps={[
+    { nodes: ["U", "CDN"], text: "Traffic first hits a **CDN** with bot detection and static pages, absorbing most of the load before it reaches us." },
+    { nodes: ["WR", "Q"], text: "Each user gets a **position in a queue** (a Redis sorted set by join time, randomised for users who arrived before the on-sale to stop early-refresh advantages)." },
+    { nodes: ["AD"], text: "An **admission controller** lets users out at a rate the purchase flow can handle — tuned to seat-sale throughput, not server capacity alone." },
+    { nodes: ["TK"], text: "Admitted users receive a **signed, short-lived access token**; the purchase APIs reject requests without one." },
+    { nodes: ["SHOP"], text: "Only a few thousand users at a time are shopping, so holds contend far less and pages stay fast." },
+  ]}
+/>
+
+- Tell users their **position and ETA** (SSE or polling every 30 s from cache).
+- **Stop admitting** when inventory runs out, and tell the queue immediately.
+- **Fairness and bots**: one queue slot per verified account, CAPTCHA/attestation at join, per-account ticket limits, device fingerprinting.
+- The waiting room is cheap to scale: it's mostly static content plus a sorted set.
+
+## Deep dive 4: the seat map without polling
+
+Two million clients polling a seat map every two seconds is a million reads per second. Instead:
+
+- Keep each event's **seat map in Redis** (a bitmap or hash of status per seat), updated from database change events.
+- Clients load the map once (from cache or a CDN-cached snapshot a few seconds old), then receive **deltas over SSE** ("A12 held", "B4 available").
+- With the waiting room, only admitted users need a live map at all.
+
+Staleness is acceptable here: the map is a hint; the hold's conditional update is the truth, and a 409 tells the user the seat just went.
+
+## Deep dive 5: payment and booking must agree
+
+The dangerous cases: **charged but no ticket**, or **ticket but no charge**, or **charged twice**.
+
+<Diagram
+  sequence
+  caption="Webhook-driven confirmation with idempotency, including the hold-expired race."
+  chart={`sequenceDiagram
+    participant BK as Booking service
+    participant DB as Postgres
+    participant P as Payment provider
+    BK->>DB: booking pending (unique per hold)
+    BK->>P: create payment, idempotency key = bookingId
+    P-->>BK: webhook succeeded (may arrive twice)
+    BK->>DB: tx: seats held(by this hold)→booked, booking confirmed
+    alt seats no longer held by this hold
+      BK->>P: refund (idempotency key = bookingId-refund)
+      BK->>DB: booking refunded
+    end`}
+  notes={[
+    "One booking per hold, enforced by a unique constraint, so double-clicks can't create two.",
+    "The provider's idempotency key makes retried payment creation return the same payment.",
+    "Webhooks are at-least-once. Verify the signature and process idempotently, using the payment ID as the dedupe key.",
+    "Confirm in one transaction, conditional on the seats still being held by this hold.",
+    "If the hold expired and someone else took the seat before payment completed, the confirm finds nothing to update, so we refund automatically. This rare case is designed for, not ignored.",
+    "Record the outcome. Reconciliation jobs compare provider payments with bookings daily.",
+  ]}
+/>
+
+Extra protection:
+
+- **Extend the hold** while payment is in progress (a short grace period when the user starts paying), to make the expired-race rare.
+- **Outbox pattern** for "booking confirmed" events (emails, tickets, analytics), so they're published exactly when the transaction commits ([Distributed transactions](/sd/distributed-transactions/)).
+- **Daily reconciliation** between provider settlements and bookings.
+
+## Deep dive 6: search
+
+Event search is classic read-heavy, eventually consistent search: **OpenSearch** with fields for name, performer, venue, city, date and a geo point, fed by **CDC** from Postgres; results cached at the CDN for popular queries; an "on sale soon" index for upcoming hot events. Availability counts in search results come from the cache, approximately. See [Search engines](/sd/search-engines/).
+
+Next: [failures, the interview script, and the variants of this pattern](/sdi/ticketmaster-at-scale/).

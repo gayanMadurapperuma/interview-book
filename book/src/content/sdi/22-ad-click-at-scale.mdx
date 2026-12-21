@@ -1,0 +1,86 @@
+---
+title: "Ad-click aggregator: at scale, in the interview, and its variants"
+part: Ad-click aggregator
+order: 22
+level: advanced
+summary: Failure modes from Kafka outages to backfills, scaling the log, processors and OLAP store, monitoring correctness, a 45-minute interview script, level expectations, and how the aggregation pattern adapts to top-K trending, leaderboards, metrics, A/B testing and usage billing.
+---
+
+Aggregation pipelines fail quietly: the job is green but the numbers are wrong. The last part of the interview shows you can keep them correct through failures and spikes, prove it, and reuse the pattern for any "count things in a stream" question.
+
+## Failure modes
+
+| Failure | What happens | Design response |
+|---|---|---|
+| Kafka unavailable | click service can't produce | buffer to local disk with bounded size and retry; still redirect (accept small loss risk only if business agrees) |
+| Flink job crash | processing stops | restart from checkpoint; state and offsets consistent; lag catches up |
+| Bad deploy miscounts | wrong aggregates | replay from Kafka (retention ≥ 7 days) or recompute from the lake; versioned output tables |
+| Late-arriving burst (mobile SDK batch) | windows already closed | allowed lateness + side output; batch recount for billing |
+| Hot ad spike | one partition lags | key salting and pre-aggregation; autoscale; alerts on per-partition lag |
+| OLAP store slow | dashboards slow | query cache, rollup tables, replicas; ingestion continues via Kafka buffering |
+| Click fraud wave | inflated counts | invalid-click filters in stream; deeper models in batch; credits to advertisers |
+| Stream vs batch disagree | dashboard ≠ invoice | daily reconciliation report; alert above a tolerance (e.g. 0.1%); batch overwrites provisional |
+
+## Scaling
+
+- **Kafka**: partitions sized for peak (1M/s ÷ ~10k/s per partition ≈ 100+ partitions), replication factor 3, retention for replay.
+- **Flink**: parallelism matched to partitions; RocksDB state with incremental checkpoints to S3; scale out by rescaling from a savepoint.
+- **OLAP**: time-partitioned segments, rollups (minute → hour → day) with retention per granularity (minute data for 30 days, hourly for 2 years).
+- **Lake**: Parquet/Iceberg partitioned by date and hour for cheap recounts (see the [Data Engineering volume](/de/stream-processing/)).
+
+## Monitoring correctness
+
+Consumer lag per partition, watermark delay, late-event rate, dedup hit rate, invalid-click rate, end-to-end freshness (now − latest window in OLAP), and a daily **stream-vs-batch reconciliation** diff per advertiser. Alert on unexpected drops in click volume per ad (often a tracking bug, not a real drop).
+
+## The 45-minute interview script
+
+1. **0–5 min — Requirements.** Redirect fast; record every click; query per ad per minute; billing exact. Freshness vs accuracy.
+2. **5–8 min — Estimates.** 100k avg / 1M peak clicks/s; 5 TB/day raw; aggregates far smaller ⇒ log first, pre-aggregate, OLAP.
+3. **8–13 min — API and data.** Signed click URLs with click IDs; query API with provisional/final; raw vs aggregate schemas.
+4. **13–23 min — High-level design.** Click service → Kafka → Flink → OLAP → query service; Kafka → lake → batch recount → billing.
+5. **23–38 min — Deep dives.** Exactly-once-enough (dedup, checkpoints, upserts); event time, watermarks and late data; hot keys; top-K; Lambda vs Kappa.
+6. **38–43 min — Failures and scale.** Replay, reconciliation, partitions, retention, fraud.
+7. **43–45 min — Wrap-up.** Trade-offs; extensions (conversions, attribution, real-time budget pacing).
+
+## What's expected by level
+
+- **Mid** — decouples capture from counting with a queue; aggregates periodically; stores aggregates for queries.
+- **Senior** — event time vs processing time; windows and watermarks; dedup by click ID; checkpoints and idempotent sinks; OLAP choice; hot-key handling; batch reconciliation for billing.
+- **Staff+** — accuracy contracts with the business (provisional vs final, tolerances); Lambda vs Kappa trade-offs and operating cost; replay and backfill strategy; fraud as an adversarial system; data retention and privacy (hashing device IDs, consent).
+
+## Apply the pattern
+
+The skeleton — **capture to a durable log, aggregate by event time in a stream processor with dedup and watermarks, write idempotent rollups to an OLAP or key-value store, keep raw data for exact recomputation** — adapts:
+
+- **Top-K trending (hashtags, YouTube views)** — same pipeline with a top-K stage: per-window counts → heaps per partition → merged global top-K, or Count-Min Sketch for huge cardinality; results cached in Redis for the home page.
+- **Real-time leaderboard** — for a single game or contest, a **Redis sorted set** (`ZINCRBY`, `ZREVRANGE`) is enough; for millions of players across shards, pre-aggregate per shard and merge, or bucket scores to compute approximate ranks.
+- **Metrics and monitoring (Prometheus/Datadog-like)** — agents push or are scraped; a time-series database with compression and downsampling; alert rules evaluated over windows; high-cardinality labels are the main scaling enemy.
+- **A/B testing platform** — assignment service (deterministic hashing of user ID per experiment), exposure and conversion events through the same log, aggregation per variant, and statistics (confidence intervals, sequential testing) in the batch layer.
+- **Usage metering and billing (Stripe, cloud providers)** — events with idempotency keys, exact aggregation per customer per period, the batch path as source of truth for invoices, and audit trails.
+
+<Diagram
+  caption="The stream-aggregation skeleton shared by these designs."
+  chart={`flowchart LR
+    EV["Events<br/>unique ids, event time"] --> LOG[("Durable log<br/>partitioned by key")]
+    LOG --> SP["Stream processor<br/>dedupe · window · watermark"]
+    SP --> AGG[("Rollups<br/>OLAP / Redis / TSDB")]
+    AGG --> Q["Queries + dashboards"]
+    LOG --> RAW[("Raw archive")]
+    RAW --> B["Batch recompute"]
+    B -. "reconcile / correct" .-> AGG`}
+/>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you count ad clicks accurately enough to bill on, while still showing advertisers near-real-time numbers?">
+
+I'd separate capture, fast aggregation and exact aggregation. The click URL is signed and carries a unique click ID; the click service writes the event to Kafka, keyed by ad, and redirects the user immediately, so aggregation never slows the click. Flink consumes the log, deduplicates by click ID using keyed state with a TTL, filters invalid clicks, and counts per ad per one-minute window by event time, using watermarks so slightly late clicks still land in the right minute. Flink checkpoints state and offsets together, and results are written to an OLAP store such as ClickHouse or Druid as upserts per ad and minute, so a replay overwrites rather than double-counts. Dashboards read that store and are fresh within about a minute, marked provisional. Raw clicks are also archived to the lake, and a daily batch job recounts with full dedup and fraud filtering; those final numbers drive invoices and replace the provisional ones, with a reconciliation report that alerts if the two paths disagree beyond a small tolerance. Hot ads are handled by salting keys and pre-aggregating.
+
+<Fragment slot="deeper">
+
+- **What's a watermark?** An estimate that no events older than time T are still expected, used to decide when a window is complete.
+- **Is it exactly once?** Effectively once: at-least-once delivery plus dedup, checkpoints and idempotent sinks, with batch reconciliation.
+- **Lambda or Kappa?** Kappa for the fresh path, with a batch recount for billing because invoices need an auditable, exact source.
+
+</Fragment>
+</InterviewAnswer>

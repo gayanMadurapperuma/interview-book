@@ -1,0 +1,169 @@
+---
+title: "Ticketmaster: API, data model and high-level design"
+part: Ticketmaster
+order: 4
+level: core
+summary: The REST API for search, seat maps, holds and bookings, the relational schema for inventory, and the high-level design built up one requirement at a time — browse and search, the seat map, holding seats, and booking with payment.
+---
+
+With the requirements and the seat lifecycle agreed, the next 15 minutes of the interview are an **API**, a **data model**, and a **high-level design that satisfies every functional requirement simply**. Build it up one requirement at a time, walking a request through each new piece; the hard parts (contention, spikes, payments) get their own deep dives next.
+
+## API
+
+```text
+GET  /events?q=&city=&from=&to=&page=        → search results (eventually consistent)
+GET  /events/{eventId}                        → event details
+GET  /events/{eventId}/seats                  → seat map with status per seat (cached, live updates)
+GET  /events/{eventId}/seats/stream           → SSE stream of seat status changes
+
+POST /events/{eventId}/holds                  → hold seats
+     body: { seatIds: [...] }   headers: Idempotency-Key
+     → 201 { holdId, seatIds, expiresAt }  |  409 { unavailable: [...] }
+DELETE /holds/{holdId}                        → release a hold
+
+POST /holds/{holdId}/booking                  → start payment for a hold
+     headers: Idempotency-Key
+     → 201 { bookingId, paymentClientSecret, status: 'pending' }
+GET  /bookings/{bookingId}                    → status: pending | confirmed | failed
+POST /webhooks/payments                        → payment provider callback (signed)
+```
+
+Design notes to say out loud:
+
+- The **user** comes from the auth token, never from the body.
+- **Idempotency keys** on holds and bookings so retries (flaky mobile networks during a stampede) don't create duplicate holds or charges ([Delivery and idempotency](/sd/delivery-idempotency/)).
+- A hold of several seats is **all or nothing** — partial holds frustrate users and leave orphans.
+- Booking is **asynchronous**: the client pays with the provider, and the provider's **webhook** is the source of truth for success.
+
+## Data model
+
+<Diagram
+  caption="The core relational schema. Inventory is one row per seat per event; holds and bookings reference those rows."
+  chart={`erDiagram
+    EVENT ||--o{ EVENT_SEAT : has
+    VENUE ||--o{ SEAT : contains
+    SEAT ||--o{ EVENT_SEAT : "sold per event"
+    USER ||--o{ HOLD : places
+    HOLD ||--o{ EVENT_SEAT : claims
+    HOLD ||--o| BOOKING : becomes
+    EVENT { uuid id PK
+      uuid venue_id FK
+      text name
+      timestamptz starts_at
+      timestamptz on_sale_at }
+    EVENT_SEAT { uuid event_id PK
+      uuid seat_id PK
+      text status
+      uuid hold_id
+      timestamptz hold_expires_at
+      int price_cents
+      int version }
+    HOLD { uuid id PK
+      uuid user_id FK
+      uuid event_id
+      timestamptz expires_at
+      text state }
+    BOOKING { uuid id PK
+      uuid hold_id FK
+      text payment_id
+      text status
+      int total_cents }`}
+/>
+
+```sql
+CREATE TABLE event_seat (
+  event_id        uuid NOT NULL,
+  seat_id         uuid NOT NULL,
+  status          text NOT NULL CHECK (status IN ('available','held','booked')),
+  hold_id         uuid,
+  hold_expires_at timestamptz,
+  price_cents     int  NOT NULL,
+  version         int  NOT NULL DEFAULT 0,
+  PRIMARY KEY (event_id, seat_id)
+);
+CREATE INDEX ON event_seat (event_id, status);
+
+CREATE TABLE booking (
+  id          uuid PRIMARY KEY,
+  hold_id     uuid NOT NULL UNIQUE,          -- one booking per hold, enforced by the database
+  user_id     uuid NOT NULL,
+  payment_id  text UNIQUE,
+  status      text NOT NULL,                  -- pending | confirmed | failed | refunded
+  total_cents int  NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+```
+
+**Why relational?** Bookings need transactions and constraints (unique hold per booking, conditional status changes), and the per-event working set is small (tens of thousands of rows). Partition by `event_id` when one database isn't enough: every booking touches a single event, so it never needs cross-shard transactions. Search and browsing use **other stores** fed from this one.
+
+## High-level design, one requirement at a time
+
+<Diagram
+  caption="The high-level design, built up requirement by requirement. Step through to see each addition."
+  chart={`flowchart LR
+    C["Clients<br/>web · mobile"] --> GW["API gateway<br/>auth · rate limits"]
+    GW --> ES["Event service"]
+    GW --> SS["Search service"]
+    GW --> INV["Inventory service<br/>seat map · holds"]
+    GW --> BK["Booking service"]
+    ES --> DB[("Postgres<br/>events · event_seat · bookings")]
+    INV --> DB
+    BK --> DB
+    DB -. "CDC" .-> OS[("OpenSearch<br/>event search")]
+    SS --> OS
+    INV --> RC[("Redis<br/>seat-map cache")]
+    BK --> PAY["Payment provider"]
+    PAY -. "webhook" .-> BK
+    C -. "SSE seat updates" .-> INV`}
+  steps={[
+    { nodes: ["C", "GW"], text: "Every request enters through an **API gateway**: TLS, authentication, per-user rate limits, routing." },
+    { nodes: ["ES", "DB"], text: "**Requirement 1 (browse)**: the event service reads events and venues from **Postgres**." },
+    { nodes: ["SS", "OS"], text: "**Requirement 1 (search)**: full-text and filtered search goes to **OpenSearch**, kept in sync from Postgres via change data capture. Eventually consistent — fine for browsing." },
+    { nodes: ["INV", "RC"], text: "**Requirement 2 (seat map)**: the inventory service serves seat status from a **Redis cache** of each event's seat map, and pushes changes over **SSE** so clients don't poll." },
+    { nodes: ["INV", "DB"], text: "**Requirement 3 (hold)**: holds are a **conditional update** on `event_seat` in Postgres — the source of truth. Details in the deep dive." },
+    { nodes: ["BK", "PAY"], text: "**Requirement 4 (book)**: the booking service creates a pending booking and a payment with the provider; the **webhook** confirms it and marks seats booked." },
+  ]}
+/>
+
+### Walking through a booking
+
+<Diagram
+  sequence
+  caption="The happy path from seat map to confirmed ticket."
+  chart={`sequenceDiagram
+    participant U as User
+    participant INV as Inventory service
+    participant DB as Postgres
+    participant BK as Booking service
+    participant P as Payment provider
+    U->>INV: GET seats (from cache) + open SSE
+    U->>INV: POST holds {A12, A13}
+    INV->>DB: UPDATE event_seat SET held … WHERE available
+    DB-->>INV: 2 rows updated
+    INV-->>U: 201 holdId, expiresAt (+10 min)
+    U->>BK: POST booking for holdId
+    BK->>DB: insert booking (pending)
+    BK->>P: create payment (idempotency key = bookingId)
+    BK-->>U: client secret
+    U->>P: pays (card, 3-D Secure)
+    P-->>BK: webhook: payment succeeded
+    BK->>DB: tx: seats held→booked, booking confirmed
+    BK-->>U: confirmed (push / email)`}
+  notes={[
+    "The seat map comes from a cache, and live changes arrive over SSE.",
+    "The user picks two seats and asks to hold them.",
+    "One conditional UPDATE claims both seats only if both are still available.",
+    "Both rows changed, so the hold succeeded. If fewer changed, the transaction rolls back and the API returns 409.",
+    "The client shows a 10-minute countdown.",
+    "The user proceeds to pay for the hold.",
+    "A pending booking row is created, unique per hold.",
+    "A payment is created with the provider, using the booking ID as its idempotency key.",
+    "The client gets what it needs to complete payment with the provider directly. Card data never touches our servers.",
+    "The user completes payment, possibly including a bank challenge.",
+    "The provider calls our webhook. This, not the client, is the source of truth for success.",
+    "In one transaction, seats move from held to booked — only if still held by this hold — and the booking is confirmed.",
+    "The user gets tickets. If the hold had expired, we refund instead (see deep dives).",
+  ]}
+/>
+
+This design is correct and complete for a normal day. Ask the interviewer which hard part they want first — usually **double booking under contention** or **the on-sale spike**. Both are in [the deep dives](/sdi/ticketmaster-deep-dives/).
