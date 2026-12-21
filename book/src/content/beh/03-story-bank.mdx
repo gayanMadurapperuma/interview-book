@@ -1,0 +1,114 @@
+---
+title: Building your story bank
+part: The behavioural round
+order: 3
+level: foundation
+summary: Mining your experience for eight to ten strong stories, mapping each story to several competencies with a matrix, choosing the right story under pressure, keeping stories fresh and honest, and what to do when you lack experience in an area.
+---
+
+You can't prepare an answer for every possible question — there are hundreds. You can prepare **eight to ten rich stories** that each answer many questions. A **story bank** mapped against common competencies lets you pick the right story in seconds during the interview.
+
+<Analogy>
+  A chef's prepared ingredients. You don't cook every possible dish in advance; you prep versatile ingredients that combine into whatever is ordered. A good story about a migration can answer "ownership", "ambiguity", "conflict" and "biggest technical challenge" — with a different emphasis each time.
+</Analogy>
+
+## Step 1: mine your experience
+
+Go through the last 3–5 years — projects, incidents, team changes, reviews — and list moments that fit any of these prompts:
+
+- A project you're most proud of; the hardest technical problem you solved.
+- A time something went wrong (outage, missed deadline, bad decision) — especially yours.
+- A disagreement with a peer, manager, or another team.
+- A time you took on something nobody owned.
+- A time you changed your mind, or someone changed it.
+- Working with unclear requirements; pushing back on a request.
+- Mentoring, onboarding, or improving how the team works.
+- Prioritising under pressure; saying no.
+- Receiving difficult feedback.
+- Influencing a decision without authority.
+
+Aim for 15 raw candidates, then keep the strongest 8–10: recent, significant, with your clear contribution, a real difficulty, and an outcome.
+
+## Step 2: write each as STAR bullets
+
+Five short bullets each (see [the STAR method](/beh/star-method/)), plus: the numbers, the people involved, the alternatives you considered, and what you'd do differently. Keep them as notes, not scripts — scripts sound rehearsed.
+
+## Step 3: map stories to competencies
+
+<Diagram
+  caption="A story-bank matrix: each story covers several competencies, and each competency has at least two stories."
+  chart={`flowchart LR
+    S1["Checkout latency fix"] --> O["Ownership"]
+    S1 --> I["Impact"]
+    S1 --> C["Cross-team conflict"]
+    S2["Payments outage I caused"] --> F["Failure / learning"]
+    S2 --> O
+    S3["Ambiguous migration project"] --> A["Ambiguity"]
+    S3 --> L["Leadership"]
+    S4["Mentoring a new hire"] --> L
+    S4 --> G["Growing others"]
+    S5["Pushed back on a deadline"] --> C
+    S5 --> CU["Customer focus"]`}
+  steps={[
+    { nodes: ["S1", "O", "I", "C"], text: "A strong story serves several competencies: the latency fix shows ownership, measurable impact and resolving a disagreement with another team." },
+    { nodes: ["S2", "F"], text: "Have at least one honest failure story where you were at fault — it's asked in almost every loop." },
+    { nodes: ["S3", "A", "L", "S4", "G"], text: "Cover ambiguity and leadership with different stories so you don't repeat one in the same loop." },
+    { nodes: ["S5", "CU"], text: "Check every competency has two stories. Gaps tell you what to recall harder — or what to develop in your current job." },
+  ]}
+/>
+
+A simple table works as well:
+
+| Story | Ownership | Conflict | Failure | Ambiguity | Leadership | Impact | Customer |
+|---|---|---|---|---|---|---|---|
+| Checkout latency fix | ✓ | ✓ | | | | ✓ | ✓ |
+| Outage I caused | ✓ | | ✓ | | | | |
+| Migration with no spec | ✓ | | | ✓ | ✓ | ✓ | |
+| Mentoring a new hire | | | | | ✓ | | |
+| Pushed back on a deadline | | ✓ | | | | | ✓ |
+
+## Step 4: choose under pressure
+
+When a question comes:
+
+1. Identify the **competency** behind it ("Tell me about a time you disagreed with your manager" → conflict, judgement).
+2. Pick the story from your bank that shows it best and hasn't been used yet in this loop (interviewers compare notes).
+3. Adjust the emphasis: same story, different Action details.
+
+It's fine to take a few seconds: "Let me think of the best example."
+
+## Keeping stories honest and fresh
+
+- **Recency**: prefer the last two to three years; older stories invite "what have you done lately?".
+- **Accuracy**: interviewers probe until details run out; only tell what you can discuss in depth.
+- **Confidentiality**: anonymise company-sensitive details ("a large retail client", "a payments provider").
+- **Balance**: not every story should be a triumph; one or two should show struggle and learning.
+
+## When you lack an example
+
+- Use a smaller-scale or non-work example (open source, university team project, volunteering) and say so.
+- Be honest: "I haven't managed that exact situation, but the closest is…".
+- Don't invent. A shorter honest answer beats a fabricated one that collapses under follow-ups.
+- Treat gaps as development goals: volunteer for the on-call improvement, lead the next design review.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you prepare for behavioural interviews?">
+
+I build a story bank rather than memorising answers. I go through my recent projects, incidents and reviews and pick eight to ten significant situations where I had a clear role, there was real difficulty, and I can talk about the outcome. I write each as short STAR bullets with numbers and what I'd do differently, then map them against the competencies companies look for — ownership, conflict, failure, ambiguity, leadership and impact — making sure each competency has a couple of stories. Then I practise out loud with someone asking follow-up questions, because the follow-ups are where real depth shows.
+
+<Fragment slot="deeper">
+
+- **Same story twice in a loop?** Avoid it; interviewers often compare notes.
+- **Old stories?** Prefer the last two or three years unless it's uniquely relevant.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Story bank", "A prepared set of versatile stories mapped to competencies."],
+  ["Competency matrix", "A grid showing which stories demonstrate which competencies."],
+  ["Recency", "How recent a story is; recent stories carry more weight."],
+]} />

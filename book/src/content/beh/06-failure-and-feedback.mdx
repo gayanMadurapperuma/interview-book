@@ -1,0 +1,92 @@
+---
+title: Failure, mistakes and feedback
+part: Stories
+order: 6
+level: core
+summary: Telling a genuine failure story without sinking your candidacy, owning mistakes such as causing an outage, receiving and acting on difficult feedback, giving feedback to others, and the "greatest weakness" question.
+---
+
+"Tell me about a time you failed" is the question candidates fear most and answer worst — usually with a disguised success or someone else's mistake. Interviewers ask it to see **self-awareness, accountability and growth**. A real failure told well is one of the strongest signals you can give.
+
+<Analogy>
+  An aviation incident report. The industry got safe not by hiding mistakes but by reporting them honestly, finding root causes and changing procedures. Interviewers want to hear that you think like that about your own errors.
+</Analogy>
+
+## Choosing the failure
+
+- **Real and yours**: you made the decision or the mistake.
+- **Meaningful but not catastrophic or unethical**: a missed deadline, an outage you caused, a wrong technical bet, a project you should have killed earlier.
+- **Followed by learning you applied later** — ideally with evidence that the lesson stuck.
+
+Avoid: "I work too hard", failures caused entirely by others, or anything involving dishonesty or harm.
+
+## The shape of a strong failure story
+
+<Diagram
+  caption="A failure story's weight is in accountability and the change you made afterwards."
+  chart={`flowchart LR
+    W["What happened<br/>(brief, factual)"] --> O["Your part<br/>(own it plainly)"]
+    O --> R["Response<br/>contain, communicate, fix"]
+    R --> RC["Root cause<br/>why it really happened"]
+    RC --> CH["Change<br/>what you do differently"]
+    CH --> EV["Evidence<br/>the change worked later"]`}
+  steps={[
+    { nodes: ["W", "O"], text: "State what happened and your role without minimising or over-dramatising: 'I shipped a migration that locked the orders table for 12 minutes.'" },
+    { nodes: ["R"], text: "Show how you responded in the moment: rolled back, told stakeholders quickly, helped customers." },
+    { nodes: ["RC"], text: "Go beyond 'I made a mistake' to why it was possible: no production-sized test, no review of migration plans." },
+    { nodes: ["CH", "EV"], text: "Describe the lasting change — a process, a tool, a habit — and evidence it worked later. This is what interviewers write down." },
+  ]}
+/>
+
+## Example: an outage you caused
+
+"I deployed a database migration that added an index on our orders table without `CONCURRENTLY`. It locked writes for twelve minutes during the afternoon, and checkouts failed.
+
+I spotted the alert, recognised my deploy, and cancelled the migration and rolled back within minutes; I posted in the incident channel immediately and joined the support lead to draft a customer message. In the blameless review, I explained the gap: we tested migrations only on a small database, so the lock time wasn't visible.
+
+I added a CI check that flags locking DDL patterns, wrote a migrations guide with safe patterns, and introduced a 'migration plan' section in our PR template for large tables. Over the next year we ran about forty schema changes on that table with no lock incidents, and two other teams adopted the CI check. The lesson for me was that guardrails beat good intentions."
+
+## Receiving feedback
+
+"Tell me about a time you received difficult feedback" checks whether you can hear criticism without defensiveness and act on it.
+
+- Pick feedback that was **specific and valid** (e.g. "your design docs are hard to follow", "you jump to solutions in meetings").
+- Show your **initial reaction honestly**, then how you sought to understand it (asked for examples).
+- Describe concrete **changes** and how you checked progress (asked for follow-up feedback).
+
+## Giving feedback
+
+For senior roles: "Tell me about a time you gave difficult feedback."
+
+- Private, timely, specific: behaviour → impact → request ("In the last two reviews, the PRs were 2,000 lines; reviewers missed a bug. Could we aim for smaller PRs?").
+- Listen to their side; agree next steps; follow up and recognise improvement.
+
+## "What's your greatest weakness?"
+
+Give a **real, non-critical** weakness, show awareness of its impact, and what you're doing about it:
+
+> "I tend to say yes to too many requests from other teams, which has made me the bottleneck on my own projects. I now keep a visible list of commitments, check new requests against our priorities with my manager, and offer alternatives like pairing or docs instead of doing it myself."
+
+Avoid humblebrags ("perfectionism") and weaknesses that are core to the job ("I don't like debugging").
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Tell me about a time you made a mistake at work.">
+
+I'd choose a real mistake that was mine and had consequences — for example, a migration I shipped that locked a key table and caused failed checkouts. I'd state it plainly, then explain how I responded: recognising the cause quickly, rolling back, and communicating to the incident channel and support. Then the root cause beyond "I slipped up": our process allowed it because we never tested migrations at production scale. Most of the answer would be the changes I made — a CI check for locking patterns, a migrations guide and a PR checklist — and the evidence they worked: many later changes with no incidents and other teams adopting the check. I'd close with the lesson that systems and guardrails prevent repeat mistakes better than resolving to be more careful.
+
+<Fragment slot="deeper">
+
+- **How serious a failure?** Real consequences, but not unethical or catastrophic.
+- **Should you blame the process?** Explain the process gap, but own your part first.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Blameless postmortem", "An incident review focused on system causes rather than individual blame."],
+  ["Root cause", "The underlying reason a failure was possible."],
+  ["Behaviour–impact–request", "A structure for giving specific, actionable feedback."],
+]} />

@@ -1,0 +1,105 @@
+---
+title: The STAR method
+part: The behavioural round
+order: 2
+level: foundation
+summary: Structuring stories as Situation, Task, Action, Result — plus Reflection — how much time to spend on each part, turning a weak answer into a strong one, quantifying results, and alternative structures like CARL and SAIL.
+---
+
+**STAR** — Situation, Task, Action, Result — is the standard structure for behavioural answers. It keeps stories short, puts the emphasis on what *you* did, and ends with evidence. Adding **R for Reflection** (STARR) shows you learn from experience.
+
+<Analogy>
+  A good bug report. Context (environment), the problem (expected vs actual), the steps taken, the outcome — and a note on how to prevent it next time. Without structure, the reader wades through noise; with it, they find what they need in seconds.
+</Analogy>
+
+## The parts and the time budget
+
+<Diagram
+  caption="A two-to-three-minute STAR answer. Most of the time goes to Action — that's where the evidence is."
+  chart={`flowchart LR
+    S["Situation<br/>~15%<br/>context, stakes"] --> T["Task<br/>~10%<br/>your responsibility"]
+    T --> A["Action<br/>~50%<br/>what YOU did and why"]
+    A --> R["Result<br/>~15%<br/>measurable outcome"]
+    R --> RF["Reflection<br/>~10%<br/>lesson, what next time"]`}
+  steps={[
+    { nodes: ["S"], text: "**Situation**: just enough context to understand the stakes — team, system, what was at risk. One or two sentences." },
+    { nodes: ["T"], text: "**Task**: what you were responsible for or decided to take on. Makes your role clear." },
+    { nodes: ["A"], text: "**Action**: the bulk of the answer. Specific steps *you* took, the options you considered, why you chose one, how you handled people." },
+    { nodes: ["R"], text: "**Result**: what changed, with numbers where possible, and how it was received." },
+    { nodes: ["RF"], text: "**Reflection**: what you learned or would do differently. Signals maturity and growth." },
+  ]}
+/>
+
+## Weak vs strong
+
+**Question**: "Tell me about a time you improved the performance of a system."
+
+**Weak**: "We had a slow API, so we looked into it and added caching and some indexes and it got a lot faster. The team was happy."
+
+No context, "we" everywhere, no decisions, no numbers.
+
+**Strong**:
+
+- **S** — "Our checkout API's p99 latency had crept up to 1.8 seconds during sales, and conversion was dropping on mobile."
+- **T** — "I was the engineer on the payments team who volunteered to own the investigation, with a two-week target before the next sale."
+- **A** — "I added tracing to the slow path and found two causes: an N+1 query loading cart items and a synchronous call to the fraud service. I fixed the N+1 with a single join and an index, which I tested against production-sized data first. For the fraud call, I proposed moving low-risk orders to an asynchronous check; the fraud team was worried about risk, so I ran the async path in shadow mode for a week and shared the comparison, which showed no difference in decisions for orders under fifty dollars. We agreed a threshold together."
+- **R** — "p99 fell from 1.8 s to 320 ms, and mobile checkout conversion during the next sale was up about 4% on the previous one."
+- **R** — "I learned to bring data to cross-team disagreements early; the shadow test turned a debate into a decision."
+
+## Making results concrete
+
+| Instead of | Say |
+|---|---|
+| "much faster" | "p99 from 1.8 s to 320 ms" |
+| "fewer incidents" | "pages from ~40 to 6 per month" |
+| "saved money" | "cut the EC2 bill by about $18k a month" |
+| "it went well" | "shipped a week early; adopted by two other teams" |
+| no metric exists | qualitative evidence: "the support team stopped escalating these tickets" |
+
+If you don't remember exact numbers, give honest approximations ("roughly 30%") — and never invent them.
+
+## Common mistakes
+
+- **Too much situation**: three minutes of background before any action.
+- **"We" throughout**: the interviewer can't tell what you did.
+- **No conflict or difficulty**: a story where everything went smoothly shows little.
+- **Hypotheticals**: "I would…" instead of "I did…".
+- **Rambling**: no structure, multiple stories blended together.
+- **Results without your link to them**: make the causal chain clear.
+
+## Alternatives
+
+- **CARL** — Context, Action, Result, Learning (same idea, explicit learning).
+- **SAIL** — Situation, Action, Impact, Learning.
+- **SOAR** — Situation, Obstacle, Action, Result (good for "challenge" questions).
+
+Pick one structure and practise it until it's automatic — the content matters more than the acronym.
+
+## Practising
+
+1. Write each story as five bullet points (S, T, A, R, R), not a script.
+2. Tell it out loud, timed. Aim for two to three minutes.
+3. Have someone ask follow-ups: "Why that option?", "What did they say?", "What would you change?".
+4. Record yourself once; you'll spot filler and missing results immediately.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Tell me about a time you had to deliver something under a tight deadline.">
+
+Use STAR. Situation: one or two sentences on the project and why the deadline mattered. Task: your specific responsibility. Action: most of the answer — how you scoped down to what mattered, which trade-offs you made and how you agreed them with stakeholders, how you managed risk such as testing, feature flags or a rollback plan, and how you kept others informed. Result: whether you hit the date and the measurable outcome. Reflection: what you'd repeat or change — for example, flagging scope risk earlier.
+
+<Fragment slot="deeper">
+
+- **What if the outcome was bad?** Still use STAR; the reflection carries more weight.
+- **How many stories to prepare?** Eight to ten that can each answer several questions — see the story bank.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["STAR", "Situation, Task, Action, Result — a structure for behavioural answers."],
+  ["STARR", "STAR plus Reflection on what you learned."],
+  ["Quantified result", "An outcome stated with a measurable change."],
+]} />

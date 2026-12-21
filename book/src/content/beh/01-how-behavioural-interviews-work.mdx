@@ -1,0 +1,97 @@
+---
+title: How behavioural interviews work
+part: The behavioural round
+order: 1
+level: foundation
+summary: Why companies run behavioural rounds, what interviewers actually score, the formats at large tech companies and startups, how the round sets your level, and the habits that separate strong answers from rehearsed ones.
+---
+
+Behavioural rounds ask about **what you have done**, on the theory that past behaviour is the best predictor of future behaviour. For engineers they often decide the **level** of the offer: two candidates with equal technical scores can be levelled differently based on the scope and maturity their stories show.
+
+<Analogy>
+  A reference check you give yourself. Instead of calling your old manager, the interviewer asks you to walk through real situations in enough detail that they could almost picture the meeting room — and judges what you did, why, and what happened.
+</Analogy>
+
+## What interviewers score
+
+Most companies use a rubric of **competencies** with evidence written down during the interview. Common ones:
+
+| Competency | What evidence looks like |
+|---|---|
+| Ownership | you saw a problem nobody owned and drove it to resolution |
+| Impact | measurable results: latency, revenue, incidents, time saved |
+| Collaboration | worked across teams, earned trust, resolved disagreement |
+| Dealing with ambiguity | made progress without a clear spec; framed the problem |
+| Growth | learned from failure, sought and acted on feedback |
+| Technical leadership | set direction, raised the bar, mentored, made trade-offs |
+| Customer focus | decisions traced back to user or business needs |
+
+Interviewers write down **specific behaviours** — "proposed a canary rollout and wrote the rollback runbook" — not impressions. Vague answers leave them nothing to write.
+
+## Formats you'll meet
+
+- **Dedicated behavioural round** (45–60 minutes, 3–5 stories): common at Amazon (every round includes leadership-principle questions; one interviewer is often a "bar raiser" from another team), Meta ("behavioural" or "jedi" round), Microsoft, Uber.
+- **Hiring manager round**: behavioural plus motivation, team fit, career goals.
+- **Mixed**: 10–15 behavioural minutes at the start of technical rounds (Google's "Googleyness and leadership", startups).
+- **Project deep dive**: "Walk me through the most complex system you've built" — technical and behavioural at once; common for senior roles.
+
+## How the round sets your level
+
+The same question — "Tell me about a time you improved a system" — is scored differently by **scope**:
+
+<Diagram
+  caption="The scope of your stories signals level. Interviewers listen for the size of the problem, your role, and how far your influence reached."
+  chart={`flowchart LR
+    J["Junior<br/>own task, with guidance"] --> M["Mid<br/>own feature end to end"]
+    M --> S["Senior<br/>own a system or project,<br/>influence the team"]
+    S --> ST["Staff<br/>problems across teams,<br/>set technical direction"]
+    ST --> P["Principal<br/>org- or company-wide<br/>strategy"]`}
+  steps={[
+    { nodes: ["J", "M"], text: "Junior and mid stories are about delivering your own work well and growing quickly." },
+    { nodes: ["S"], text: "Senior stories show you owning a system or project, making trade-offs, handling ambiguity, and lifting others." },
+    { nodes: ["ST", "P"], text: "Staff and above: problems that span teams, influence without authority, and long-term technical strategy. See [Senior and staff signals](/beh/senior-and-staff-signals/)." },
+  ]}
+/>
+
+## Habits of strong answers
+
+- **"I", not "we"** — the interviewer is evaluating you. Credit the team, then be precise about your part.
+- **Specific over general** — one real situation, not "I usually…".
+- **Numbers** — "p99 from 1.8 s to 300 ms", "on-call pages down from 40 to 6 a month".
+- **Concise** — about 2–3 minutes per story, then let them dig in with follow-ups.
+- **Honest** — follow-up questions quickly expose invented or inflated stories; interviewers drill until details run out.
+- **Reflection** — what you learned or would do differently shows maturity.
+
+## How follow-ups work
+
+Expect 3–5 probing questions per story: "What exactly did you say?", "What did your manager think?", "What would you do differently?", "What was the data?". This is normal — it's how they get evidence. Prepare stories you can discuss in depth.
+
+## The rest of this volume
+
+- [The STAR method](/beh/star-method/) and [building a story bank](/beh/story-bank/).
+- Question families: [leadership principles](/beh/leadership-principles/), [conflict](/beh/conflict-and-disagreement/), [failure and feedback](/beh/failure-and-feedback/), [ownership and ambiguity](/beh/ownership-and-ambiguity/).
+- Level: [senior and staff signals](/beh/senior-and-staff-signals/) and [communicating in technical rounds](/beh/communicating-in-technical-rounds/).
+- Career: [resume](/beh/resume-and-portfolio/), [offers and negotiation](/beh/offers-and-negotiation/), [a prep plan](/beh/interview-prep-plan/) and [staying relevant in the AI era](/beh/staying-relevant-in-the-ai-era/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why do you think companies run behavioural interviews for engineers?">
+
+Because most of an engineer's impact depends on more than coding: deciding what to build, working through disagreements, owning problems when things break, learning from mistakes, and helping others get better. Past behaviour in real situations is a better predictor of that than hypothetical answers, so they ask for specific examples and dig into the details. It also helps calibrate level — the same technical skill applied to a feature, a system or a whole organisation's direction means very different things for the role.
+
+<Fragment slot="deeper">
+
+- **How long per story?** About two to three minutes, then follow-ups.
+- **"We" or "I"?** Credit the team, but make your own decisions and actions clear.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Competency", "A trait the company scores, like ownership or collaboration."],
+  ["Bar raiser", "An Amazon interviewer from outside the hiring team who guards the hiring bar."],
+  ["Levelling", "Deciding the seniority of an offer from interview evidence."],
+  ["Follow-up probe", "A question that digs into the details of a story."],
+]} />

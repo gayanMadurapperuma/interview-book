@@ -1,0 +1,96 @@
+---
+title: Conflict and disagreement
+part: Stories
+order: 5
+level: core
+summary: Answering conflict questions well — what interviewers are really checking, the shape of a strong conflict story, disagreeing with peers, managers and other teams, technical disagreements in design reviews, difficult colleagues, and the red flags to avoid.
+---
+
+"Tell me about a conflict with a coworker" appears in almost every loop. Interviewers aren't looking for someone who never disagrees — they want someone who disagrees **productively**: focuses on the problem, uses evidence, listens, reaches a decision, and keeps the relationship intact.
+
+<Analogy>
+  Two pilots disagreeing about the weather ahead. Good crews don't argue about who's in charge; they share what each sees, check the instruments, agree a decision quickly, and the one who lost the argument still flies the plan properly.
+</Analogy>
+
+## What they're checking
+
+- Do you separate **people from problems**?
+- Do you seek to **understand** the other side before persuading?
+- Do you use **data and shared goals** rather than authority or volume?
+- Can you **commit** when the decision goes the other way?
+- Is the **relationship** better or worse afterwards?
+
+## The shape of a strong conflict story
+
+<Diagram
+  caption="A conflict story that scores well moves from understanding to a shared decision — and ends with the relationship intact."
+  chart={`flowchart LR
+    D["Disagreement<br/>(substantive, not petty)"] --> U["Understand<br/>their goals and constraints"]
+    U --> G["Find shared goal<br/>and criteria"]
+    G --> E["Evidence / experiment<br/>to decide"]
+    E --> DEC["Decision<br/>(yours, theirs or a third option)"]
+    DEC --> C["Commit + follow up<br/>relationship intact"]`}
+  steps={[
+    { nodes: ["D"], text: "Choose a real, substantive disagreement — technical direction, priorities, quality vs speed — not a personality clash or something trivial." },
+    { nodes: ["U"], text: "Show that you asked questions and understood *why* they held their view: their constraints, incentives, past experience." },
+    { nodes: ["G", "E"], text: "Reframe around a shared goal ('we both want fewer incidents') and agree how to decide: a benchmark, a prototype, a customer signal." },
+    { nodes: ["DEC", "C"], text: "Reach a decision — it's fine if theirs won — then commit fully and show the relationship stayed healthy or improved." },
+  ]}
+/>
+
+## Example
+
+"In a design review, a senior engineer on the platform team wanted every service to use their new event bus for our order notifications. I was worried about operational risk — it was new and we had a hard launch date.
+
+I set up a call to understand their reasons: they needed adoption to justify the bus and had already hardened it in two teams. I shared my concern — a launch-day outage would hit revenue — and suggested we agree criteria rather than opinions: latency, failure behaviour, and on-call support. We ran a one-week load test together at three times our expected peak; it met the latency target, but redelivery after a broker restart produced duplicates our consumers didn't handle.
+
+We agreed to adopt the bus with idempotent consumers, which I implemented, and they added a duplicate-delivery section to their onboarding guide. We launched on time with no incidents, and we've since co-written two more integration guides. I learned to turn 'my preference versus yours' into agreed criteria early."
+
+## Variations
+
+| Question | Angle to show |
+|---|---|
+| Disagreed with your manager | respectful directness, data, escalation only if needed, then commitment |
+| Conflict with another team | understanding their priorities, finding mutual benefit, written agreements |
+| Pushed back on a product requirement | customer impact, offering alternatives, not just "no" |
+| Code review disagreement | standards over preferences, when to let it go |
+| Difficult colleague | empathy, private conversation, focusing on behaviour and impact, involving a manager only after trying directly |
+| Two teammates in conflict (senior) | mediating, getting both views, refocusing on goals |
+
+## Technical disagreements
+
+- Write down the options and the **criteria** (latency, cost, operational load, time to ship).
+- Propose a cheap experiment or spike to replace opinion with evidence.
+- Use **reversibility**: if a decision is easy to undo, decide quickly; spend more time on one-way doors.
+- Record the decision and reasoning (an ADR) so the debate doesn't restart.
+
+## Red flags
+
+- The other person is the villain and you're the hero.
+- You "won" by going over their head without talking to them first.
+- No resolution, or the relationship ended badly and you don't reflect on it.
+- A trivial conflict ("we disagreed on tabs vs spaces").
+- Claiming you never have conflicts — it reads as avoidance or lack of ownership.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Tell me about a time you disagreed with a colleague on a technical decision.">
+
+I'd pick a real disagreement with stakes — say, adopting a new internal platform versus a proven option before a launch. I'd explain that I first met the colleague to understand why they wanted it, which revealed constraints I hadn't known. Then I shared my concern and proposed we agree on criteria and test them together instead of debating preferences. The experiment surfaced a specific risk, and we found a third option that addressed it while meeting their goal. We shipped on time, and the working relationship got stronger. The lesson I'd draw is to move from opinions to shared criteria and evidence as early as possible.
+
+<Fragment slot="deeper">
+
+- **What if you'd lost?** Show disagree-and-commit: you implemented their approach well and tracked the risk.
+- **When to escalate?** After trying directly, and framed as asking for a decision, not a complaint.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Shared goal", "An outcome both sides want, used to reframe a disagreement."],
+  ["Decision criteria", "Agreed measures for choosing between options."],
+  ["One-way door", "A decision that's hard to reverse and deserves more deliberation."],
+  ["ADR", "Architecture decision record: a short document of a decision and its reasons."],
+]} />

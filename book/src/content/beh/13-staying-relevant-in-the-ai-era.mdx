@@ -1,0 +1,102 @@
+---
+title: Staying relevant in the AI era
+part: Career
+order: 13
+level: core
+summary: How AI coding tools change the backend engineer's job, which skills become more valuable — fundamentals, system thinking, judgement, verification, domain knowledge, communication — a T-shaped learning strategy, building a learning habit, and showing AI fluency in interviews.
+---
+
+AI coding assistants and agents now write a large share of routine code. That changes **what engineers are valued for**: less typing of boilerplate, more deciding what to build, designing systems, verifying output, and owning outcomes in production. The engineers who thrive treat AI as leverage on deep fundamentals — not a substitute for them.
+
+<Callout type="note" title="A fast-moving area">
+
+Tools and their capabilities change month to month. The skills in this chapter are chosen to stay valuable regardless of which tool is current.
+
+</Callout>
+
+## What changes
+
+<Diagram
+  caption="Where engineering time shifts as AI handles more routine implementation."
+  chart={`flowchart LR
+    subgraph LESS["Less of"]
+      direction TB
+      L1["Boilerplate and CRUD"]
+      L2["Looking up syntax and APIs"]
+      L3["First drafts of tests and docs"]
+    end
+    subgraph MORE["More of"]
+      direction TB
+      M1["Framing problems and specs"]
+      M2["System design and trade-offs"]
+      M3["Reviewing and verifying code"]
+      M4["Operating systems in production"]
+      M5["Domain and product judgement"]
+    end
+    LESS ~~~ MORE`}
+/>
+
+The bottleneck moves from **writing code** to **knowing what correct looks like** — which requires the fundamentals this book covers.
+
+## Skills that grow in value
+
+1. **Fundamentals** — data structures, concurrency, networking, databases, the runtime. You can't review AI-written code for race conditions or N+1 queries if you don't understand them. ([CS Foundations](/cs/processes-and-threads/), [Databases](/db/relational-model-sql/), [Node.js](/node/what-is-node/)).
+2. **System design** — decomposing problems, choosing data stores, designing for failure. AI can suggest architectures; you decide which fits the constraints.
+3. **Verification** — tests, property-based testing, reading diffs critically, observability. AI output is plausible by construction, so checking it is the core skill ([Testing & Delivery](/dlv/testing-strategy/)).
+4. **Specification and communication** — clear requirements, design docs, prompts and context for agents. Precise writing has always been leverage; now it directly drives tools ([Context engineering](/ai/context-engineering/)).
+5. **Production ownership** — debugging incidents, performance, security, cost. Responsibility can't be delegated to a tool.
+6. **Domain knowledge** — understanding payments, logistics or healthcare deeply makes you the person who knows what to build.
+7. **Building with AI** — integrating LLMs into products: RAG, agents, evals, safety ([AI Engineering](/ai/what-an-ai-engineer-does/)).
+
+## Working well with AI coding tools
+
+- **Specify first**: write the interface, constraints and tests (or acceptance criteria) before asking for implementation.
+- **Small, reviewable steps**: ask for focused changes; review every diff as you would a colleague's.
+- **Give context**: relevant files, conventions, examples; keep project instructions in the repo.
+- **Verify, don't trust**: run tests, check edge cases, read the code for security and concurrency issues, confirm library APIs exist.
+- **Keep learning visible to you**: when the tool solves something you don't understand, stop and understand it — that's how expertise keeps compounding.
+
+See [AI-assisted engineering](/ai/ai-assisted-engineering/) for a detailed workflow.
+
+## A T-shaped learning strategy
+
+- **Deep stem**: one or two areas you know better than almost anyone around you (e.g. distributed data systems, performance, security, AI infrastructure).
+- **Broad bar**: working knowledge across the stack — frontend basics, cloud, data, ML concepts, product.
+- Re-evaluate yearly: where is demand growing, what do you enjoy, where can you be excellent?
+
+## Building a learning habit
+
+- A fixed weekly slot (2–4 hours) for deliberate learning: one book chapter, one small project, one paper or engineering blog post.
+- Learn by **building**: a small service using a new database, a RAG prototype, a load test.
+- **Teach** what you learn: write internal notes or blog posts — it deepens understanding and builds reputation.
+- Use spaced repetition for facts you need to recall in interviews (this book's KeyTerms and InterviewAnswer blocks make good flashcards).
+
+## Showing AI fluency in interviews
+
+- Have a concrete story: "I used an agent to migrate 200 test files to a new framework; I wrote the conversion spec and a validation script, reviewed diffs in batches, and caught two semantic changes the tool introduced."
+- Be clear about judgement: when you don't use AI (security-sensitive code, unfamiliar domains without verification).
+- Expect questions on building AI features: evals, hallucinations, cost and latency, prompt injection.
+- In coding rounds without AI, the fundamentals are tested directly — another reason to keep them sharp.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How has AI changed the way you work as an engineer?">
+
+AI tools now handle a lot of the routine implementation — boilerplate, first drafts of tests, unfamiliar API lookups — so more of my time goes into the parts that need judgement: framing the problem, designing the system, and verifying the result. My workflow is to specify first — the interface, constraints and test cases — then have the tool implement in small steps, and review every diff as carefully as a colleague's, running tests and checking for concurrency, security and performance issues, because generated code is plausible rather than guaranteed correct. It's made fundamentals more important to me, not less: you can only review well what you understand. And when it produces something I don't understand, I take the time to learn it.
+
+<Fragment slot="deeper">
+
+- **When do you avoid AI?** Security-critical code without strong verification, or where I can't evaluate the output.
+- **Does it change hiring?** More weight on design, review, debugging and communication.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["T-shaped skills", "Deep expertise in one area plus broad working knowledge."],
+  ["Verification", "Confirming code is correct through tests, review and observation."],
+  ["Specification-first", "Writing interfaces, constraints and tests before implementation."],
+  ["Deliberate practice", "Focused learning on specific weaknesses with feedback."],
+]} />
