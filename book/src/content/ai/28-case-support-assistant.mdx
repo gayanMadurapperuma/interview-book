@@ -1,0 +1,107 @@
+---
+title: "Case study: a support assistant with RAG"
+part: Case studies
+order: 28
+level: advanced
+summary: Designing a customer-facing support assistant end to end — requirements, architecture on AWS, ingestion and permissions, the request path with retrieval and tools, escalation to humans, evals and launch, cost per conversation, and what goes wrong.
+---
+
+Acme sells accounting software to 40,000 small businesses. Support gets 6,000 tickets a week; about 60% are "how do I…?" questions answered in the help centre. The goal: an **in-app assistant** that answers product questions from the help centre and the customer's own account data, cites its sources, takes a few safe actions (resend an invoice email, open a ticket), and hands off to a human when it can't help — **without** inventing answers, leaking data between customers, or costing more than the tickets it saves.
+
+## Requirements
+
+- **Functional**: answer how-to questions with citations; look up the customer's own account state (plan, invoices, sync errors); open a ticket with a summary; hand off to a live agent.
+- **Quality**: faithfulness ≥ 95% on the eval set; correct "I don't know" on uncovered topics; deflect ≥ 35% of tickets without lowering CSAT.
+- **Security**: a user only ever sees their own organisation's data; no actions beyond the allowed list; injection-resistant.
+- **Operations**: time to first token under 2 s at p95; cost per conversation well under the ~$4 cost of a human-handled ticket; available in the EU region for EU customers.
+
+## Architecture
+
+<Diagram
+  caption="The support assistant on AWS. The chat API orchestrates; Aurora with pgvector holds help-centre chunks; conversations live in DynamoDB."
+  chart={`architecture-beta
+    group app(cloud)[Support assistant]
+    service api(aws:ecs)[Chat API on ECS] in app
+    junction j1 in app
+    junction j2 in app
+    service llm(cloud)[Model API] in app
+    service conv(aws:dynamodb)[Conversations] in app
+    service pg(aws:aurora)[Aurora pgvector] in app
+    service s3(aws:s3)[Help-centre exports] in app
+    service ing(aws:lambda)[Ingestion worker] in app
+
+    api:R -- L:j1
+    j1:R --> L:llm
+    j1:B -- T:j2
+    j2:R --> L:conv
+    j2:B --> T:pg
+    s3:R --> L:ing
+    ing:R --> L:pg`}
+/>
+
+- **Chat API** (Node on ECS Fargate): auth from the app's session, rate limits, context assembly, the model loop, streaming over SSE, guardrails.
+- **Aurora PostgreSQL with pgvector**: help-centre chunks with embeddings, full-text index, product and locale metadata. Small corpus (~3,000 articles), so Postgres is plenty.
+- **DynamoDB**: conversations and messages (content blocks as returned), keyed by organisation and conversation.
+- **Ingestion**: help-centre CMS webhooks → S3 export → Lambda that parses, chunks by heading, embeds, and replaces the article's chunks in one transaction.
+- **Account tools** call existing internal APIs with the **user's** token, never a service account.
+
+## Ingestion
+
+Articles are Markdown in the CMS, so parsing is easy; the work is in **chunking by section** (each chunk prefixed with article title and heading path), tagging **product, plan availability and locale**, and storing `updated_at`. Deleted or unpublished articles are removed within minutes. Because the corpus is public help content, the main access rule is locale and plan, not per-user ACLs — customer-specific data comes only through tools.
+
+## The request path
+
+1. **Load** the conversation and the user's context (organisation, plan, locale) from the session.
+2. **Rewrite** the latest message into a standalone search query with a small, fast model (using the last few turns).
+3. **Hybrid search** — pgvector similarity + Postgres full-text, filtered by locale and plan — merged with RRF, top 40, **reranked** to 6.
+4. **Call the model** with a cached prefix (tools + system prompt), then the conversation, then the retrieved articles in tags and the user's message. Tools:
+   - `get_account_status()` — plan, billing state, last sync errors (read-only, scoped to the caller's organisation).
+   - `resend_invoice_email(invoice_id)` — limited to the caller's invoices, idempotent, max 3 per day.
+   - `create_ticket(summary, category)` — confirms with the user in the UI before submitting.
+   - `handoff_to_human(reason)` — moves the chat to the live-agent queue with a summary.
+5. **Stream** text to the browser; render citations as links to articles.
+6. **Output checks**: citation indices exist; no other organisation's identifiers; no prices or legal promises outside allowed phrasing. Failures → a safe fallback message and a flag for review.
+7. **Persist** messages and usage; emit a trace with retrieved chunk IDs, prompt release and cost.
+
+## Escalation and "I don't know"
+
+The prompt states the scope (Acme product questions and the user's account), says to answer only from articles and tool results, and to offer a ticket or a human when unsure. Explicit triggers hand off immediately: billing disputes, data loss, legal or security reports, an angry customer after two unhelpful turns. The handoff passes a **summary** so the human doesn't re-ask everything — a big CSAT win on its own.
+
+## Evals and launch
+
+- **Eval set**: 400 real anonymised questions from past tickets, labelled with expected articles; 60 account-data questions with seeded test organisations; 40 out-of-scope or unanswerable questions; 30 injection attempts (in user messages and in a planted test article).
+- **Graders**: recall@6 for retrieval; code checks for citations and cross-org identifiers; an LLM judge for faithfulness and helpfulness, validated against 150 human labels.
+- **Launch**: internal dogfood → 5% of customers in one region (shadow first, then live) → ramp by region, with a feedback button on every answer linked to the trace.
+- **Online**: deflection rate (no ticket within 72 hours), CSAT on assisted chats, handoff rate, sampled faithfulness, cost per conversation.
+
+## Cost per conversation
+
+A typical conversation is 4 turns. Each turn sends ~6,000 tokens of cached prefix (tools + system prompt), ~3,000 tokens of articles, a growing history, and generates ~250 tokens. With caching, the query-rewrite step on a small model, and history trimmed to the last 8 turns plus a summary, the cost lands at a few cents per conversation — two orders of magnitude below a human-handled ticket. The biggest single saving was caching the prefix; the second, reranking to 6 chunks instead of sending 20.
+
+## What went wrong (and the fixes)
+
+- **Outdated answers** after a UI redesign — articles were updated but screenshots' alt-text described old menus. Fix: content review checklist; `updated_at` shown in citations.
+- **Follow-up questions failed** ("and on mobile?") until query rewriting was added.
+- **Over-eager handoffs** after a prompt change that over-weighted "when unsure, hand off". The eval showed handoff rate jumping from 9% to 22%; the change was rolled back the same day.
+- **A test article with planted instructions** made the model offer a fake discount code in an early build. Fixes: output check for discount codes; articles treated as untrusted in the prompt; no tool that can issue credits.
+
+<Callout type="tip" title="Patterns used">
+
+[Building a RAG pipeline](/ai/building-a-rag-pipeline/) · [Advanced RAG](/ai/advanced-rag/) · [Tool calling](/ai/tool-calling/) · [Streaming](/ai/streaming-responses/) · [Evaluating RAG](/ai/evaluating-rag/) · [Cost and latency](/ai/cost-and-latency/) · [Prompt injection](/ai/prompt-injection/)
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design an AI support assistant for a SaaS product. Walk me through the architecture and how you'd launch it.">
+
+I'd build a chat API that authenticates from the app session and orchestrates everything. Help-centre articles are ingested on every CMS change, chunked by section with title and heading, tagged by product, plan and locale, embedded, and stored in Postgres with pgvector plus full-text search. Each turn rewrites the message into a standalone query, runs hybrid search filtered by locale and plan, reranks to about six chunks, and calls the model with a cached prefix of tools and system prompt, the conversation, and the articles. Account questions go through read-only tools that call our APIs with the user's own token; actions like resending an invoice are scoped, idempotent and rate-limited; creating a ticket needs user confirmation; and a handoff tool passes a summary to a human. Answers stream with citations, and output checks verify citations and that no other customer's identifiers appear. Before launch I'd build an eval set from real past tickets plus out-of-scope and injection cases, gate changes on retrieval recall and judged faithfulness, then roll out with shadow mode and a small canary, tracking deflection, CSAT, handoff rate and cost per conversation.
+
+<Fragment slot="deeper">
+
+- **How do you stop data leaking between customers?** Customer data only via tools using the user's own token; help content is filtered by plan and locale; output checks for foreign identifiers.
+- **How do you measure success?** Deflection without CSAT loss, faithfulness on sampled traffic, handoff rate and cost per conversation.
+- **What's the biggest cost lever?** Prompt caching of the stable prefix, then sending fewer, reranked chunks.
+
+</Fragment>
+</InterviewAnswer>

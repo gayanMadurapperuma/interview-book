@@ -1,0 +1,129 @@
+---
+title: Multi-agent systems
+part: Tools & agents
+order: 18
+level: advanced
+summary: Why split work across agents — fresh context, parallelism, specialisation — the orchestrator-subagent pattern, how agents hand off work and results, coordination costs and failure modes, and when one agent with good tools is better.
+---
+
+A **multi-agent system** splits a task across several model-driven agents, usually an **orchestrator** that plans and delegates, and **sub-agents** that each handle one piece in their own context and report back a summary. Done well, it lets a system research broadly in parallel, keep each agent's context small and focused, and apply specialised instructions and tools to each part. Done badly, it multiplies cost, adds coordination bugs, and makes failures much harder to trace.
+
+<Analogy>
+  A lead investigator running a case with a team. Instead of reading every file personally, the lead sends one detective to interview witnesses, another to go through bank records, a third to check CCTV. Each comes back with a one-page summary, not their whole notebook. The lead's desk stays clear for the big picture. But a team costs more than one person, briefings can be misunderstood, and two detectives might duplicate work.
+</Analogy>
+
+## Why it matters
+
+Deep-research products, coding agents and large automation systems use multi-agent designs. Senior interviews ask when you'd split into sub-agents, how they communicate, how you'd control cost, and why "more agents" isn't automatically better.
+
+## Why split at all
+
+- **Fresh context.** A sub-agent explores (reads 40 files, runs 20 searches) in its own context window and returns a short result. The orchestrator's context stays small and focused — the biggest practical benefit.
+- **Parallelism.** Independent sub-tasks (research five competitors) run at once, cutting wall-clock time.
+- **Specialisation.** Each agent gets instructions, tools and even a model suited to its job: a cheap fast model for searching, a strong one for synthesis.
+- **Isolation of permissions.** A sub-agent that reads untrusted web pages can have no write tools at all.
+
+## The orchestrator pattern
+
+<Diagram
+  caption="Orchestrator and sub-agents. Each sub-agent works in its own context and returns a condensed result."
+  chart={`flowchart TB
+    U["Task"] --> O["Orchestrator<br/>plans · delegates · synthesises"]
+    O --> A1["Sub-agent: search<br/>cheap model · search tools"]
+    O --> A2["Sub-agent: search<br/>cheap model · search tools"]
+    O --> A3["Sub-agent: analyse data<br/>code sandbox"]
+    A1 --> R1["Summary + sources"]
+    A2 --> R2["Summary + sources"]
+    A3 --> R3["Findings + charts"]
+    R1 --> O
+    R2 --> O
+    R3 --> O
+    O --> OUT["Final answer"]`}
+  steps={[
+    { nodes: ["U", "O"], text: "The **orchestrator** reads the task and plans sub-tasks that can be done independently." },
+    { nodes: ["A1", "A2", "A3"], text: "Each **sub-agent** gets a self-contained brief, its own tools and its own context window. They run in parallel." },
+    { nodes: ["R1", "R2", "R3"], text: "Sub-agents return **condensed results** — findings and sources, not their full working." },
+    { nodes: ["O", "OUT"], text: "The orchestrator **synthesises**, checks for gaps, may send another round, and writes the final answer." },
+  ]}
+/>
+
+In code, a sub-agent is often just **a tool**: the orchestrator calls `research(topic, instructions)`, and that tool runs a separate agent loop and returns its summary.
+
+```ts
+const research = betaZodTool({
+  name: 'research',
+  description: 'Delegate one focused research question to a sub-agent with web search. Returns a summary under 300 words with source URLs. Give a complete, self-contained brief: it cannot see this conversation.',
+  inputSchema: z.object({
+    question: z.string(),
+    must_cover: z.array(z.string()).describe('Specific points the answer must address'),
+  }),
+  run: async ({ question, must_cover }) =>
+    runAgent(briefFor(question, must_cover), searchTools, { maxSteps: 15, maxCostUsd: 0.5, deadline: Date.now() + 120_000 }),
+});
+```
+
+## Briefing and results
+
+Most multi-agent failures are **communication** failures:
+
+- **Sub-agents can't see the orchestrator's context.** Briefs must be self-contained: the goal, what's already known, what to return, scope boundaries ("only 2025–2026 sources; don't cover pricing").
+- **Specify the result format** — length, structure, sources — so results are easy to combine.
+- **Avoid overlap** — give each sub-agent a distinct scope, or two will return the same thing.
+- **Results are untrusted input** to the orchestrator, especially from agents that read external content.
+
+## Other topologies
+
+| Pattern | How | Use |
+|---|---|---|
+| Orchestrator–sub-agents | one planner delegates, collects | research, large codebase tasks — the common default |
+| Pipeline | agents in fixed sequence (extract → check → write) | known stages; really a workflow |
+| Debate / review | one agent proposes, another critiques | quality-critical outputs, with clear criteria |
+| Handoffs | one agent transfers the conversation to a specialist (triage → billing agent) | customer service with distinct domains |
+| Peer swarms | agents message each other freely | rarely worth the unpredictability in production |
+
+## Costs and risks
+
+- **Tokens multiply.** Multi-agent research can use many times the tokens of a single agent. Worth it only for high-value tasks where breadth or speed matters.
+- **Errors compound.** A sub-agent's wrong summary becomes the orchestrator's "fact". Ask for sources and let the orchestrator verify key claims.
+- **Coordination bugs** — duplicated work, missed sub-tasks, agents waiting on each other.
+- **Debugging** needs a trace tree: which agent did what, with which brief, at what cost ([Observability](/ai/observability/)).
+- **Budgets per agent and overall**, so one runaway sub-agent can't consume the whole run.
+
+## When one agent is better
+
+Prefer a **single agent with good tools** when the task is sequential (each step depends on the last), the context fits comfortably, or the parts need tight shared understanding (editing one piece of code consistently). Add sub-agents when context pressure, parallelism or isolation clearly pays — and confirm it with evals on cost and quality.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Splitting into many agents because it sounds sophisticated, not because evals show a gain.
+- Briefs that assume the sub-agent knows the conversation.
+- Sub-agents returning their entire transcript, defeating the context benefit.
+- No per-agent budgets, so cost explodes on broad tasks.
+- Giving every agent every tool, including ones that read untrusted content and ones that act.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="When would you use multiple agents instead of one, and how would you design it?">
+
+I'd start with one agent and good tools, and split only when there's a clear gain. The main reasons to split are context, parallelism and isolation: a sub-agent can read dozens of documents in its own context and return a short summary, keeping the orchestrator's context focused; independent sub-tasks run in parallel; and an agent that reads untrusted web content can have no write tools. The usual design is an orchestrator that plans and delegates, with each sub-agent exposed as a tool that runs its own loop. Briefs must be self-contained, because sub-agents can't see the orchestrator's conversation, with clear scope and a result format including sources. Each sub-agent has its own budget, often a cheaper model, and only the tools it needs. The costs are real: tokens multiply, errors compound, and debugging needs a trace tree, so I'd confirm with evals that quality or speed improves enough to justify the extra spend.
+
+<Fragment slot="deeper">
+
+- **Biggest benefit?** Keeping each context window small and focused.
+- **Most common failure?** Poor briefs: sub-agents missing context, overlapping or returning the wrong format.
+- **When is one agent better?** Sequential, tightly coupled tasks that fit in one context.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Multi-agent system", "Several model-driven agents cooperating on one task."],
+  ["Orchestrator", "The agent that plans, delegates sub-tasks and combines results."],
+  ["Sub-agent", "An agent given a focused brief, its own context and tools, returning a summary."],
+  ["Handoff", "Transferring a conversation from one agent to a more specialised one."],
+  ["Brief", "The self-contained instructions given to a sub-agent."],
+]} />

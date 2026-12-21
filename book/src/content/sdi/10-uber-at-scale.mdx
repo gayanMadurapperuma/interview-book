@@ -1,0 +1,86 @@
+---
+title: "Uber: at scale, in the interview, and its variants"
+part: Uber
+order: 10
+level: advanced
+summary: Failure modes from lost connections to region outages, scaling by geography, monitoring, a 45-minute interview script, level expectations, and how the geospatial pattern adapts to Yelp, food delivery, Maps ETA, live location sharing and geofencing.
+---
+
+Ride hailing is unforgiving of outages — people are standing on street corners — so the last part of the interview is about degrading gracefully, scaling by geography, and showing the pattern travels.
+
+## Failure modes
+
+| Failure | What happens | Design response |
+|---|---|---|
+| Driver loses connectivity | pings stop; driver looks stale | exclude from matching after ~30 s; app buffers and resends trip-status changes when back online |
+| Connection gateway node dies | its drivers disconnect | clients reconnect to another node (load balancer); offers in flight time out and rematch |
+| Geo index shard lost | no drivers found in that area for seconds | replica takes over; index rebuilds itself from the next round of pings within ~4 s |
+| Matching service crash mid-offer | trip stuck in matching | offers have deadlines; a watchdog requeues trips in matching with no live offer |
+| Driver accepts twice / double tap | duplicate accept | idempotent accept keyed by offer ID; conditional assignment |
+| Routing service slow | slow ETAs and estimates | timeouts with straight-line fallback ETAs; cached segment speeds |
+| Trips DB partition down | can't create trips in one city | cities are independent shards; failover to replica; others unaffected |
+| Region outage | a set of cities offline | active-active regions with cities pinned to a home region; fail cities over to the other region (drivers re-ping, trips state replicated) |
+
+## Scaling
+
+- **Geography is the shard key** everywhere: geo index, matching workers, trips DB. A city is a natural unit of isolation; huge cities split by cell ranges.
+- **Stateless APIs, stateful edges**: connection gateways hold sockets (scale out and rebalance); matching per area is stateful by design.
+- **Kafka** absorbs the location firehose for all non-critical consumers.
+- **Multi-region**: each city has a home region; trip state replicates to a standby region; the in-memory index needs no replication across regions because it rebuilds from pings in seconds.
+
+## Monitoring
+
+Time to first offer and to acceptance (p50/p95 by city), match rate and "no drivers" rate, offer acceptance rate, location ping lag and stale-driver fraction, double-assignment conflicts (409s at accept), gateway connection counts, ETA accuracy versus actual pickup times.
+
+## The 45-minute interview script
+
+1. **0–5 min — Requirements.** Fare estimate, request, match, accept, live tracking. Non-functional: fast matching, one driver per ride, huge location write rate, availability.
+2. **5–8 min — Estimates.** 2M drivers / 4 s = 500k writes/s; current state ~200 MB in memory; rides ~500/s at peak. Conclusion: in-memory geo index, log for history.
+3. **8–13 min — Entities and API.** Driver WebSocket for pings and offers; estimateId; idempotent ride request; offer accept with 409.
+4. **13–23 min — High-level design.** Connection gateway → location service → geo index; Kafka for history; ride service + trips DB; matching service; routing/ETA.
+5. **23–38 min — Deep dives.** Geohash vs quadtree vs H3; ingestion at 500k/s; double assignment (soft lock + conditional DB write, or batched matching per area); surge.
+6. **38–43 min — Failures and scale.** Shard by city; stale drivers; gateway failover; region failover.
+7. **43–45 min — Wrap-up.** Trade-offs; extensions (pooling, scheduled rides, fraud).
+
+## What's expected by level
+
+- **Mid** — separates location updates from trips; uses Redis GEO or geohash; basic matching with a transaction on accept.
+- **Senior** — quantifies the location firehose and keeps it in memory; compares geohash, quadtree and H3; handles double assignment with soft locks plus conditional writes; offer timeouts and rematching; shards by geography.
+- **Staff+** — batched/global matching vs greedy and its latency trade-off; ETA-based ranking and marketplace balance (surge, driver repositioning); city-level isolation and regional failover; data pipeline for ETA models; regulatory and fairness concerns.
+
+## Apply the pattern
+
+The skeleton — **cell-based in-memory index of moving or static points, sharded by geography; proximity queries with expanding rings; atomic assignment when matching supply to demand; stream aggregation per cell** — adapts:
+
+- **Yelp / nearby places** — points **don't move**, so the index can be a geohash or quadtree in a database (PostGIS, OpenSearch geo) with heavy caching; read-heavy with ranking by distance, rating and relevance. No assignment problem.
+- **Food delivery** — two-sided matching (restaurant prep time + courier ETA), batching multiple orders per courier, and three parties tracking live location. Same geo index for couriers; assignment with the same conditional-write guarantee.
+- **Google Maps ETA / routing** — the hard part shifts to the **road graph**: shortest paths with contraction hierarchies, live traffic from aggregated GPS pings per road segment (stream aggregation), map tiles served from a CDN.
+- **Find My Friends / live location sharing** — fan-out of each user's location to their followers over WebSockets; privacy controls; much lower update rates; the geo index only for "friends nearby".
+- **Geofencing** (airport zones, delivery areas) — polygons stored as cell coverings (sets of H3/S2 cells); a ping's cell ID is checked against cells-to-fences lookups in memory; entry/exit events emitted to a stream.
+
+<Diagram
+  caption="The geospatial skeleton shared by these designs."
+  chart={`flowchart LR
+    P["Points<br/>moving or static"] --> CELL["Cell id<br/>geohash · S2 · H3"]
+    CELL --> IDX["In-memory index<br/>sharded by region"]
+    Q["Query: near X"] --> RING["Cell + neighbour ring<br/>expand until enough"]
+    RING --> IDX
+    IDX --> F["Filter exact distance,<br/>status, freshness"]
+    F --> RANK["Rank<br/>ETA · relevance"]
+    RANK --> A["Assign atomically<br/>(if contended)"]`}
+/>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you find the nearest available drivers quickly when millions of drivers update their location every few seconds?">
+
+The key observation from the estimates is that the current location set is small, a couple of hundred megabytes, but the write rate is huge, around half a million pings a second, so it lives in memory, not in a relational database. Each ping maps the driver's position to a cell ID, a geohash or an H3 hexagon of a few hundred metres, and updates two structures: cell to set of drivers, and driver to latest position and status. The index is sharded by geography, since nearly every query is local. To find drivers near a pickup I take its cell and the ring of neighbouring cells, collect candidates, filter by exact distance, availability and freshness, and widen the ring if there are too few. Then I rank the top candidates by road ETA from the routing service rather than straight-line distance. Pings also go to Kafka for trip tracking, ETA models and history, off the hot path. To avoid double assignment, a short Redis lock marks a driver as being offered, and acceptance is a conditional write that only succeeds if the driver is still available and the trip still unassigned.
+
+<Fragment slot="deeper">
+
+- **Why hexagons?** All six neighbours are equidistant, which makes rings and per-cell aggregation (surge) cleaner.
+- **Why not PostGIS for drivers?** Great for static spatial data, but 500k updates a second of moving points is better served in memory.
+- **Greedy or batched matching?** Batching per area over a second or two improves global pickup times at a small latency cost.
+
+</Fragment>
+</InterviewAnswer>

@@ -1,0 +1,133 @@
+---
+title: "Docs and Dropbox: API, data model and high-level design"
+part: Docs & Dropbox
+order: 16
+level: core
+summary: Dropbox's chunked, content-addressed upload API, metadata and the change journal, sync notifications, then Google Docs' WebSocket session, operation log and snapshots, and the high-level design for each.
+---
+
+Both designs split **content** from **metadata** and route changes through a **single ordering point**. Dropbox's ordering point is the metadata service's version check per file; Docs' is the **document session server** that every editor of a document connects to.
+
+## Dropbox: API
+
+```text
+POST /files/upload-check     { path, chunkHashes: [h1, h2, …], baseVersion }
+                             → { missing: [h2], uploadUrls: { h2: presignedUrl } }
+PUT  {uploadUrl}             ← bytes of a missing chunk (straight to block storage)
+POST /files/commit           { path, chunkHashes, baseVersion }  Idempotency-Key
+                             → { version } | 409 { conflict, serverVersion }
+GET  /files/{fileId}/versions/{v}   → chunk hashes (+ presigned download URLs)
+GET  /changes?cursor=…       → list of changed files since cursor, new cursor
+GET  /changes/longpoll?cursor=…  → returns when something changed (or after ~60 s)
+POST /shares                 { folderId, userId, role }
+```
+
+- The client splits a file into **~4 MB chunks** and hashes each. The server says which hashes it **doesn't already have**; only those are uploaded. Unchanged chunks — and chunks any user already stored — cost nothing (**deduplication**).
+- **Commit** is a compare-and-set: it only succeeds if the file is still at `baseVersion`; otherwise it's a conflict.
+- Devices sync from a **change journal** with a cursor, waking up via **long-poll** or a socket.
+
+## Dropbox: data model
+
+```text
+files       (file_id PK, namespace_id, path, latest_version, is_deleted)      -- sharded by namespace
+versions    (file_id, version, chunk_hashes[], size, author_device, created_at)
+journal     (namespace_id, seq, file_id, version, op)                          -- per-namespace ordered log
+chunks      (hash PK, size, storage_key, ref_count)
+namespaces  (namespace_id PK, owner, ...)    -- a user's root or a shared folder
+```
+
+A **namespace** (a user's root, or a shared folder) is the unit of sharding and ordering: each has its own monotonically increasing journal, so a device's cursor is just "namespace X, seq N".
+
+## Dropbox: high-level design
+
+<Diagram
+  caption="Dropbox-style sync. Chunks go to block storage directly; metadata and the journal are the source of truth; notifications wake devices."
+  chart={`flowchart LR
+    D1["Device A<br/>sync client"] --> API["Metadata API"]
+    D1 -- "missing chunks" --> BS[("Block storage<br/>content-addressed")]
+    API --> MD[("Metadata DB<br/>files · versions · journal<br/>sharded by namespace")]
+    MD --> NS["Notification service<br/>long-poll / sockets"]
+    NS --> D2["Device B"]
+    D2 --> API
+    D2 -- "download chunks" --> BS`}
+  steps={[
+    { nodes: ["D1", "API"], text: "Device A detects a change, chunks and hashes the file, and asks the metadata API which chunks are **missing**." },
+    { nodes: ["D1", "BS"], text: "It uploads only the missing chunks **directly to block storage** (S3-like, keyed by hash)." },
+    { nodes: ["API", "MD"], text: "It **commits** the new version: a transaction writes the version and appends to the namespace's **journal** — only if the base version still matches." },
+    { nodes: ["MD", "NS", "D2"], text: "The notification service wakes Device B's long-poll or socket: 'namespace changed'." },
+    { nodes: ["D2", "API", "BS"], text: "Device B reads the journal from its cursor, gets the new chunk list, downloads only chunks it doesn't already have, and rebuilds the file." },
+  ]}
+/>
+
+## Google Docs: API
+
+```text
+GET  /docs/{docId}                → latest snapshot + revision number + session server address
+WS   /docs/{docId}/session        ⇄ operations, acknowledgements, presence (cursors)
+       client → { type: 'op', baseRev: 41, ops: [insert(120, "hi")] , clientOpId }
+       server → { type: 'ack', clientOpId, rev: 42 }
+       server → { type: 'op', rev: 43, ops: [...], author }      (others' edits)
+       both   → { type: 'presence', cursor, selection }
+GET  /docs/{docId}/history?from=  → revisions for version history
+POST /docs/{docId}/permissions
+```
+
+## Google Docs: data model
+
+```text
+documents   (doc_id PK, owner_id, title, latest_rev, snapshot_rev, acl_id)
+snapshots   (doc_id, rev, content)               -- periodic full copies (every ~100 revs or minutes)
+operations  (doc_id, rev, author, ops, created_at)   -- append-only op log, PK (doc_id, rev)
+```
+
+To open a document: load the latest **snapshot**, then replay operations after it. The op log doubles as version history.
+
+## Google Docs: high-level design
+
+<Diagram
+  caption="Google Docs-style editing. All editors of a document connect to the same session server, which orders and transforms operations."
+  chart={`flowchart LR
+    E1["Editor 1<br/>browser"] <--> GW["WebSocket gateway"]
+    E2["Editor 2"] <--> GW
+    GW <--> SR["Session router<br/>doc id → server"]
+    SR <--> DS["Document session server<br/>in-memory doc state<br/>orders + transforms ops"]
+    DS --> OL[("Op log<br/>append-only")]
+    DS --> SN[("Snapshots")]
+    DS --> PR["Presence<br/>cursors (ephemeral)"]`}
+  steps={[
+    { nodes: ["E1", "E2", "GW"], text: "Editors open a **WebSocket** to the gateway." },
+    { nodes: ["SR", "DS"], text: "A **router** (consistent hashing on doc ID, or a lease registry) sends every editor of one document to the **same session server**, which holds the live document in memory." },
+    { nodes: ["DS", "OL"], text: "Each incoming op is **ordered** (gets the next revision), **transformed** against concurrent ops if needed, **appended** to the op log, then acknowledged and broadcast." },
+    { nodes: ["SN"], text: "Snapshots are written periodically so loading a document never replays a huge log." },
+    { nodes: ["PR"], text: "**Presence** (cursors, selections) is broadcast too, but never persisted — it's ephemeral." },
+  ]}
+/>
+
+<Diagram
+  sequence
+  caption="Two editors type at once. The server orders the operations and transforms the later one."
+  chart={`sequenceDiagram
+    participant A as Alice
+    participant S as Session server
+    participant B as Bob
+    A->>S: insert(5, "big ") base rev 10
+    B->>S: delete(0..3) base rev 10
+    S->>S: rev 11 = Alice's insert
+    S->>S: transform Bob's delete against rev 11
+    S-->>A: ack rev 11
+    S-->>B: Alice's op as rev 11
+    S-->>A: Bob's transformed delete as rev 12
+    S-->>B: ack rev 12`}
+  notes={[
+    "Alice inserts text at position 5, based on revision 10.",
+    "At the same moment Bob deletes the first three characters, also based on revision 10.",
+    "The server receives Alice's op first, so it becomes revision 11.",
+    "Bob's op was based on revision 10, so the server transforms it to account for Alice's insert. Positions after the insert would shift; this delete is before it, so it stays the same here.",
+    "Alice gets an acknowledgement.",
+    "Bob receives Alice's op and transforms it locally against his own pending delete, so her insert lands at position 2, not 5.",
+    "Alice receives Bob's delete, already transformed, and applies it.",
+    "Bob's op is acknowledged as revision 12. Both documents now read the same.",
+  ]}
+/>
+
+The deep dives cover **chunking and dedup**, **sync and conflicts**, **OT vs CRDTs**, and **scaling session servers** — [next](/sdi/docs-dropbox-deep-dives/).

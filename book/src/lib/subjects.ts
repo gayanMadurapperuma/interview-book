@@ -1,4 +1,4 @@
-export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de';
+export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi';
 
 export type ShelfKey = 'lang' | 'backend' | 'infra' | 'data-ai' | 'practice';
 
@@ -82,13 +82,25 @@ export const SUBJECTS: Subject[] = [
     key: 'scn', name: 'Scenarios', short: 'Scn', volume: 'X', shelf: 'practice',
     tagline: 'Production problems with model answers.',
     blurb: 'Hard production scenarios of the kind senior backend interviews ask: something broke, or is about to. For each one: the likely cause, the redesign, and how you would prove the fix works. Includes data pipeline and analytics scenarios.',
-    parts: ['How to answer', 'Data', 'Async work', 'Node runtime', 'Scale & reliability', 'Security & tenancy', 'Design & code', 'Platform', 'Data platform'],
+    parts: ['How to answer', 'Data', 'Async work', 'Node runtime', 'Scale & reliability', 'Security & tenancy', 'Design & code', 'Platform', 'Data platform', 'AI in production'],
   },
   {
     key: 'de', name: 'Data Engineering', short: 'DE', volume: 'XI', shelf: 'data-ai',
     tagline: 'Lakes, warehouses, pipelines and BI on AWS.',
     blurb: 'Analytics on AWS from the ground up: modelling, ingestion and streaming, the S3 lake with Glue and Iceberg, Athena and Redshift, orchestration, data quality, QuickSight, and two pipelines built end to end.',
     parts: ['Foundations', 'Ingestion', 'Storage & lake', 'Processing', 'Warehouse & query', 'Operations', 'Serving & BI', 'Case studies'],
+  },
+  {
+    key: 'ai', name: 'AI Engineering', short: 'AI', volume: 'XII', shelf: 'data-ai',
+    tagline: 'Building products on LLMs: RAG, agents, evals.',
+    blurb: 'Shipping features on top of large language models as a backend engineer: how models work, calling them well, prompt and context engineering, retrieval, tools and agents, MCP, evals, cost and reliability in production, security, and three systems built end to end.',
+    parts: ['Foundations', 'Talking to models', 'Prompts & context', 'Retrieval', 'Tools & agents', 'Evals', 'Production', 'Safety & security', 'Case studies'],
+  },
+  {
+    key: 'sdi', name: 'System Design Interviews', short: 'SDI', volume: 'XIII', shelf: 'backend',
+    tagline: 'Five full interview designs, one per pattern family.',
+    blurb: 'What top companies ask in the system design round, grouped into pattern families, and five designs worked end to end the way you would in the interview: requirements, estimates, APIs and data, the high-level design, algorithm deep dives, failure handling, and how to adapt each pattern to related questions.',
+    parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator'],
   },
 ];
 

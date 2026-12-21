@@ -1,0 +1,143 @@
+---
+title: How LLMs work (for engineers)
+part: Foundations
+order: 2
+level: foundation
+summary: Tokens and tokenisers, embeddings, the transformer and attention in plain words, next-token prediction and sampling, the context window, how models are trained and tuned, reasoning models, and why models hallucinate.
+---
+
+A large language model is a function that takes a sequence of **tokens** and returns a probability for every possible **next token**. Generation is that function called in a loop: pick a token, append it, predict again. Everything an LLM appears to do — answering, coding, calling tools, reasoning — is built on that loop. You don't need the maths to build with LLMs, but you do need an accurate mental model, because it explains their costs, limits and failures.
+
+<Analogy>
+  An extraordinarily well-read autocomplete. It has read a large part of the internet and many books, and learned which words tend to follow which, in what contexts, at a very deep level: grammar, facts, styles, code, chains of reasoning. When you type, it writes the most plausible continuation, one piece at a time. It isn't looking things up; it's continuing the text in the way that fits best. That's why it can be brilliant and why it can be confidently, fluently wrong.
+</Analogy>
+
+## Why it matters
+
+"What's a token?", "why does the model hallucinate?", "what does temperature do?" and "why is the context window limited?" are warm-up questions in almost every AI interview. The answers drive real design decisions: cost estimates, chunk sizes, latency budgets and where you need grounding.
+
+## Tokens
+
+Models don't read characters or words; they read **tokens** — chunks of text from a fixed vocabulary (tens of thousands to a few hundred thousand entries) learned from data.
+
+- In English, one token is roughly **¾ of a word** (about 4 characters). Code, numbers and non-English text usually take more tokens per character.
+- **Everything is priced and limited in tokens**: input, output, context window, rate limits.
+- Tokenisers differ between model families. The same text can be a different number of tokens on two models — always count with the provider's own token counter, not a generic library.
+
+```text
+"Unbelievable results!"  →  ["Un", "believ", "able", " results", "!"]   (5 tokens, illustrative)
+```
+
+Token boundaries explain some odd failures: models were historically bad at counting letters in a word or reversing strings, because they never see individual letters.
+
+## From tokens to meaning: embeddings
+
+Each token is turned into an **embedding**: a long vector of numbers (thousands of dimensions) learned in training. Tokens with related meanings end up near each other in that space. The same idea, applied to whole sentences or documents by a dedicated **embedding model**, powers semantic search and RAG (see [Embeddings and vector search](/ai/embeddings-and-vector-search/)).
+
+## The transformer and attention
+
+<Diagram
+  caption="One forward pass of a decoder-only transformer, simplified. The output is a probability for every token in the vocabulary."
+  chart={`flowchart LR
+    T["Input tokens<br/>'The cat sat on the'"] --> E["Embeddings<br/>+ position information"]
+    E --> L1["Transformer layer 1<br/>attention + feed-forward"]
+    L1 --> L2["… dozens of layers …"]
+    L2 --> LN["Last layer"]
+    LN --> P["Probabilities for next token<br/>mat 41% · floor 18% · sofa 9% …"]`}
+  steps={[
+    { nodes: ["T", "E"], text: "Tokens become vectors, with information about their **position** in the sequence added." },
+    { nodes: ["L1"], text: "In each layer, **attention** lets every token look at every earlier token and pull in what's relevant: 'sat' attends to 'cat' to know who sat." },
+    { nodes: ["L1", "L2", "LN"], text: "Dozens of layers refine these representations. Early layers capture syntax; later ones capture meaning, facts and task structure." },
+    { nodes: ["P"], text: "The final layer produces a **probability for every token** in the vocabulary. Generation picks one, appends it and runs again." },
+  ]}
+/>
+
+What matters for engineers:
+
+- **Attention compares tokens with each other**, so cost grows with context length. Long prompts are slower and more expensive, and very long contexts can dilute attention to the important parts.
+- **Generation is sequential.** Each output token needs another pass, so output tokens dominate latency. Input tokens are processed in parallel and are much faster per token.
+- The **KV cache** stores the attention work for tokens already processed, so each new token only adds a little work. Prompt caching (later in this volume) reuses this across requests.
+
+## Sampling: temperature and friends
+
+The model outputs probabilities; a **sampler** picks the token.
+
+- **Greedy** — always the most likely token. Deterministic-ish, can be repetitive.
+- **Temperature** — flattens (higher) or sharpens (lower) the distribution. Low for extraction and classification, higher for brainstorming.
+- **Top-p / top-k** — only sample from the most likely tokens.
+
+<Callout type="note" title="Check before you quote">
+  Newer reasoning models often fix sampling internally and reject temperature and top-p settings; quality is controlled with an **effort** or reasoning setting instead. Even at temperature 0, outputs aren't guaranteed identical across calls, because of batching and floating-point effects on the provider's servers. Design for variation either way.
+</Callout>
+
+## The context window
+
+The **context window** is the maximum number of tokens the model can consider in one request: system prompt, conversation, documents, tool definitions *and* its own output. Frontier models now offer hundreds of thousands to a million tokens.
+
+- Bigger windows don't mean you should fill them: cost and latency scale with input, and models attend less reliably to details buried in the middle of very long contexts.
+- The model has **no memory between requests**. A "conversation" is your code sending the history again every time.
+
+## How models are made (just enough)
+
+1. **Pre-training** — predict the next token over trillions of tokens of text and code. Produces a "base model" with knowledge and skills but no manners.
+2. **Instruction tuning** — further training on examples of instructions and good responses, so it follows requests.
+3. **Preference tuning** — reinforcement learning from human or AI feedback (RLHF, RLAIF, constitutional methods) to make answers helpful, honest and safe.
+4. **Reasoning training** — reinforcement learning on tasks with checkable answers (maths, code), teaching the model to think step by step before answering.
+
+The result has a **knowledge cutoff**: it knows nothing after its training data ends unless you put it in the context.
+
+## Reasoning models
+
+Modern models can **think before answering**: they generate internal reasoning tokens, then the final answer. You usually control how much with an effort or thinking setting.
+
+- More thinking improves hard tasks (multi-step logic, coding, planning), at the cost of **more tokens and latency**.
+- Simple tasks (classification, extraction) rarely need much; lower effort is cheaper and faster.
+- Reasoning tokens are billed as output even when you don't see them.
+
+## Why models hallucinate
+
+A **hallucination** is a fluent, confident, wrong statement. It follows from the design:
+
+- The model is trained to produce **plausible** text, not to check facts against a source.
+- If the answer isn't in its training data or your context, the most plausible continuation may still be an answer-shaped guess.
+- Rare facts (specific numbers, names, citations, API parameters) are where guesses look most convincing.
+
+Mitigations are engineering, not hope: **ground** answers in retrieved sources, ask for **citations** and check them, let the model **say it doesn't know**, give it **tools** to look things up, keep tasks narrow, and **evaluate** factual accuracy on your own data.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Estimating cost in words or characters instead of tokens from the provider's counter.
+- Assuming the model "remembers" earlier conversations without sending them.
+- Filling the context window because it's large, then paying for slower, less focused answers.
+- Expecting temperature 0 to make outputs fully reproducible.
+- Asking the model about events or APIs newer than its training data without giving it that information.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Explain how a large language model generates text, and why it sometimes makes things up.">
+
+An LLM works on tokens, chunks of text from a fixed vocabulary, roughly three quarters of a word each in English. The tokens are turned into vectors and passed through a stack of transformer layers; attention lets each position draw on the relevant earlier tokens. The output is a probability for every possible next token. A sampler picks one, it's appended, and the model runs again, so output is produced one token at a time, which is why output length drives latency and cost. The model was pre-trained to predict text at enormous scale, then tuned to follow instructions and be helpful, and newer models are trained to reason before answering. It has no database of facts and no memory between calls; it produces the most plausible continuation of its context. When the answer isn't in its training or in the context, the most plausible continuation can be a confident guess, which is a hallucination. That's why in production I ground the model in retrieved sources, ask for citations, give it tools, let it say it doesn't know, and evaluate accuracy on our own data.
+
+<Fragment slot="deeper">
+
+- **Why are output tokens pricier and slower than input?** Input is processed in parallel in one pass; each output token needs its own sequential pass.
+- **What does temperature do?** Changes how peaked the next-token distribution is: lower is more deterministic, higher more varied.
+- **What's a knowledge cutoff?** The end date of the training data; later facts must come from context or tools.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Token", "A chunk of text from the model's vocabulary; the unit of input, output, cost and limits."],
+  ["Embedding", "A vector representing the meaning of a token or text."],
+  ["Transformer", "The neural network architecture behind modern LLMs, built on attention."],
+  ["Attention", "The mechanism that lets each token draw information from other tokens in the context."],
+  ["Context window", "The maximum tokens a model can handle in one request, input and output together."],
+  ["Temperature", "A sampling setting controlling how random the next-token choice is."],
+  ["Reasoning model", "A model trained to think in intermediate steps before giving its final answer."],
+  ["Hallucination", "A fluent, confident output that is false or unsupported."],
+]} />

@@ -1,0 +1,109 @@
+---
+title: "YouTube: API, data model and high-level design"
+part: YouTube
+order: 12
+level: core
+summary: The upload and watch APIs, resumable uploads straight to object storage with presigned URLs, metadata in a sharded database, and the high-level design built up from upload to processing to playback through a CDN.
+---
+
+The design separates three paths: **upload** (big bytes in, straight to object storage), **processing** (an asynchronous pipeline), and **watch** (small metadata from our services, big bytes from the CDN). Keeping video bytes **off your application servers** is the first thing an interviewer listens for.
+
+## API
+
+```text
+Upload (creator)
+POST /videos                     { title, description, sizeBytes, contentType }
+                                 → { videoId, uploadId, partSize, partUrls[] (presigned, expiring) }
+PUT  {partUrl}                   ← raw bytes of one part, directly to object storage (returns ETag)
+POST /videos/{videoId}/complete  { uploadId, parts: [{ partNumber, etag }] }  → { status: 'processing' }
+GET  /videos/{videoId}/status    → uploading | processing | ready | failed
+
+Watch (viewer)
+GET  /videos/{videoId}           → metadata + manifest URL (CDN), thumbnails, view count
+GET  {cdn}/v/{videoId}/master.m3u8   → HLS/DASH master manifest (list of renditions)
+GET  {cdn}/v/{videoId}/720p/seg_00042.m4s → a few seconds of video
+GET  /search?q=                  → videos
+POST /videos/{videoId}/views     (batched, async) → for counting
+```
+
+- **Presigned multipart upload URLs** let the client send parts in parallel directly to S3 (or GCS); a lost connection retries only the failed part. Our servers only handle small JSON.
+- Playback uses **HLS or DASH**: a manifest lists renditions; the player downloads short **segments** (2–6 s) and switches quality as bandwidth changes.
+
+## Data model
+
+```text
+videos            (video_id PK, channel_id, title, description, status, duration_s,
+                   visibility, created_at, original_key)          -- sharded by video_id
+renditions        (video_id, rendition_id, codec, height, bitrate, manifest_key, status)
+upload_sessions   (upload_id PK, video_id, parts_expected, parts_done, expires_at)
+channels          (channel_id PK, owner_id, name, ...)
+view_counts       (video_id PK, count, updated_at)                -- written by the aggregation pipeline
+```
+
+Metadata is small (~1 KB per video, a few TB total) but read at very high rates: a sharded relational or wide-column store (Vitess/MySQL at YouTube's scale, DynamoDB or Cassandra elsewhere) with a cache in front. **Video bytes** live only in object storage.
+
+## High-level design
+
+<Diagram
+  caption="YouTube's high-level design, built up path by path."
+  chart={`flowchart LR
+    CR["Creator app"] --> API["Video API"]
+    CR -- "parts via presigned URLs" --> RAW[("Object storage<br/>originals")]
+    API --> META[("Metadata DB<br/>+ cache")]
+    RAW -- "upload complete event" --> Q[("Queue / Kafka")]
+    Q --> PIPE["Processing pipeline<br/>DAG of jobs"]
+    PIPE --> ENC[("Object storage<br/>renditions + manifests")]
+    PIPE --> META
+    PIPE --> SRCH[("Search index")]
+    V["Viewer app"] --> API
+    V -- "manifest + segments" --> CDN["CDN edge caches"]
+    CDN -- "miss" --> ENC`}
+  steps={[
+    { nodes: ["CR", "API", "META"], text: "**Upload starts**: the creator's app creates a video record and receives presigned URLs for each part." },
+    { nodes: ["CR", "RAW"], text: "The app uploads parts **directly to object storage**, in parallel, resuming failed parts. Our servers never touch the bytes." },
+    { nodes: ["RAW", "Q", "PIPE"], text: "When the upload completes, an event triggers the **processing pipeline**: a DAG of jobs that validates, transcodes and packages the video." },
+    { nodes: ["ENC", "META", "SRCH"], text: "Renditions and manifests land in object storage; the pipeline updates the video's status and renditions in the metadata DB and indexes it for search." },
+    { nodes: ["V", "API"], text: "**Watch**: the viewer's app fetches metadata (cached) including the manifest URL." },
+    { nodes: ["V", "CDN", "ENC"], text: "The player streams manifest and segments from the **CDN**; misses are filled from object storage, so popular videos are served entirely from the edge." },
+  ]}
+/>
+
+### Walking through an upload
+
+<Diagram
+  sequence
+  caption="A resumable multipart upload, then processing."
+  chart={`sequenceDiagram
+    participant C as Creator app
+    participant API as Video API
+    participant S3 as Object storage
+    participant Q as Queue
+    participant P as Pipeline
+    C->>API: POST /videos (size, type)
+    API->>S3: create multipart upload
+    API-->>C: videoId, presigned part URLs
+    par parallel parts
+      C->>S3: PUT part 1
+      C->>S3: PUT part 2
+    end
+    Note over C,S3: network drops: retry only the missing part
+    C->>API: complete(parts + ETags)
+    API->>S3: complete multipart upload
+    S3-->>Q: object created event
+    Q->>P: process(videoId)
+    P-->>API: status processing → ready`}
+  notes={[
+    "The creator's app announces a new upload with its size and type.",
+    "The API starts a multipart upload in object storage.",
+    "It returns presigned URLs, one per part, valid for a limited time. Big files can request more URLs as they go.",
+    "Parts upload in parallel straight to storage.",
+    "Several at a time, typically 5–100 MB each. If the connection drops, only unfinished parts are retried, and the session survives app restarts.",
+    "When every part is done, the app sends the list of part ETags.",
+    "Storage assembles the object; checksums confirm integrity.",
+    "The new object emits an event.",
+    "The processing pipeline picks up the job.",
+    "The creator's dashboard shows progress, and the video goes live when the first renditions are ready.",
+  ]}
+/>
+
+Every functional requirement is covered. The deep dives: **the processing pipeline**, **adaptive streaming and the CDN**, **resumable upload details**, and **view counts and popularity** — [next](/sdi/youtube-deep-dives/).

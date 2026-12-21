@@ -1,0 +1,144 @@
+---
+title: Evaluating RAG and its failure modes
+part: Retrieval
+order: 13
+level: advanced
+summary: Why RAG fails — at retrieval or at generation — and how to tell which, building a question set with expected sources, retrieval metrics (recall@k, MRR), answer metrics (faithfulness, relevance, correctness), running it in CI, and monitoring in production.
+---
+
+When a RAG assistant gives a bad answer, there are two very different causes: **retrieval failed** (the right passage never reached the model) or **generation failed** (it was there, and the model ignored, misread or embellished it). Fixing the wrong half wastes weeks. RAG evaluation measures the two halves separately, on a fixed set of real questions, so every change — chunk size, embedding model, reranker, prompt — can be judged by numbers rather than impressions.
+
+<Analogy>
+  Diagnosing a bad exam answer from an open-book student. First check what was on the desk: were the right pages there at all? If not, blame the research assistant. If they were, check the answer against them: did the student copy correctly, ignore the pages, or invent things the pages don't say? Two separate checks, two separate fixes.
+</Analogy>
+
+## Why it matters
+
+"How would you know if your RAG system is any good?" is one of the most common senior AI questions. Strong answers separate retrieval and generation metrics, describe how the test set is built, and explain how evals gate changes and catch regressions in production.
+
+## Where RAG fails
+
+<Diagram
+  caption="Failure points along the RAG pipeline. Each needs a different fix, so evals must say which one happened."
+  chart={`flowchart LR
+    D["Documents"] --> I["Ingest + chunk"]
+    I --> X[("Index")]
+    Q["Question"] --> R["Retrieve + rerank"]
+    X --> R
+    R --> G["Generate"]
+    G --> A["Answer"]
+    I -.-> F1["Missing or badly parsed content"]
+    R -.-> F2["Right chunk not retrieved or ranked too low"]
+    G -.-> F3["Ignores, misreads or embellishes sources"]
+    A -.-> F4["Answers when it should say I don't know"]`}
+  steps={[
+    { nodes: ["D", "I", "F1"], text: "**Ingestion failures**: the answer isn't in the index at all — document missing, badly parsed table, split mid-sentence." },
+    { nodes: ["R", "F2"], text: "**Retrieval failures**: the answer is indexed but not in the top results — vocabulary mismatch, poor chunking, filters too strict." },
+    { nodes: ["G", "F3"], text: "**Generation failures**: the right chunk was in context, but the answer contradicts, ignores or goes beyond it." },
+    { nodes: ["A", "F4"], text: "**Abstention failures**: no relevant source exists, and the model answers anyway from general knowledge." },
+  ]}
+/>
+
+## Building the test set
+
+1. **Collect real questions** — from search logs, support tickets, or a pilot. Synthetic questions (generated from your documents by a model) help fill gaps but skew towards easy, document-shaped wording.
+2. **Label expected sources** — for each question, which document(s) or chunk(s) contain the answer. Use document IDs, not chunk IDs, so re-chunking doesn't invalidate labels.
+3. **Write reference answers or key facts** for a subset — "must mention the 30-day limit and the exception for annual plans".
+4. **Include hard cases** — follow-ups, comparisons, exact codes, outdated documents, and questions with **no answer** in the corpus.
+5. **Tag** each question by type, product and difficulty, so you can see which slice a change helps or hurts.
+
+Start with 50–200 questions. Grow it from production failures.
+
+```yaml
+# rag-eval.yaml (excerpt)
+- id: q-017
+  question: "Can I get a refund on an annual plan after 45 days?"
+  expected_docs: [policy-refunds-2026]
+  must_include: ["30 days", "pro-rated refund for annual plans"]
+  tags: [refunds, annual, policy]
+- id: q-042
+  question: "Do you support payroll in Ireland?"
+  expected_docs: []            # not covered: the right answer is "I don't know / contact sales"
+  expect_abstain: true
+  tags: [coverage-gap]
+```
+
+## Retrieval metrics
+
+Measured without calling the generator at all — fast and cheap:
+
+- **Recall@k** — share of questions where an expected document appears in the top k. The most important number: if it's not retrieved, the model can't use it.
+- **MRR (mean reciprocal rank)** — how high the first correct result ranks, on average (1 / rank). Tells you if reranking is working.
+- **Precision@k / context precision** — how much of what you retrieved is relevant. Low precision wastes tokens and can distract the model.
+- **nDCG** — ranking quality when you have graded relevance labels.
+
+```ts
+function recallAtK(results: { expected: string[]; retrieved: string[] }[], k: number) {
+  const answerable = results.filter((r) => r.expected.length > 0);
+  const hits = answerable.filter((r) => r.retrieved.slice(0, k).some((id) => r.expected.includes(id)));
+  return hits.length / answerable.length;
+}
+```
+
+## Answer metrics
+
+These need a grader — code checks where possible, an LLM judge where not ([Grading and LLM judges](/ai/grading-and-llm-judges/)):
+
+- **Faithfulness (groundedness)** — is every claim in the answer supported by the retrieved context? Catches hallucination.
+- **Answer relevance** — does it actually address the question?
+- **Correctness** — does it match the reference answer or include the required facts?
+- **Citation accuracy** — do the cited sources exist and support the sentences they're attached to?
+- **Abstention** — for unanswerable questions, did it say so instead of guessing?
+
+Frameworks such as Ragas, DeepEval, promptfoo and Braintrust implement many of these; the important part is your question set and checking the graders against human judgement.
+
+## Reading the results
+
+| Recall@k | Faithfulness | Diagnosis | Fix |
+|---|---|---|---|
+| low | — | retrieval or ingestion problem | parsing, chunking, hybrid search, query rewriting |
+| high | low | generation problem | prompt, ordering, fewer/cleaner chunks, stronger model |
+| high | high, but answers wrong | sources themselves outdated or conflicting | content fixes, recency metadata |
+| — | answers on no-answer questions | abstention problem | explicit "I don't know" instructions and examples; a relevance threshold |
+
+## In CI and in production
+
+- **Offline**: run the retrieval eval on every change to ingestion, chunking or ranking, and the full answer eval on every prompt or model change. Fail the build on significant regressions per tag.
+- **Online**: sample production traffic and grade faithfulness and relevance asynchronously; track thumbs-up/down, "was this helpful", and escalations to humans; watch for queries with low retrieval scores (content gaps).
+- **Close the loop**: every bad production answer becomes a new test case, labelled by which half failed.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Judging RAG only by end-to-end answer quality, so you can't tell retrieval from generation problems.
+- A test set of only synthetic, easy questions generated from the documents.
+- No unanswerable questions, so confident guessing goes unnoticed.
+- Labelling chunk IDs that break every time you re-chunk.
+- Trusting an LLM judge's scores without checking a sample against human ratings.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you evaluate a RAG system and decide what to fix?">
+
+I evaluate retrieval and generation separately. I build a test set of real user questions, each labelled with the documents that contain the answer, a subset with reference answers or required facts, plus hard cases: follow-ups, comparisons, exact codes, and questions with no answer in the corpus. Retrieval is measured without the model, using recall at k and mean reciprocal rank against the expected documents. Answers are graded for faithfulness to the retrieved context, relevance, correctness against the reference, citation accuracy, and whether it abstains when it should, using code checks where possible and an LLM judge validated against human ratings where not. Reading them together tells me where to work: low recall means ingestion or retrieval, so chunking, hybrid search or query rewriting; high recall but low faithfulness means the prompt, context ordering or model. The suite runs in CI on every change, and in production I sample and grade traffic, track user feedback, and turn every bad answer into a new labelled test case.
+
+<Fragment slot="deeper">
+
+- **Why label documents, not chunks?** Chunk boundaries change when you tune chunking; document labels stay valid.
+- **What is faithfulness?** Whether every claim in the answer is supported by the provided context.
+- **How many test questions?** Start with 50–200 real ones and grow from production failures.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Recall@k", "Share of questions whose expected source appears in the top k retrieved results."],
+  ["MRR", "Mean reciprocal rank: the average of 1 / rank of the first correct result."],
+  ["Faithfulness", "Whether every claim in an answer is supported by the retrieved context."],
+  ["Answer relevance", "Whether the answer addresses the question asked."],
+  ["Abstention", "Declining to answer when the sources don't contain the answer."],
+  ["Golden set", "A curated, labelled set of test questions used to evaluate changes."],
+]} />

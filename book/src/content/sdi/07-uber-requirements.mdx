@@ -1,0 +1,100 @@
+---
+title: "Uber: requirements and estimates"
+part: Uber
+order: 7
+level: core
+summary: Clarifying ride hailing, functional and non-functional requirements, the location-update firehose and why it shapes everything, back-of-envelope estimates for drivers, riders and matches, the core entities, and the trip lifecycle.
+---
+
+**Design Uber**: a rider asks for a ride, the system finds a nearby available driver, the driver accepts, and both see each other move on a map until drop-off. The visible feature is matching; the engineering problem is that **millions of drivers report their location every few seconds**, and the system must answer "who is near this point, right now?" in milliseconds — while making sure **one driver gets one ride**. That's the **geospatial and real-time matching** pattern, reused for Yelp, food delivery, live location sharing and geofencing.
+
+<Analogy>
+  A taxi dispatcher with a giant city map covered in moving pins. Every few seconds each driver radios in their position and the dispatcher moves their pin. When a call comes in, the dispatcher looks at the pins in that neighbourhood — not the whole city — and radios the nearest free driver. If that driver doesn't answer, the dispatcher tries the next one, and never sends two drivers to the same caller or one driver to two callers.
+</Analogy>
+
+## Clarifying questions
+
+- **Ride types?** Start with one standard ride; pools and premium tiers are extensions.
+- **Pricing?** Show an estimated fare before requesting; surge pricing as a deep dive.
+- **Who chooses the driver?** The system offers the ride to one driver at a time; they accept or decline within ~10 s.
+- **Scale?** ~10M daily rides globally, ~1M+ drivers online at peak, hundreds of cities.
+- **Payments, ratings, driver onboarding?** Out of scope beyond mentioning them.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Riders can enter pickup and destination and **see a fare estimate**',
+    'Riders can **request a ride**; the system **matches** them with a nearby available driver',
+    'Drivers can **accept or decline** ride offers and update trip status',
+    'Both see **live locations** of each other during the trip',
+  ]}
+  nonFunctional={[
+    '**Matching is fast**: a driver offer within seconds of requesting (p95 < 5 s to first offer)',
+    '**Consistency of assignment**: a driver is never assigned to two rides; a rider never gets two drivers',
+    '**High write throughput** for location updates (~1M/s at peak) with low latency',
+    '**Highly available** — a down region means people stranded; degrade rather than fail',
+    'Location freshness: positions used for matching are no more than a few seconds old',
+  ]}
+  outOfScope={[
+    'Payments and payouts',
+    'Ratings and reviews',
+    'Driver onboarding and background checks',
+    'Ride pooling (a variant)',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Location updates — the dominant load" rows={[
+  ['Drivers online at peak', 'given', '**~1–2M** globally'],
+  ['Update interval', 'driver app sends position', 'every **~4 s**'],
+  ['Location writes', '2M ÷ 4 s', '**~500k writes/s** peak'],
+  ['Payload', 'driver ID, lat, lng, heading, speed, ts', '~**100 B** → ~50 MB/s ingest'],
+  ['Current-location state', '2M × ~100 B', '**~200 MB** — fits in memory easily'],
+  ['History (if kept)', '500k/s × 100 B × 10⁵ s', '**~5 TB/day** → cold storage, not the hot path'],
+]} note="Takeaway: the **current** location set is tiny and lives in memory; the **write rate** is the challenge. Don't write every ping to a relational database." />
+
+<Estimate title="Rides and matching" rows={[
+  ['Rides per day', 'given', '**~10M**'],
+  ['Ride requests', '10M ÷ 10⁵ s, × 5 peak factor', '**~100 avg, ~500 peak/s**'],
+  ['Proximity queries', 'each request scans nearby drivers, plus retries', '**~1–5k queries/s**'],
+  ['Trip records', '10M × ~1 KB', '**~10 GB/day** → fine for a sharded DB'],
+]} note="Takeaway: matches are modest in rate but must be **correct** (one driver, one ride) and **fast** (in-memory geospatial index)." />
+
+## Core entities
+
+- **Rider** and **Driver** (with vehicle, status: offline / available / on-trip).
+- **DriverLocation** — latest position, heading, timestamp (in-memory, high churn).
+- **RideRequest / Trip** — pickup, destination, fare estimate, status, assigned driver.
+- **Offer** — a ride offered to a specific driver, with an expiry.
+
+## The trip lifecycle
+
+<Diagram
+  caption="The trip state machine. Assignment (Matching → Accepted) is where consistency matters."
+  chart={`stateDiagram-v2
+    [*] --> Requested
+    Requested --> Matching: find nearby drivers
+    Matching --> Offered: offer to driver (10 s timeout)
+    Offered --> Matching: declined / timed out
+    Offered --> Accepted: driver accepts (atomic: driver free AND trip unassigned)
+    Matching --> NoDrivers: none found after N tries
+    Accepted --> Arriving
+    Arriving --> InProgress: rider picked up
+    InProgress --> Completed: drop-off
+    Requested --> Cancelled
+    Accepted --> Cancelled
+    Completed --> [*]
+    NoDrivers --> [*]
+    Cancelled --> [*]`}
+  steps={[
+    { text: "A rider's **request** starts matching immediately." },
+    { text: "Matching finds candidates near the pickup and **offers** the ride to the best one, with a short timeout." },
+    { text: "Decline or timeout returns to matching with the next candidate; after several failures the rider is told there are no drivers." },
+    { text: "**Acceptance is atomic**: the driver must still be available and the trip still unassigned. One driver, one ride." },
+    { text: "The trip then moves through arriving, in progress and completed, with live locations shared throughout." },
+  ]}
+/>
+
+Next: [API, data model and high-level design](/sdi/uber-design/).

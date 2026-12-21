@@ -1,0 +1,94 @@
+---
+title: "YouTube: requirements and estimates"
+part: YouTube
+order: 11
+level: core
+summary: Clarifying a video platform, functional and non-functional requirements, why upload and watch are two different systems, estimates for uploads, storage, transcoding and egress bandwidth, the core entities, and the video processing lifecycle.
+---
+
+**Design YouTube**: creators upload videos; viewers search, browse and watch them on any device and connection. It's two systems sharing a catalogue. The **upload side** must accept multi-gigabyte files reliably over flaky connections and turn each one into dozens of formats. The **watch side** must serve petabytes a day with fast start-up and no buffering, worldwide. That's the **media upload, processing and delivery** pattern — the same one behind Netflix, Instagram, Spotify, podcasts and image hosting.
+
+<Analogy>
+  A film studio and a chain of cinemas. The studio receives raw footage in whatever format the director shot it, then edits, encodes and prints copies in every format the cinemas need — slowly, carefully, in the background. The cinemas, spread across every town, keep copies of popular films on site so audiences never wait for a delivery from the studio. The studio optimises for getting it right; the cinemas for showing it instantly.
+</Analogy>
+
+## Clarifying questions
+
+- **Upload and watch both?** Yes; plus search and a basic home feed. Comments, likes, recommendations are extensions.
+- **Video length and size?** Up to several hours; files up to ~100 GB in rare cases, typically a few hundred MB.
+- **Devices?** Phones, browsers, TVs — so many resolutions and codecs.
+- **Live streaming?** Out of scope (a variant).
+- **Scale?** ~2B monthly users, ~500 hours of video uploaded per minute, ~1B hours watched per day.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Creators can **upload** videos (large files, resumable)',
+    'Videos are **processed** into streamable formats and thumbnails',
+    'Viewers can **watch** videos with adaptive quality on any device',
+    'Viewers can **search** and see video metadata (title, channel, views)',
+  ]}
+  nonFunctional={[
+    '**Upload reliability** — resumable over bad networks; no corrupted videos',
+    '**Fast start and smooth playback** — start < 2 s, rebuffering rare',
+    '**Massive read bandwidth** at low cost — served from the edge',
+    '**Availability over consistency** — a new video or view count can appear seconds or minutes late',
+    'Processing is **asynchronous** — minutes after upload is fine',
+  ]}
+  outOfScope={[
+    'Live streaming',
+    'Recommendations model',
+    'Monetisation and ads',
+    'Copyright detection (mentioned as a pipeline step)',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Upload and storage" rows={[
+  ['Uploads', '500 hours of video per minute', '≈ **30k hours/hour**, ~8 hours of video per second'],
+  ['Raw size', '~1 GB per hour of source (varies widely)', '**~30 TB/hour** of originals → **~700 TB/day**'],
+  ['Encoded renditions', '~6 resolutions × 2 codecs, together ≈ 1–2× original', '**~1 PB/day** total new storage'],
+  ['Per year', '1 PB × 365', '**~365 PB/year** → object storage with tiering'],
+  ['Transcoding compute', '8 h video/s × ~10 renditions, encoding at ~1× real-time per core', '**~300k cores** busy continuously (order of magnitude)'],
+]} note="Takeaway: storage and transcoding are huge but **asynchronous and parallel** — the design is a pipeline of independent jobs over chunks." />
+
+<Estimate title="Watching" rows={[
+  ['Watch time', 'given', '**~1B hours/day**'],
+  ['Average bitrate', 'mix of mobile and HD', '**~2.5 Mbit/s**'],
+  ['Egress', '1B h × 3,600 s × 2.5 Mbit ÷ 8 ÷ 10⁵ s', '**~10 Tbit/s** average, much more at peak'],
+  ['Metadata reads', '~5B video views/day ÷ 10⁵ s', '**~50k QPS** avg, 200k+ peak (cached)'],
+]} note="Takeaway: no origin can serve 10+ Tbit/s. Video must come from a **CDN** (edge caches inside ISPs), and the origin only fills misses." />
+
+## Core entities
+
+- **Video** — owner, title, description, status, duration, visibility.
+- **Upload session** — resumable upload state: parts received, checksums.
+- **Rendition** — one encoded version (resolution, codec, bitrate) with its **manifest** and segment files.
+- **Channel / User**, **View counts** (aggregated separately — see the [ad-click aggregator](/sdi/ad-click-requirements/) pattern).
+
+## The video lifecycle
+
+<Diagram
+  caption="A video's journey from upload to watchable. Each state is visible to the creator in their dashboard."
+  chart={`stateDiagram-v2
+    [*] --> Uploading
+    Uploading --> Uploaded: all parts received, checksum OK
+    Uploading --> Abandoned: no progress for 7 days
+    Uploaded --> Processing: pipeline starts
+    Processing --> Ready: first renditions done (low res first)
+    Processing --> Failed: corrupt or unsupported
+    Ready --> Ready: more renditions added
+    Ready --> Removed: deleted or taken down
+    Removed --> [*]`}
+  steps={[
+    { text: "**Uploading** can take hours and survive app restarts: the upload session tracks which parts arrived." },
+    { text: "Once every part is in and checksums match, the original is **uploaded** and immutable." },
+    { text: "**Processing** runs asynchronously: validation, transcoding into renditions, thumbnails, captions, safety checks." },
+    { text: "The video becomes **Ready** as soon as the first renditions exist (often a low resolution first), and higher qualities appear as they finish." },
+    { text: "Failures are reported to the creator; removals propagate to the CDN by purging cached segments." },
+  ]}
+/>
+
+Next: [API, data model and high-level design](/sdi/youtube-design/).

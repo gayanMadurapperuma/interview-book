@@ -1,0 +1,169 @@
+---
+title: Building a RAG pipeline
+part: Retrieval
+order: 11
+level: core
+summary: Retrieval-augmented generation end to end — ingestion and parsing, chunking strategies, metadata, hybrid keyword plus vector search, reranking, assembling the prompt with sources, citations, and keeping the index fresh.
+---
+
+**Retrieval-augmented generation (RAG)** answers questions using **your** data: when a question arrives, you **retrieve** the most relevant passages from your documents and put them in the prompt, then the model **generates** an answer grounded in them, ideally with citations. It gives the model knowledge it was never trained on, keeps answers current without retraining, and lets you control which data each user can draw on.
+
+<Analogy>
+  An open-book exam with a fast research assistant. The student (the model) is clever but hasn't read your company's handbook. Before each question, the assistant runs to the library, finds the three most relevant pages, and puts them on the desk. The student answers from those pages and writes the page numbers in the margin. The quality of the answer depends heavily on whether the assistant fetched the right pages.
+</Analogy>
+
+## Why it matters
+
+"Design a chatbot over our documentation" is the most common AI system design question. A strong answer covers both pipelines — **ingestion** (offline) and **query** (online) — and the details that make RAG good: chunking, hybrid search, reranking, permissions and evaluation.
+
+## The two pipelines
+
+<Diagram
+  caption="RAG has an offline ingestion pipeline that builds the index and an online query pipeline that uses it."
+  chart={`flowchart LR
+    subgraph ING["Ingestion (offline, on change)"]
+      direction TB
+      S["Sources<br/>help centre · PDFs · wiki · tickets"] --> P["Parse + clean<br/>HTML/PDF → text, keep headings"]
+      P --> C["Chunk<br/>+ metadata"]
+      C --> E["Embed"]
+      E --> IDX["Index<br/>vectors + keywords + metadata"]
+    end
+    subgraph QRY["Query (online, per request)"]
+      direction TB
+      Q["User question"] --> R["Retrieve<br/>hybrid search + filters"]
+      R --> RR["Rerank<br/>top 50 → top 8"]
+      RR --> G["Generate<br/>prompt with sources → answer + citations"]
+    end
+    IDX --> R`}
+  steps={[
+    { nodes: ["S", "P"], text: "Ingestion pulls documents from their sources and **parses** them into clean text, keeping structure such as headings, lists and tables." },
+    { nodes: ["C"], text: "Text is split into **chunks**, each with **metadata**: source URL, title, section, tenant, permissions, updated date." },
+    { nodes: ["E", "IDX"], text: "Chunks are **embedded** and stored in an **index** that supports vector search, keyword search and metadata filters." },
+    { nodes: ["Q", "R"], text: "At query time, the question drives a **hybrid search** (vectors + keywords), filtered to what this user may see." },
+    { nodes: ["RR"], text: "A **reranker** re-scores the top candidates more carefully and keeps the best few." },
+    { nodes: ["G"], text: "The model **generates** an answer from those chunks, citing them, and says so when they don't contain the answer." },
+  ]}
+/>
+
+## Parsing
+
+Garbage in, garbage out. Most RAG quality problems start here:
+
+- Convert HTML, PDF, DOCX, slides to clean text, **keeping structure**: headings, lists, tables (as Markdown), code blocks.
+- Remove navigation, footers, cookie banners, repeated boilerplate.
+- For scanned PDFs, use OCR or a vision model; for complex layouts (multi-column, tables), a document-parsing service or a multimodal model often beats plain text extraction.
+- Keep a link from every chunk back to its source and location.
+
+## Chunking
+
+Embedding models and prompts work best on focused passages, so documents are split into **chunks**.
+
+| Strategy | How | Good for |
+|---|---|---|
+| Fixed size | every N tokens with overlap (e.g. 500 tokens, 50 overlap) | quick baseline |
+| **Structure-aware** | split on headings, sections, paragraphs; merge small ones | docs, help centres, wikis — usually the best default |
+| Semantic | split where the topic shifts (embedding similarity drops) | long unstructured text |
+| Parent-child | search small chunks, return the larger parent section | precise matching with enough context |
+| Contextual | prepend a short, generated summary of where the chunk sits ("From the Billing guide, section Refunds: …") before embedding | chunks that don't make sense alone |
+
+Rules of thumb: a few hundred tokens per chunk, never split mid-sentence or mid-table, include the document title and section heading in each chunk's text, and **evaluate** chunk settings rather than guessing.
+
+## Hybrid search
+
+Vector search finds meaning ("can't log in" ≈ "authentication failure") but can miss exact terms: error codes, product names, IDs. Keyword search (**BM25**) finds exact terms but misses paraphrases. **Hybrid search** runs both and merges the results, commonly with **reciprocal rank fusion (RRF)**: each result scores `1 / (k + rank)` in each list, summed.
+
+```ts
+// Reciprocal rank fusion of keyword and vector results
+function rrf(lists: { id: string }[][], k = 60) {
+  const score = new Map<string, number>();
+  for (const list of lists) {
+    list.forEach((item, rank) => score.set(item.id, (score.get(item.id) ?? 0) + 1 / (k + rank + 1)));
+  }
+  return [...score.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+}
+
+const [keyword, vector] = await Promise.all([
+  bm25Search(question, { tenantId, limit: 50 }),
+  vectorSearch(await embedQuery(question), { tenantId, limit: 50 }),
+]);
+const candidates = rrf([keyword, vector]).slice(0, 50);
+```
+
+## Reranking
+
+The first-stage search is fast but approximate. A **reranker** (a cross-encoder model, or a small LLM call) reads the question together with each candidate and scores relevance precisely. Retrieve **wide** (top 50) and rerank to **narrow** (top 5–10). This is one of the highest-impact upgrades to a basic RAG system.
+
+## Generating the answer
+
+```ts
+const chunks = await rerank(question, candidates, { top: 8 });
+
+const res = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 2000,
+  system: `You answer questions about Acme using only the documents provided.
+If the documents don't contain the answer, say you don't know and suggest contacting support.
+Cite sources as [n] after the sentences they support.`,
+  messages: [{
+    role: 'user',
+    content: `<documents>
+${chunks.map((c, i) => `<document index="${i + 1}" title="${c.title}" url="${c.url}" updated="${c.updatedAt}">\n${c.text}\n</document>`).join('\n')}
+</documents>
+
+<question>${question}</question>`,
+  }],
+});
+```
+
+- Tell the model to answer **only** from the sources and to say when it can't.
+- Ask for **citations**, then check them: every cited index exists, and (with provider citation features) the quoted text is really in the source.
+- Show sources in the UI so users can verify.
+
+## Keeping the index fresh
+
+- **Incremental ingestion** driven by change events (webhooks, CDC, S3 events) or a scheduled crawl comparing content hashes.
+- On update: delete the document's old chunks and insert new ones atomically, so stale and fresh versions never mix.
+- On delete: remove chunks promptly — a deleted document must stop appearing in answers.
+- Track **last indexed time** per source and alarm on staleness.
+
+## Managed options
+
+Managed RAG services (Amazon Bedrock Knowledge Bases, Vertex AI Search, Azure AI Search and others) handle parsing, chunking, embedding, storage and retrieval for you. Good for getting started and for standard document sets; you trade control over chunking, ranking and access-control logic. Either way, the evaluation work in [Evaluating RAG](/ai/evaluating-rag/) is yours.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Poor parsing: navigation menus and cookie banners in the index, tables flattened into nonsense.
+- Chunks that don't say what they're about ("It can be enabled in settings.").
+- Vector-only search that misses error codes and product names.
+- Sending 30 loosely relevant chunks instead of reranking to the best few.
+- No instruction or path for "I don't know", so the model fills gaps from general knowledge.
+- Deleted or permission-restricted documents still retrievable.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a question-answering assistant over our company's help centre and internal docs.">
+
+There are two pipelines. Ingestion runs on every change: connectors pull help-centre articles and docs, a parser turns them into clean text that keeps headings, lists and tables, and a structure-aware chunker splits them into sections of a few hundred tokens, prefixing each with its document title and heading. Each chunk gets metadata (source URL, updated date, tenant and permission groups) and is embedded and stored in an index that supports both vector and keyword search, pgvector plus Postgres full-text or OpenSearch. On a question, I run hybrid search filtered to what the user may see, merge with reciprocal rank fusion, retrieve about fifty candidates, and rerank to the best eight. The prompt tells the model to answer only from those documents, cite them, and say when it doesn't know. The UI shows the sources. Updates and deletes replace a document's chunks atomically, and I'd measure retrieval recall and answer faithfulness on a test set of real questions before and after every change.
+
+<Fragment slot="deeper">
+
+- **Why hybrid search?** Vectors catch paraphrases; keywords catch exact terms like error codes. Together they miss less.
+- **Why rerank?** First-stage search is approximate; a reranker reads question and chunk together and picks the truly relevant few.
+- **How big should chunks be?** A few hundred tokens with structure kept, then tune it with evals.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["RAG", "Retrieval-augmented generation: retrieving relevant data and adding it to the prompt."],
+  ["Chunking", "Splitting documents into passages for embedding and retrieval."],
+  ["BM25", "A classic keyword relevance ranking used in search engines."],
+  ["Hybrid search", "Combining keyword and vector search results."],
+  ["Reciprocal rank fusion", "Merging ranked lists by summing 1 / (k + rank) per item."],
+  ["Reranker", "A model that re-scores retrieved candidates against the question for precision."],
+  ["Grounding", "Basing an answer on provided sources rather than the model's general knowledge."],
+]} />

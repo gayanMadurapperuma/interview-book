@@ -1,0 +1,89 @@
+---
+title: "Ad-click aggregator: deep dives"
+part: Ad-click aggregator
+order: 21
+level: advanced
+summary: Counting each click exactly once with idempotent producers, keyed dedup state and transactional or upsert sinks, event-time windows with watermarks and late data, spreading hot ads across partitions, top-K with heaps and Count-Min Sketch, and Lambda versus Kappa architectures.
+---
+
+Counting sounds trivial until the numbers are invoices. These deep dives are the core of every stream-aggregation question: **don't lose events, don't count them twice, put them in the right window even when late, and stay fast when one key is hot**.
+
+## Deep dive 1: counting exactly once (enough)
+
+Duplicates come from everywhere: users double-tapping, browsers retrying, the click service retrying a produce, Flink replaying after a crash. Layer the defences:
+
+<Diagram
+  caption="Where duplicates come from, and which layer removes each."
+  chart={`flowchart LR
+    A["Double tap / browser retry"] --> D1["Unique click_id in the signed URL<br/>→ dedupe by id"]
+    B["Producer retry"] --> D2["Idempotent Kafka producer<br/>→ no duplicate writes per partition"]
+    C["Processor crash + replay"] --> D3["Flink checkpoints<br/>state + offsets together"]
+    E["Sink re-write after replay"] --> D4["Upsert by (ad, window)<br/>or transactional sink"]
+    D1 --> OK["Each click counted once"]
+    D2 --> OK
+    D3 --> OK
+    D4 --> OK`}
+/>
+
+- **Click ID dedup**: keep recently seen click IDs in Flink **keyed state** with a TTL of, say, 24 hours (RocksDB state backend handles billions of keys). A Bloom filter can screen quickly, with exact state as the authority.
+- **Checkpoints**: Flink snapshots operator state and Kafka offsets atomically; after a crash it resumes from the last checkpoint, so state and input stay consistent.
+- **Idempotent or transactional sinks**: write aggregates as **upserts** keyed by (ad, window, dims) — replaying a window overwrites the same row — or use two-phase-commit sinks for end-to-end exactly-once.
+- **Batch reconciliation** catches anything the stream missed; billing uses the batch result.
+
+"Exactly-once" in streaming really means **effectively once**: at-least-once delivery plus idempotent processing and output.
+
+## Deep dive 2: windows, watermarks and late data
+
+<Diagram
+  caption="Event-time tumbling windows with a watermark. The window closes when the watermark passes its end; later events go to a correction path."
+  chart={`flowchart LR
+    E1["click @12:04:10<br/>arrives 12:04:11"] --> W4["Window 12:04–12:05"]
+    E2["click @12:04:50<br/>arrives 12:05:20"] --> W4
+    WM["Watermark = max event time − 2 min"] --> FIRE{"Watermark ≥ 12:05?"}
+    W4 --> FIRE
+    FIRE -- "yes" --> OUT["Emit count for 12:04"]
+    E3["click @12:04:30<br/>arrives 12:40"] --> LATE["Too late for the stream window"]
+    LATE --> SIDE["Side output → late-events table<br/>+ batch recount fixes it"]`}
+  steps={[
+    { nodes: ["E1", "W4"], text: "Clicks are assigned to windows by **event time** — when the user clicked — not arrival time." },
+    { nodes: ["E2"], text: "A slightly late click (arrived after 12:05) still lands in the 12:04 window, because that window hasn't closed yet." },
+    { nodes: ["WM", "FIRE", "OUT"], text: "The **watermark** estimates 'we've probably seen everything up to time T'. Here it trails the newest event by 2 minutes. When it passes 12:05, the 12:04 window is emitted." },
+    { nodes: ["E3", "LATE", "SIDE"], text: "Very late events (device was offline) go to a **side output**: counted as corrections, and the nightly batch recount makes billing exact." },
+  ]}
+/>
+
+Trade-off to state: **a longer allowed lateness = more accurate fresh counts but later results and more state**. Many systems emit an early provisional result at window end, then **update** it as late data arrives (allowed lateness of minutes), and leave hours-late data to the batch path.
+
+## Deep dive 3: hot ads
+
+A Super Bowl ad gets a huge share of all clicks. Partitioning by `ad_id` sends all of them to one Kafka partition and one Flink task — a hot spot.
+
+- **Key salting**: partition by `ad_id + random(0..N)` for known-hot ads; each sub-key aggregates in parallel; a second stage sums the N partial counts per window.
+- **Local pre-aggregation**: combine counts in each task (or even in the click service) for a second before shuffling.
+- Detect hot keys dynamically from partition lag and per-key rates, and salt only those.
+
+## Deep dive 4: top-K ("most-clicked ads", "trending")
+
+- **Exact top-K per window**: aggregate counts per key, then keep a **min-heap of size K** per window (or per partition, then merge the partial top-Ks). Fine when the number of keys is manageable.
+- **Approximate at huge cardinality**: a **Count-Min Sketch** estimates counts in fixed memory (it can only over-count, by a bounded amount), combined with a heap of candidate heavy hitters. Or algorithms like Space-Saving / Misra-Gries.
+- **Sliding windows** ("top in the last hour, updated every minute"): keep per-minute counts and add/subtract as the window slides, or recompute from minute buckets in the OLAP store.
+
+```text
+Count-Min Sketch: d hash rows × w counters
+  add(x):      for i in 1..d: C[i][h_i(x)] += 1
+  estimate(x): min over i of C[i][h_i(x)]       -- never below the true count
+  error ≤ ε·N with probability 1−δ, where w = e/ε, d = ln(1/δ)
+```
+
+## Deep dive 5: Lambda versus Kappa
+
+| | Lambda | Kappa |
+|---|---|---|
+| Idea | a **speed layer** (stream, approximate/fresh) plus a **batch layer** (exact, recomputed) merged at query time | **one streaming pipeline**; to fix or recompute, **replay** the log from storage |
+| Pros | batch path is simple and exact; easy to backfill and correct | one codebase; no two implementations to keep consistent |
+| Cons | two code paths for the same logic; reconciliation needed | needs long log retention or replay from the lake; reprocessing large histories is heavy |
+| Fits | billing with strict audit needs | when stream processing is trusted end to end (exactly-once sinks) |
+
+For ad billing, a pragmatic answer is **Kappa for the fresh path plus a batch recount for invoices** — effectively Lambda for billing only, with the same SQL/Flink logic reused where possible. Modern lakehouse tables (Iceberg) make the batch recount over raw events straightforward.
+
+Next: [failures, the interview script, and the variants](/sdi/ad-click-at-scale/).

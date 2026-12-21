@@ -1,0 +1,133 @@
+---
+title: Cost and latency
+part: Production
+order: 22
+level: core
+summary: Where the money and the seconds go in an LLM feature, prompt caching and how to structure prompts for it, batch APIs, model routing and effort, trimming input and output, semantic caching of answers, and budgets and attribution per tenant.
+---
+
+LLM features have a **variable cost per request** that grows with tokens, and **latency measured in seconds**. Both are mostly determined by a few things you control: which model and effort level you use, how many input tokens you send (and whether they're cached), how many output tokens you ask for, and whether the work needs to be synchronous at all. Most teams can cut cost by half or more without losing quality, by applying the free wins first and measuring every trade-off.
+
+<Analogy>
+  Running a taxi service. The fare depends on distance (tokens) and the car (model). You save by not driving empty (trimming context), by remembering regular routes so drivers don't need directions every time (caching), by sending a small car for one passenger and a van for a group (routing), and by booking non-urgent airport runs overnight at a lower rate (batch).
+</Analogy>
+
+## Why it matters
+
+AI features can go from cheap pilot to a large monthly bill quickly. Interviewers ask how you'd estimate, reduce and control cost, and how you'd make responses feel fast.
+
+## Where it goes
+
+- **Cost** = input tokens × input price + output tokens × output price (output usually costs 4–5× more per token), less discounts for **cached** input and **batch** jobs. Reasoning tokens count as output.
+- **Latency** = queueing + processing input (faster with caching) + thinking + generating output (the dominant part for long answers).
+
+So the biggest levers are: cache the stable input, send less input, generate less output, use the smallest model and effort that meets the bar, and move non-urgent work to batch.
+
+## Prompt caching
+
+Providers can **cache the processed prefix** of a prompt. When a later request starts with exactly the same tokens, the cached part is read at a fraction of the normal input price (around a tenth on several providers) and processed much faster. Writing to the cache may cost a little more than normal input. Caches expire after a few minutes of inactivity unless refreshed (longer durations are available at a higher write price).
+
+<Diagram
+  caption="Prompt caching is a prefix match. Anything that changes early in the prompt invalidates everything after it."
+  chart={`flowchart LR
+    T["Tools<br/>same every time"] --> S["System prompt<br/>same every time"]
+    S --> D["Shared documents<br/>same for this tenant"]
+    D --> BP(["cache breakpoint"])
+    BP --> H["Conversation history<br/>grows"]
+    H --> N["New message"]`}
+  steps={[
+    { nodes: ["T", "S"], text: "Put **stable content first**: tool definitions and the system prompt are identical across requests." },
+    { nodes: ["D", "BP"], text: "Then content shared by many requests, like a tenant's documents. Mark a **cache breakpoint** after the stable part." },
+    { nodes: ["H", "N"], text: "Then the parts that change. Every request after the first reads the prefix from cache at a large discount." },
+  ]}
+/>
+
+```ts
+const res = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 2000,
+  system: [
+    { type: 'text', text: LONG_STABLE_INSTRUCTIONS },
+    { type: 'text', text: productManual, cache_control: { type: 'ephemeral' } },   // cache everything up to here
+  ],
+  messages: conversation,
+});
+console.log(res.usage.cache_read_input_tokens, res.usage.cache_creation_input_tokens);
+```
+
+What breaks caching: a timestamp or request ID in the system prompt, tools in a different order, non-deterministic JSON serialisation, editing earlier messages, switching models (caches are per model). **Check `cache_read_input_tokens`** in usage — if it's zero on repeat requests, something in the prefix is changing.
+
+## Batch processing
+
+For work that doesn't need an immediate answer — nightly classification, document extraction, eval runs, embeddings backfills — **batch APIs** process requests asynchronously (typically within hours) at around **half price**. Submit a file or list of requests, poll for completion, then fetch results. Combine with caching for further savings.
+
+## Choosing model and effort per task
+
+- **Route** easy requests to small, cheap models and hard ones to large models — a small classifier decides ([Workflows versus agents](/ai/workflows-and-agents/)).
+- **Tune effort** per route: classification and chat often do well at low effort; complex reasoning needs more.
+- Compare **cost per successful task**: a cheap model that fails and retries, or takes more agent steps, can cost more.
+- Before building a multi-model cascade, measure the strongest model at **lower effort** — it's often simpler and competitive, and keeps one cache.
+
+## Sending less, generating less
+
+- **Trim context**: fewer, better retrieved chunks (reranking); summarised or compacted history; no unused tool definitions; concise tool results.
+- **Constrain output**: ask for the length you need; structured outputs instead of prose when code consumes it; `max_tokens` sized to the task.
+- **Avoid duplicate calls**: don't re-summarise the same document per user; store results.
+
+## Caching answers
+
+- **Exact-match cache** — same normalised input → stored output. Great for repeated classification or extraction of identical items.
+- **Semantic cache** — embed the question and reuse an answer for a very similar earlier question. Can save a lot for FAQ-style traffic, but risks returning a wrong answer for a subtly different question, and must respect tenants and permissions. Use high similarity thresholds, scope by tenant, and expire entries when source data changes.
+
+## Latency techniques
+
+- **Stream** so time to first token is what users feel ([Streaming](/ai/streaming-responses/)).
+- **Cache** the prefix — faster processing of long prompts.
+- **Smaller or faster models** and lower effort for latency-sensitive paths; some providers offer faster (more expensive) serving tiers.
+- **Parallelise** independent calls (retrieval + classification at once).
+- **Speculate** — start retrieval while the user is typing, or precompute common answers.
+- **Move work off the request path** — queue it and notify when done.
+
+## Budgets and attribution
+
+- Record cost per call with **feature, tenant, user and model**.
+- **Budgets and quotas** per tenant or plan: soft alerts, then hard limits or degraded modes (smaller model, shorter answers).
+- **Rate limits** per user to stop abuse — an attacker with a free account can run up a bill.
+- **Dashboards and alerts** on cost per request and daily spend by feature; investigate jumps (often a broken cache or a looping agent).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Timestamps or user IDs at the top of the system prompt, silently disabling caching.
+- Running nightly bulk jobs through the real-time API at full price.
+- One large model for every request, including trivial ones.
+- Unlimited per-user usage on free plans.
+- Semantic caches shared across tenants, leaking answers.
+- Not knowing cost per feature or tenant until the invoice arrives.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Our LLM feature's monthly cost tripled and it feels slow. How do you bring cost and latency down?">
+
+First I'd measure: cost and tokens per request by feature, tenant and model, broken into input, cached input and output, plus latency split into time to first token and generation time. A sudden jump is often a bug: a broken cache, a looping agent, or one tenant's abuse. Then the free wins. Structure prompts for caching, with tools, system prompt and shared documents first and byte-identical, and confirm cache reads in the usage fields; that cuts both cost and latency on long prompts. Trim context with fewer, reranked chunks, compacted history and concise tool results, and size output to what's needed. Move non-urgent work like nightly extraction to the batch API at about half price. Then the trade-offs, each checked with evals: route easy requests to a smaller model or lower effort, measuring cost per successful task. For latency I'd stream, parallelise independent calls and move slow work off the request path. Finally, per-tenant budgets, rate limits and cost alerts so it can't surprise us again.
+
+<Fragment slot="deeper">
+
+- **How does prompt caching work?** The provider reuses processing for an identical prompt prefix, charging much less for cached tokens.
+- **When to use batch?** Any work that can wait hours: bulk classification, extraction, evals, backfills.
+- **Risks of semantic caching?** Wrong answers for subtly different questions and cross-tenant leaks.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Prompt caching", "Reusing a provider's processing of an identical prompt prefix at a discount."],
+  ["Cache breakpoint", "A marker saying where the cacheable prefix ends."],
+  ["Batch API", "Asynchronous processing of many requests at a discount."],
+  ["Model routing", "Sending requests to different models by difficulty or type."],
+  ["Semantic cache", "Reusing answers for questions with very similar embeddings."],
+  ["Cost attribution", "Recording spend per feature, tenant and user."],
+]} />

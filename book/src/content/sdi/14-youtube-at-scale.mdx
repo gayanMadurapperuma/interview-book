@@ -1,0 +1,86 @@
+---
+title: "YouTube: at scale, in the interview, and its variants"
+part: YouTube
+order: 14
+level: advanced
+summary: Failure modes in upload, processing and playback, scaling storage and transcoding, cost levers, monitoring playback quality, a 45-minute interview script, level expectations, and how the media pattern adapts to Netflix, Instagram, Spotify, live streaming and image hosting.
+---
+
+Media platforms fail in ways viewers notice instantly — buffering, black screens, stuck uploads — and cost a fortune if built carelessly. The last part of the interview shows you can keep it smooth, keep it affordable, and reuse the pattern.
+
+## Failure modes
+
+| Failure | What happens | Design response |
+|---|---|---|
+| Upload interrupted | partial file | multipart resume from the last completed part; sessions persist server-side |
+| Corrupt or unsupported file | pipeline fails | validate early; clear creator error; keep the original for a retry with a newer decoder |
+| Encoding worker crashes | a chunk job lost | workflow engine retries idempotent jobs; timeouts and dead-letter queue for poison inputs |
+| Pipeline backlog (upload spike) | videos stay processing | autoscale workers on queue depth; publish low resolutions first; priority queues |
+| CDN edge outage | viewers in a region buffer | multi-CDN with DNS/steering; players retry other hosts listed in the manifest |
+| Origin overload on a viral miss storm | slow fills | regional shield caches; request coalescing; pre-warm trending videos |
+| Metadata DB issues | watch pages fail | caches with stale-while-revalidate; playback continues for already-loaded manifests |
+| Takedown | removed video still cached | purge by versioned URL prefix; short-lived signed URLs for sensitive content |
+
+## Scaling and cost
+
+- **Storage**: hundreds of PB in object storage with lifecycle tiering (hot → infrequent → archive for originals of old videos). Erasure coding is the provider's job.
+- **Compute**: transcoding is embarrassingly parallel; use spot/preemptible capacity with idempotent retries, and hardware encoders (GPUs, custom ASICs at hyperscale).
+- **Egress**: the biggest bill. Levers: efficient codecs (AV1), per-title ladders, ISP-embedded caches, peering.
+- **Metadata**: sharded DB + caches; search in a separate index fed by events.
+
+## Monitoring
+
+Playback quality (QoE) from the players: start-up time, rebuffering ratio, average bitrate, playback failures — by region, ISP, device and CDN. Upload success rate and time to ready. Pipeline queue depth and job failure rates. CDN hit ratio and origin egress.
+
+## The 45-minute interview script
+
+1. **0–5 min — Requirements.** Upload, process, watch, search; availability over consistency; asynchronous processing; huge egress.
+2. **5–8 min — Estimates.** ~1 PB/day new storage; ~10+ Tbit/s egress ⇒ CDN mandatory; transcoding is massively parallel.
+3. **8–13 min — API and data.** Presigned multipart uploads; metadata vs bytes; HLS/DASH manifests and segments.
+4. **13–23 min — High-level design.** Upload straight to object storage → event → pipeline → renditions → CDN; metadata DB + cache; search.
+5. **23–38 min — Deep dives.** Chunked transcoding DAG; adaptive bitrate; CDN and long-tail strategy; resumable uploads; view counting.
+6. **38–43 min — Failures and scale.** Retries and idempotent jobs, multi-CDN, origin shielding, cost levers.
+7. **43–45 min — Wrap-up.** Trade-offs; extensions (live, recommendations, copyright detection).
+
+## What's expected by level
+
+- **Mid** — uploads to object storage, a queue-driven transcoding step, a CDN for playback, metadata in a DB.
+- **Senior** — presigned multipart and resumability; chunk-parallel DAG with idempotent jobs; HLS/DASH and adaptive bitrate; CDN hit ratio and origin shielding; async view counting.
+- **Staff+** — cost model (egress vs storage vs compute) and codec strategy; ISP-embedded caches and pre-positioning; QoE metrics driving decisions; multi-CDN steering; capacity planning for upload spikes.
+
+## Apply the pattern
+
+The skeleton — **upload bytes directly to object storage; event-driven, idempotent processing pipeline; immutable outputs on a CDN; metadata separate from bytes; asynchronous counters** — adapts:
+
+- **Netflix** — a small, curated catalogue encoded far more carefully (per-shot encoding, many codecs), pushed **proactively** to ISP caches overnight; DRM licences; the hard parts shift to recommendations, A/B testing and device diversity.
+- **Instagram photos** — images instead of video: upload via presigned URL, generate sizes and formats (AVIF/WebP), serve from a CDN; the harder part is the **feed** (fan-out — see [News feed](/sd/news-feed/)).
+- **Spotify / podcasts** — small audio files, a few bitrates; caching and offline downloads with DRM; heavy emphasis on catalogue metadata and search.
+- **Live streaming (Twitch)** — ingest over RTMP/SRT to regional ingest servers, **real-time transcoding** into a ladder, short segments (or LL-HLS / WebRTC for low latency), CDN fan-out; recording to VOD afterwards via the normal pipeline.
+- **Image hosting / CDN service** — on-the-fly resizing at the edge with caching of derived variants; signed URLs; storage tiering.
+
+<Diagram
+  caption="The media skeleton shared by these designs."
+  chart={`flowchart LR
+    UP["Client upload<br/>presigned, resumable"] --> OS[("Object storage<br/>originals")]
+    OS --> EV["Event"]
+    EV --> PIPE["Idempotent pipeline<br/>fan-out jobs"]
+    PIPE --> OUT[("Immutable outputs<br/>renditions · sizes")]
+    OUT --> CDN["CDN / edge caches"]
+    CDN --> VIEW["Viewers"]
+    PIPE --> META[("Metadata + search")]`}
+/>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Walk me through how a video gets from a creator's phone to millions of viewers.">
+
+The creator's app creates a video record and gets presigned multipart URLs, then uploads parts in parallel directly to object storage, resuming only failed parts if the connection drops; our servers never handle the bytes. When the upload completes, an event triggers a processing workflow: validate the file, split it into chunks at keyframes, and fan out encoding of every chunk into every rendition on a worker pool, so even long videos finish in minutes. The chunks are stitched and packaged as HLS and DASH segments with manifests, alongside thumbnails and captions, and the video goes live as soon as the first renditions are ready. Every job is idempotent, so retries are safe. Viewers fetch metadata from a cached service and stream manifest and segments from a CDN, with the player choosing a rendition per segment based on measured bandwidth. Popular videos live at the edge, the long tail is filled from storage through shield caches, and view counts flow through a log and stream aggregation rather than updating a row per view.
+
+<Fragment slot="deeper">
+
+- **Why chunked transcoding?** It parallelises one video across many workers, cutting time to ready from hours to minutes.
+- **What drives cost?** Egress first, then storage and transcoding; codecs and caching are the main levers.
+- **How do you make it live?** Real-time ingest and transcoding with short segments, then archive to the VOD pipeline.
+
+</Fragment>
+</InterviewAnswer>
