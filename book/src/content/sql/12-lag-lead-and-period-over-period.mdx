@@ -1,0 +1,64 @@
+---
+title: Window functions III — LAG, LEAD and period-over-period
+part: Window functions
+order: 12
+level: core
+summary: Comparing a row with the previous or next one — time between events, month-over-month growth, first and last values in a partition — and the classic trap that "the previous row" is not always "the previous day".
+---
+
+`LAG(x)` returns `x` from the **previous** row of the window and `LEAD(x)` from the **next**, in the window's `ORDER BY`. They replace self-joins on "the row before" and are the core of every "change since last time" question.
+
+<SqlExample id="lag/days-between-orders" />
+
+`LAG(x, n, default)` looks n rows back and returns `default` instead of NULL at the edge. The `WINDOW w AS (…)` clause names a window once so several functions can share it.
+
+## Period-over-period growth
+
+Aggregate to the period first, then compare each period with the previous one:
+
+<SqlExample id="lag/month-over-month" />
+
+April is a partial month in this data — a real report should flag incomplete periods instead of reporting a 74% drop.
+
+## FIRST_VALUE and LAST_VALUE
+
+<SqlExample id="lag/first-value" />
+
+<Callout type="pitfall" title="LAST_VALUE and the default frame">
+  With `ORDER BY` the default frame ends at the current row, so `LAST_VALUE(x)` just returns the current row's x. Use `ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING`, or `FIRST_VALUE` with the order reversed.
+</Callout>
+
+## The previous row is not the previous day
+
+`LAG` gives the previous **row**. If days with no data have no row, the "previous" row may be a week earlier. When a question says "compared with the day before", join each day to `day - 1` (or check that the gap is exactly one) instead of trusting `LAG`.
+
+## Practice
+
+<SqlProblem id="lag/p-longest-gap" n={1} />
+
+<SqlProblem id="lag/p-more-logins-than-yesterday" n={2} />
+
+<SqlProblem id="lag/p-time-to-next" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="For each user, how long between signing up and their second purchase?">
+
+I'd number each user's purchases with ROW_NUMBER over created_at in a CTE, keep the row where the number is 2, and join users to subtract the signup date. If I also needed the gap between consecutive purchases, LAG(created_at) partitioned by user and ordered by time gives the previous purchase on each row. Users with fewer than two purchases drop out of the inner join — if the question wants them with NULL, I'd LEFT JOIN from users instead. I'd also confirm which events count as purchases, for example excluding refunded or cancelled orders.
+
+<Fragment slot="deeper">
+
+- **Detect price changes in a price history table?** `WHERE price IS DISTINCT FROM LAG(price) OVER (PARTITION BY product ORDER BY valid_from)`.
+- **Next non-null value?** Postgres has no IGNORE NULLS for LAG/LEAD; use a running count of non-nulls as a group key, then FIRST_VALUE within the group.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["LAG / LEAD", "Window functions returning a value from a previous or following row."],
+  ["Period-over-period", "Comparing a metric with the same metric for the previous period."],
+  ["FIRST_VALUE", "The first value of the window frame, e.g. a customer's first order date."],
+  ["WINDOW clause", "Names a window definition so several functions can reuse it."],
+]} />

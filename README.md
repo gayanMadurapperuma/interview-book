@@ -26,6 +26,7 @@ A plain-English, animated reference for backend and full-stack interviews — an
 | XVI | Behavioural & Career | how behavioural rounds work, STAR, a story bank, leadership principles, conflict, failure, ownership, senior and staff signals, communicating in technical rounds, résumé, offers and negotiation, a prep plan, staying relevant in the AI era |
 | XVII | Computer Science Foundations | processes and threads, scheduling, virtual memory, file systems, I/O models, containers under the hood, concurrency, locks, deadlocks, memory models and atomics, concurrency models, networking, TCP/UDP, DNS, TLS, HTTP/1.1–3, the life of a request, compilers and runtimes, serialisation |
 | XVIII | Testing & Delivery | testing strategy, unit/integration/contract/property/E2E/performance testing, TDD, Git workflows, code review, CI/CD, release strategies, feature flags, infrastructure as code, AWS CDK, SRE, incident management, on-call, postmortems |
+| XIX | SQL Practice | the SQL interview round by pattern, in Postgres on one shared dataset: NULL logic, joins, self-joins, aggregation and pivots, subqueries, CTEs and set operations, ranking and top-N, running totals, LAG/LEAD, gaps and islands, sessionisation, date ranges, cohorts and funnels, deduplication, recursive CTEs, percentiles, JSONB, upserts, indexes, a pattern map and a mock round — every query runs in the browser |
 
 Volumes IV, VII, VI, VIII and II also cover time-series and graph databases, threat modelling, supply-chain security and zero trust, webhooks and API versioning, Helm, GitOps, operators and service meshes, and testing and performance tuning in Node.
 
@@ -33,7 +34,8 @@ Volumes IV, VII, VI, VIII and II also cover time-series and graph databases, thr
 
 - **Learning paths** (`/paths/`) — week-by-week plans: a two-week crash course, backend mid-level, mid → senior, senior → staff, AI engineer and data engineer. Chapters you have read are ticked.
 - **Flashcards** (`/practice/`) — every key term, interview question and scenario in the book (about 2,300 cards), scheduled with spaced repetition. Progress is kept in the browser.
-- **Mock interview timer** (`/practice/mock/`) — time-boxed system design, low-level design, coding and behavioural rounds, with prompts linked to chapters, a scratchpad and a self-review rubric.
+- **SQL playground** — every query in SQL Practice runs in a real Postgres (PGlite, WebAssembly) loaded in the browser on first use. Practice problems check your answer against the expected output; changes are rolled back after each run.
+- **Mock interview timer** (`/practice/mock/`) — time-boxed system design, low-level design, coding, SQL and behavioural rounds, with prompts linked to chapters, a scratchpad and a self-review rubric.
 - **Glossary** (`/glossary/`) — every key term A to Z across all volumes, filterable, linked to its chapter.
 - **Cheat sheets** (`/cheatsheets/<volume>/`) — printable revision sheets of key terms and interview answers.
 - **Progress** — the home page shows how much of each volume you have read, and every chapter shows when it was last updated (from git, or a `reviewed` date in its frontmatter).
@@ -53,7 +55,8 @@ npm run build      # static site + search index in book/dist
 ## Writing
 
 - Chapters are MDX files in `book/src/content/<volume>/NN-slug.mdx`. The frontmatter is `title`, `part`, `order`, `level` and `summary`, plus an optional `reviewed` date (YYYY-MM-DD) that is shown instead of the last git change. Volumes and their parts are defined in `book/src/lib/subjects.ts`. Each volume also declares a `shelf` (the group it appears under in the Library menu and on the home page) and a one-line `tagline`.
-- Components available in every chapter: `<Diagram>`, `<Analogy>`, `<Callout>`, `<InterviewAnswer>`, `<KeyTerms>`, `<Output>`, `<DemoLink>`, `<Scenario>`.
+- Components available in every chapter: `<Diagram>`, `<Analogy>`, `<Callout>`, `<InterviewAnswer>`, `<KeyTerms>`, `<Output>`, `<DemoLink>`, `<Scenario>`, `<SqlExample>`, `<SqlProblem>`.
+- SQL Practice queries live in `book/src/data/sql/items/*.ts` (schema and seed in `book/src/data/sql/`), and a chapter shows one with `<SqlExample id="…" />` or `<SqlProblem id="…" n={1} />`. `npm test` runs every query against PGlite and compares it with the stored output in `expected.json`; after adding or changing a query, regenerate that file with `UPDATE_SQL=1 npx vitest run tests/sql-practice.test.ts` (inside `book/`) and review the diff. Queries whose last statement has an `ORDER BY` are compared in order, so give them deterministic tie-breakers.
 - `<Requirements functional nonFunctional outOfScope>` and `<Estimate title rows note>` are for System Design Interviews: the requirements board and back-of-envelope tables. `<QuestionBank />` renders `src/data/sd-questions.ts`.
 - `<Scenario>` is for the Scenarios volume: a production question with a folded model answer (**What's going on / The fix / How you'd prove it**), optional `followups` slot, `difficulty` (`core`, `hard`, `staff`), `common`, `tags` and `see` cross-links. `npm test` checks that every `see` link points at a real chapter and that no question is repeated.
 - Flashcards, the glossary and cheat sheets are built from each chapter's `<KeyTerms>`, `<InterviewAnswer>` and `<Scenario>` blocks (`book/src/lib/practice.ts`). Learning paths live in `book/src/data/paths.ts` and mock-interview prompts in `book/src/data/mock.ts`; `npm test` checks that their links resolve.

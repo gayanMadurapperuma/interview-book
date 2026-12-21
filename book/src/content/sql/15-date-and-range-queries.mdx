@@ -1,0 +1,81 @@
+---
+title: Date and range queries
+part: Time and ranges
+order: 15
+level: core
+summary: Half-open intervals and why BETWEEN breaks on timestamps, truncating to days, weeks and months, generating a calendar to show empty periods, "active on date" logic for validity periods, and detecting overlapping ranges with comparisons or Postgres range types.
+---
+
+Time is where correct-looking SQL is most often wrong. Three habits prevent most of the bugs: **half-open intervals**, **generated calendars** for empty periods, and an explicit rule for **what "active" means** when a period has a start and an end.
+
+## Half-open intervals
+
+Write time ranges as `>= start AND < end`. `BETWEEN a AND b` includes `b`, so on a timestamp column `BETWEEN '2025-03-01' AND '2025-03-28'` stops at **midnight** on the 28th and misses the rest of that day:
+
+<SqlExample id="range/half-open" />
+
+Half-open ranges also tile perfectly: March is `>= '2025-03-01' AND < '2025-04-01'`, with no 23:59:59.999 fudge and no double-counting at the boundary. They also keep the predicate [sargable](/sql/filtering-and-conditional-logic/), unlike `WHERE created_at::date = …`.
+
+## Truncating and extracting
+
+| Need | Postgres |
+|---|---|
+| day, week, month bucket | `date_trunc('month', ts)` (weeks start on Monday) |
+| just the date | `ts::date` (in the session time zone) |
+| a part as a number | `EXTRACT(DOW FROM ts)`, `EXTRACT(EPOCH FROM interval)` |
+| difference in days between dates | `d2 - d1` (an integer) |
+| calendar-aware difference | `age(d2, d1)` → years, months, days |
+| local day for a user | `(ts AT TIME ZONE 'America/New_York')::date` |
+
+## Show the empty periods
+
+A `GROUP BY` can only produce periods that have rows. Reports and charts usually need every day or month, so generate the calendar and LEFT JOIN the data onto it:
+
+<SqlExample id="range/fill-gaps" />
+
+## "Active on a date"
+
+A row with a validity period — a subscription, a price, an employee's role — is active on date `d` when `start <= d` and the end is either open (`NULL`) or after `d`. Decide whether the end is inclusive or exclusive and say so; this schema uses **exclusive** ends, like half-open ranges.
+
+<SqlExample id="range/active-on-date" />
+
+## Overlapping ranges
+
+Two ranges overlap when **each starts before the other ends**: `a.start < b.end AND b.start < a.end`. That one condition covers every case — partial overlap either way, containment, and identical ranges — and with exclusive ends, ranges that merely touch don't count.
+
+<SqlExample id="range/overlap" />
+
+Postgres has **range types** (`daterange`, `tstzrange`, `int4range`) with operators for overlap (`&&`), containment (`@>`) and intersection (`*`), and GiST indexes to make them fast. An **exclusion constraint** can even forbid overlapping bookings at the database level: `EXCLUDE USING gist (room WITH =, tstzrange(starts_at, ends_at) WITH &&)`.
+
+<SqlExample id="range/range-types" />
+
+## Practice
+
+<SqlProblem id="range/p-active-per-month" n={1} />
+
+<SqlProblem id="range/p-mrr" n={2} />
+
+<SqlProblem id="range/p-overlapping-subscriptions" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you find meetings that overlap in a calendar table?">
+
+Two intervals overlap exactly when each starts before the other ends, so I self-join the table on the same room — with a.id less than b.id to get each pair once — and the condition a.start < b.end AND b.start < a.end. With half-open intervals, back-to-back meetings that touch aren't reported. In Postgres I'd model it with tstzrange and the && operator, back it with a GiST index, and if overlaps must never happen I'd add an exclusion constraint so the database rejects them on insert instead of finding them afterwards.
+
+<Fragment slot="deeper">
+
+- **Merge overlapping ranges into one?** Sort by start, start a new group when start is greater than the running MAX(end) so far (a gaps-and-islands pattern), then take MIN(start), MAX(end) per group — or Postgres's `range_agg`.
+- **Time zones?** Store timestamptz, and convert to the user's zone only when bucketing into local days.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Half-open interval", "A range that includes its start and excludes its end: >= start AND < end."],
+  ["date_trunc", "Rounds a timestamp down to the start of a unit such as day, week or month."],
+  ["Range type", "A Postgres type for intervals (daterange, tstzrange) with overlap and containment operators."],
+  ["Exclusion constraint", "A constraint forbidding rows whose values conflict, such as overlapping ranges for the same room."],
+]} />

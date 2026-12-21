@@ -15,7 +15,7 @@ interface Props {
   active?: SubjectKey | 'demos' | 'home';
   bodyClass?: string;
 }
-const { title, description = 'A plain-English book for backend interviews: JavaScript, Node.js, TypeScript, algorithms, design, databases, system design, CS foundations, security, cloud, delivery, data and AI engineering.', subject, active, bodyClass = '' } = Astro.props;
+const { title, description = 'A plain-English book for backend interviews: JavaScript, Node.js, TypeScript, algorithms, SQL, design, databases, system design, CS foundations, security, cloud, delivery, data and AI engineering.', subject, active, bodyClass = '' } = Astro.props;
 const current = active && active !== 'home' && active !== 'demos' ? subjectByKey[active] : undefined;
 const pageTitle = title === 'The Interview Book' ? title : `${title} — The Interview Book`;
 const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : undefined;

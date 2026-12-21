@@ -1,0 +1,68 @@
+---
+title: Filtering and conditional logic
+part: Core patterns
+order: 4
+level: core
+summary: CASE for bucketing and custom labels, the FILTER clause for several conditional counts in one pass, pattern matching with LIKE and ILIKE, and the habits that keep filters correct and fast.
+---
+
+Most interview queries need to **label** rows (CASE) or **count different things at once** (FILTER). Both turn several passes over a table into one, which is faster and easier to read.
+
+## CASE: label or bucket rows
+
+`CASE` evaluates its `WHEN` branches top to bottom and returns the first match, so order the conditions from most to least specific. Without `ELSE`, unmatched rows get NULL.
+
+<SqlExample id="filter/case-bands" />
+
+## FILTER: conditional aggregates
+
+`COUNT(*) FILTER (WHERE …)` counts only the rows matching the condition. It is the Postgres way to compute many conditional metrics in one scan; other databases write `SUM(CASE WHEN … THEN 1 ELSE 0 END)`, which works in Postgres too.
+
+<SqlExample id="filter/filter-clause" />
+
+<Callout type="note" title="Portability">
+  FILTER is standard SQL and supported by Postgres, SQLite and DuckDB. In MySQL, SQL Server, Snowflake and BigQuery use `SUM(CASE WHEN cond THEN 1 ELSE 0 END)` or `COUNT(CASE WHEN cond THEN 1 END)`; BigQuery also has `COUNTIF`.
+</Callout>
+
+## Matching text and lists
+
+<SqlExample id="filter/ilike-and-in" />
+
+- `LIKE 'ab%'` matches a prefix and can use a B-tree index (with `text_pattern_ops` or a C collation); `LIKE '%ab'` cannot — see [the slow-query patterns](/db/slow-query-patterns/).
+- `ILIKE` is case-insensitive (Postgres only); elsewhere compare `lower(col)`.
+- `IN (…)` is shorthand for a chain of `OR =`; `BETWEEN a AND b` includes both ends, which is a trap for timestamps — use half-open ranges (`>= start AND < end`), covered in [date and range queries](/sql/date-and-range-queries/).
+
+## Filter early, on raw columns
+
+Wrapping an indexed column in a function (`WHERE date(created_at) = '2025-03-01'`) hides it from the index. Rewrite the condition as a range on the raw column: `created_at >= '2025-03-01' AND created_at < '2025-03-02'`. Interviewers like to hear that you know the difference — it is called a **sargable** predicate.
+
+## Practice
+
+<SqlProblem id="filter/p-weekend-orders" n={1} />
+
+<SqlProblem id="filter/p-order-size" n={2} />
+
+<SqlProblem id="filter/p-discount-share" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="You need the number of orders, delivered orders and cancelled orders per month. How do you write it?">
+
+One pass over orders, grouped by the month — date_trunc on created_at — with conditional aggregates: COUNT(*) for all orders, and COUNT(*) FILTER (WHERE status = 'delivered') and the same for cancelled. In databases without FILTER I'd write SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END). That's better than three separate queries joined together because it scans the table once and can't produce mismatched months. If months with no orders must appear, I'd generate the months with generate_series and LEFT JOIN onto them.
+
+<Fragment slot="deeper">
+
+- **Why not GROUP BY month, status?** That works but returns one row per month and status; the question wants one row per month, so you'd have to pivot afterwards.
+- **What does CASE return with no ELSE?** NULL, which COUNT(column) skips — handy, but say it explicitly.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["CASE", "An expression returning the value of the first WHEN branch whose condition is true."],
+  ["FILTER clause", "Restricts the rows an aggregate sees: COUNT(*) FILTER (WHERE …)."],
+  ["ILIKE", "Case-insensitive LIKE in Postgres."],
+  ["Sargable", "A predicate an index can serve, usually a comparison on the raw column."],
+]} />

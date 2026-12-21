@@ -1,0 +1,92 @@
+---
+title: Window functions I — ranking and top-N per group
+part: Window functions
+order: 10
+level: core
+summary: How a window function differs from GROUP BY, ROW_NUMBER vs RANK vs DENSE_RANK and when each is right, the top-N-per-group template, Postgres's DISTINCT ON shortcut, and NTILE and PERCENT_RANK for distributions.
+---
+
+A **window function** computes a value for each row from a set of related rows — its *window* — **without collapsing the rows**. `GROUP BY` turns ten orders into one row per customer; a window function keeps all ten and adds a column such as "this order's rank within its customer".
+
+```sql
+function_name(...) OVER (
+  PARTITION BY ...   -- which rows belong together (like GROUP BY, but rows stay)
+  ORDER BY ...       -- order inside each partition
+  ROWS/RANGE ...     -- frame: which rows around the current one (next chapter)
+)
+```
+
+<Diagram
+  caption="GROUP BY collapses each group to one row; a window function keeps every row and adds a value computed over its partition."
+  chart={`flowchart LR
+    A["rows"] --> B["GROUP BY category"] --> C["one row per category"]
+    A --> D["OVER (PARTITION BY category)"] --> E["every row + its rank in the category"]`}
+/>
+
+## The three ranking functions
+
+<SqlExample id="rank/three-functions" />
+
+| Function | On a tie | Use when |
+|---|---|---|
+| `ROW_NUMBER()` | arbitrary order, unique numbers | you need **exactly one** row per position (dedup, latest row) — add a tie-breaker to make it deterministic |
+| `RANK()` | same rank, then a gap (1, 1, 3) | "competition ranking" |
+| `DENSE_RANK()` | same rank, no gap (1, 1, 2) | "top three **distinct** values", Nth highest |
+
+## Top-N per group
+
+The most asked window-function question. The template is always the same: **rank inside a partition in a CTE, then filter outside** — you can't filter on a window function in the same `WHERE` (see [the logical query order](/sql/practice-dataset-and-query-order/)).
+
+<SqlExample id="rank/top-n-per-group" />
+
+<Callout type="tip" title="Say how you handle ties">
+  "Top two per category" is ambiguous when values tie. Say which you chose: `ROW_NUMBER` for exactly two rows, `RANK`/`DENSE_RANK` to include everyone tied at the boundary. Interviewers often ask this as the follow-up.
+</Callout>
+
+## One row per group: DISTINCT ON
+
+For the special case of N = 1, Postgres has `DISTINCT ON (key)`: keep the first row of each key according to `ORDER BY`. The `ORDER BY` must start with the same key.
+
+<SqlExample id="rank/distinct-on" />
+
+It is concise and fast, but Postgres-only. In Snowflake, BigQuery and DuckDB the equivalent is `QUALIFY ROW_NUMBER() OVER (...) = 1`.
+
+## Distributions: NTILE and PERCENT_RANK
+
+<SqlExample id="rank/ntile" />
+
+`NTILE(n)` splits ordered rows into n nearly equal buckets (deciles, quartiles); `PERCENT_RANK()` gives each row's relative position from 0 to 1, and `CUME_DIST()` the share of rows at or below it.
+
+## Practice
+
+<SqlProblem id="rank/p-third-price" n={1} />
+
+<SqlProblem id="rank/p-first-order" n={2} />
+
+<SqlProblem id="rank/p-top3-salaries" n={3} />
+
+<SqlProblem id="rank/p-best-seller-per-month" n={4} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Get the three highest-paid employees in each department.">
+
+I'd use a window function: in a CTE, compute DENSE_RANK() over the employees partitioned by department and ordered by salary descending, then select the rows with rank three or less. I'd ask whether ties should all be included — DENSE_RANK includes everyone sharing one of the top three salaries, RANK counts positions, and ROW_NUMBER with a tie-breaker returns exactly three people. I'd also handle NULL salaries, because Postgres sorts NULLs first in descending order, so I'd filter them out or add NULLS LAST. With an index on department and salary, this is a single pass.
+
+<Fragment slot="deeper">
+
+- **Why not a correlated subquery counting higher salaries?** It works but is quadratic per department; the window version is one sort.
+- **Only the top one?** DISTINCT ON (department) in Postgres, or QUALIFY in Snowflake/BigQuery.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Window function", "A function computed over related rows (its window) without collapsing them."],
+  ["PARTITION BY", "Splits rows into independent groups for a window function."],
+  ["DENSE_RANK", "Ranks ties equally with no gaps: 1, 1, 2."],
+  ["DISTINCT ON", "Postgres clause keeping the first row per key according to ORDER BY."],
+  ["Top-N per group", "Rank within partitions in a CTE, then filter on the rank outside."],
+]} />

@@ -1,0 +1,63 @@
+---
+title: Self-joins and pairs
+part: Core patterns
+order: 6
+level: core
+summary: Joining a table to itself to compare rows — employees with managers, users with referrers — and generating unique pairs with a < b, the pattern behind "bought together", "same day" and "earns more than their manager".
+---
+
+A **self-join** joins a table to itself under two aliases, so one row can be compared with another row of the same table. Two families of questions use it: **hierarchies** (an employee and their manager are both in `employees`) and **pairs** (two products in the same order, two users who signed up on the same day).
+
+## Hierarchy: row and parent
+
+<SqlExample id="self/manager-name" />
+
+Use a LEFT JOIN so the person at the top (no manager) is kept. For the whole chain upwards or downwards — "everyone under Noah" — you need a [recursive CTE](/sql/recursive-ctes/).
+
+## Pairs: join on the shared value, break symmetry with an inequality
+
+Joining `order_items` to itself on `order_id` pairs every product with every other product in the same order — including itself, and each pair twice (A,B and B,A). `b.product_id > a.product_id` keeps each unordered pair exactly once.
+
+<SqlExample id="self/product-pairs" />
+
+| Condition | Gives |
+|---|---|
+| `b.id <> a.id` | ordered pairs: (A,B) and (B,A) |
+| `b.id > a.id` | unordered pairs, each once |
+| none | every row paired with itself as well |
+
+<Callout type="pitfall" title="Pairs grow quadratically">
+  A group of n rows yields n(n−1)/2 pairs. On real data, filter or pre-aggregate before a self-join on a low-cardinality column, or the result explodes.
+</Callout>
+
+## Practice
+
+<SqlProblem id="self/p-earn-more-than-manager" n={1} />
+
+<SqlProblem id="self/p-referrals" n={2} />
+
+<SqlProblem id="self/p-same-day-signups" n={3} />
+
+<SqlProblem id="self/p-teammates" n={4} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Find pairs of products frequently bought together.">
+
+I'd self-join the order-items table on order_id, with a.product_id less than b.product_id so each unordered pair appears once and a product is never paired with itself. Then group by the two product ids and count distinct orders, keeping pairs above a threshold and sorting by count. On a large table I'd first limit to recent orders and to products above a minimum popularity, because each order with n items produces n(n−1)/2 pairs. For relevance rather than raw counts I'd compute lift or confidence — the pair count divided by what you'd expect from each product's own frequency.
+
+<Fragment slot="deeper">
+
+- **Triples?** Add a third alias with c.product_id greater than b.product_id; the cost grows fast, which is why market-basket analysis usually runs offline.
+- **Why count DISTINCT orders?** If an order could list the same product twice, plain COUNT would overcount.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Self-join", "Joining a table to itself under two aliases to compare its rows."],
+  ["Symmetry breaking", "Using a.id < b.id so each unordered pair appears once."],
+  ["Adjacency list", "Storing a hierarchy as a parent id on each row, like manager_id."],
+]} />

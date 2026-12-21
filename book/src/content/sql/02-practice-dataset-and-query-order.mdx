@@ -1,0 +1,103 @@
+---
+title: The practice dataset and the logical order of a query
+part: Foundations
+order: 2
+level: foundation
+summary: The nine tables every chapter uses — shop, analytics, org chart, subscriptions and bookings — with the traps built into them, and the order Postgres actually evaluates a SELECT in, which explains most "column does not exist" errors.
+---
+
+Every chapter in this volume queries the same small database. Learn its shape once and you can focus on the patterns. It is deliberately realistic: some values are missing, some events are duplicated, a payment failed before succeeding, and one order has no items at all.
+
+## The tables
+
+<Diagram
+  wide
+  caption="The practice schema. Arrows point from the referencing table to the one it references."
+  chart={`erDiagram
+    users ||--o{ orders : places
+    users ||--o{ events : generates
+    users ||--o{ subscriptions : holds
+    users |o--o{ users : refers
+    orders ||--o{ order_items : contains
+    products ||--o{ order_items : "sold as"
+    orders ||--o{ payments : "paid by"
+    employees |o--o{ employees : manages
+    employees ||--o{ bookings : books`}
+/>
+
+<SqlExample id="schema/row-counts" />
+
+| Table | One row is | Traps built in |
+|---|---|---|
+| `users` | a customer | Chen has no email, Dina has no country, Kai's email duplicates Ava's in different case, Ivan and Jo never order |
+| `products` | a product with a list price | Headset and Speakers tie on price, Desk Lamp is never sold |
+| `orders` | an order and its status | statuses placed / shipped / delivered / cancelled / refunded; order 23 has no items |
+| `order_items` | one product within an order | `unit_price` is the price paid, which can differ from the list price |
+| `payments` | a payment attempt | order 9 failed then succeeded, order 13 was split across two payments, unpaid orders have none |
+| `events` | an analytics event | logins form streaks with gaps, Ben's add-to-cart was logged twice, `properties` is JSONB |
+| `employees` | an employee and their manager | a four-level tree, two salaries tie, the contractor's salary is NULL |
+| `subscriptions` | a subscription period | `ended_on` is NULL while active and exclusive, Chen's two periods overlap |
+| `bookings` | a meeting-room booking | two Atlas bookings overlap, one only touches the next |
+
+<SqlExample id="schema/users" />
+
+<SqlExample id="schema/orders-peek" />
+
+<Callout type="note" title="Times are UTC">
+  Timestamps are `timestamptz` and the session time zone is UTC, so `created_at::date` is the UTC calendar day. In a real interview, ask which time zone defines "a day".
+</Callout>
+
+## The logical order of a SELECT
+
+You write `SELECT … FROM … WHERE … GROUP BY … HAVING … ORDER BY … LIMIT`, but Postgres evaluates it in a different order. Knowing that order explains which names are visible where.
+
+<Diagram
+  caption="Logical evaluation order. Each step only sees what earlier steps produced."
+  chart={`flowchart LR
+    F["FROM and JOIN"] --> W["WHERE"] --> G["GROUP BY"] --> H["HAVING"] --> S["SELECT and window functions"] --> D["DISTINCT"] --> O["ORDER BY"] --> L["LIMIT / OFFSET"]`}
+  steps={[
+    { nodes: ['F'], text: 'Build the row set: tables and joins.' },
+    { nodes: ['W'], text: 'Filter individual rows. Aggregates and SELECT aliases do not exist yet.' },
+    { nodes: ['G', 'H'], text: 'Form groups, then filter whole groups with HAVING.' },
+    { nodes: ['S'], text: 'Compute output columns and window functions; aliases are born here.' },
+    { nodes: ['D', 'O', 'L'], text: 'Remove duplicates, sort (aliases visible), then cut to a page.' },
+  ]}
+/>
+
+Consequences you will meet constantly:
+
+- **A `SELECT` alias can't be used in `WHERE`** — `WHERE` runs first. Repeat the expression, or wrap the query in a CTE and filter outside.
+- **Aggregates can't go in `WHERE`** — use `HAVING`, which runs after grouping.
+- **Window functions can't be filtered in the same query** — they are computed in the `SELECT` step, after `WHERE` and `HAVING`. Wrap and filter outside (or use `QUALIFY` in Snowflake, BigQuery and DuckDB; Postgres doesn't have it).
+- **`ORDER BY` can use aliases** — it runs after `SELECT`. Postgres also lets `GROUP BY` use them, as an extension.
+
+<SqlExample id="schema/logical-order" />
+
+## Practice
+
+<SqlProblem id="schema/p-products-by-category" n={1} />
+
+<SqlProblem id="schema/p-having" n={2} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why can't I filter on a window function or a SELECT alias in WHERE?">
+
+Because SQL is evaluated in a logical order that differs from the order it's written in. FROM and joins build the rows, WHERE filters individual rows, GROUP BY and HAVING form and filter groups, and only then does SELECT compute output columns — including aliases and window functions — before DISTINCT, ORDER BY and LIMIT. So when WHERE runs, the alias and the window value don't exist yet. The fix is to compute them in a CTE or subquery and filter in the outer query, or, in engines that support it, use QUALIFY for window results.
+
+<Fragment slot="deeper">
+
+- **Is that the physical order too?** No — the planner can push filters down or reorder joins, but the result must be as if this logical order were followed.
+- **Why can ORDER BY use the alias?** It runs after SELECT, so the alias already exists.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Logical query order", "FROM, WHERE, GROUP BY, HAVING, SELECT, DISTINCT, ORDER BY, LIMIT — the order clauses are evaluated in."],
+  ["HAVING", "A filter on groups, applied after aggregation."],
+  ["timestamptz", "A Postgres timestamp stored as an absolute instant and shown in the session time zone."],
+  ["QUALIFY", "A clause in Snowflake, BigQuery and DuckDB that filters on window-function results; not in Postgres."],
+]} />

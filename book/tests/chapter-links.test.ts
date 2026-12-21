@@ -22,6 +22,18 @@ for (const vol of readdirSync(content)) {
     chapters.push({ vol, file: f, text: readFileSync(join(content, vol, f), 'utf8') });
   }
 }
+// Static tool pages (practice, mock timer, paths, glossary…) are valid link targets too.
+const pages = fileURLToPath(new URL('../src/pages', import.meta.url));
+const addPages = (dir: string, prefix: string) => {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('[')) continue;
+    if (entry.isDirectory()) addPages(join(dir, entry.name), `${prefix}${entry.name}/`);
+    else if (entry.name.endsWith('.astro')) {
+      existing.add(entry.name === 'index.astro' ? prefix : `${prefix}${entry.name.replace(/\.astro$/, '')}/`);
+    }
+  }
+};
+addPages(pages, '/');
 
 describe('chapters', () => {
   for (const { vol, file, text } of chapters) {

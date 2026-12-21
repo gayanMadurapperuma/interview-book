@@ -1,0 +1,70 @@
+---
+title: Cohorts, retention and funnels
+part: Time and ranges
+order: 16
+level: advanced
+summary: The product-analytics questions behind data and growth interviews — cohort retention tables, new versus returning users, repeat-purchase rate, and simple versus strictly ordered funnels — built from the patterns in earlier chapters.
+---
+
+Product and data-engineering interviews love three questions: *Are users coming back?* (retention), *Where do they drop off?* (funnels) and *Is growth from new or returning customers?* None needs a new SQL feature — they combine grouping, conditional aggregation and window functions — but each has a definition you must pin down first.
+
+## Cohort retention
+
+A **cohort** is a group of users who started in the same period. A retention table shows, for each cohort, how many were active N periods later.
+
+1. Assign each user a cohort (signup month).
+2. Find each user's active periods (months with a non-cancelled order).
+3. Compute the offset in periods between cohort and activity.
+4. Count distinct users per cohort and offset — pivoted with `FILTER`.
+
+<SqlExample id="coh/cohort-table" />
+
+<Callout type="tip" title="Definitions to agree first">
+  What counts as "active" (an order, a login, any event)? Calendar months or 30-day windows after signup? Is the cohort its own month 0? Should a user who skips month 1 but returns in month 2 count in month 2 (classic retention) or not (rolling retention)?
+</Callout>
+
+## Funnels
+
+A **funnel** counts users who reached each step of a flow. The simple version counts distinct users per event type:
+
+<SqlExample id="coh/funnel" />
+
+The simple version can overstate later steps: a user who checked out on one day and only browsed on another still counts at every step. A **strict** funnel requires each step to happen after the previous one — take each user's first time at every step and compare the timestamps:
+
+<SqlExample id="coh/ordered-funnel" />
+
+On this data both agree; on real data, the strict funnel is lower. For "within the same session" funnels, sessionise first ([sessionisation](/sql/sessionisation/)) and group by session instead of user.
+
+## Practice
+
+<SqlProblem id="coh/p-repeat-rate" n={1} />
+
+<SqlProblem id="coh/p-step-conversion" n={2} />
+
+<SqlProblem id="coh/p-new-vs-returning" n={3} />
+
+<SqlProblem id="coh/p-ordered-within-30-days" n={4} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Write a query for monthly retention by signup cohort.">
+
+I'd first agree the definitions: the cohort is the signup month, and a user is retained in month N if they did the key action — say a non-cancelled order — in the calendar month N months after signup. Then three CTEs: one assigning each user a cohort month, one with each user's distinct active months, and one joining them and computing the month offset with age() or year and month arithmetic. The final query groups by cohort and counts distinct users with FILTER for each offset — month 0, 1, 2 and so on — plus the cohort size, so the table can be shown as percentages. Recent cohorts have fewer possible months, so I'd mark cells that aren't yet observable instead of showing zero.
+
+<Fragment slot="deeper">
+
+- **Weekly cohorts?** `date_trunc('week', …)` and integer division of the day difference by 7.
+- **At warehouse scale?** Precompute a user-by-period activity table once per day; the retention query then becomes a cheap aggregate.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Cohort", "Users grouped by when they started, such as signup month."],
+  ["Retention", "The share of a cohort still active N periods after starting."],
+  ["Funnel", "The number of users reaching each step of a flow, and the conversion between steps."],
+  ["Strict funnel", "A funnel that only counts a step if it happened after the previous step."],
+  ["Repeat purchase rate", "The share of customers with two or more purchases."],
+]} />

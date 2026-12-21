@@ -1,0 +1,93 @@
+---
+title: How to solve a SQL question in the interview
+part: Foundations
+order: 1
+level: foundation
+summary: A five-step method for the SQL round — fix the grain, sketch the output, build the query in layers, check row counts at every join, then handle NULLs, ties and empty groups — and how this volume's runnable playground and practice dataset work.
+---
+
+SQL interview questions look different on the surface ("top three products per category", "users who logged in five days in a row", "monthly retention") but almost all of them are built from a dozen **patterns**. This volume teaches those patterns one at a time, on one shared dataset, in PostgreSQL. Every query on every page is **live**: edit it and press **Run**, and real Postgres — compiled to WebAssembly, running inside your browser — executes it.
+
+<Analogy>
+  Writing SQL is like giving directions to a librarian who never asks questions. You must say exactly which shelves (tables), which books (rows), how to pair them up (joins) and how to summarise them (aggregates). If your directions are ambiguous, you still get an answer — just not the one you wanted.
+</Analogy>
+
+## The five steps
+
+1. **Fix the grain.** Say out loud what one row of the answer represents: "one row per country", "one row per user per day". Most wrong answers come from mixing grains: joining a per-order table to a per-item table and then counting.
+2. **Sketch the output.** Write the column names and two example rows. This settles the questions you need to ask: do users with no orders appear with 0? Which timezone defines "a day"? How are ties broken?
+3. **Build in layers.** Start from the table at the finest grain you need, filter it, join, then aggregate. Use CTEs (`WITH`) to name each layer so you — and the interviewer — can read it top to bottom.
+4. **Check row counts at every join.** After each join, ask "did this change the number of rows, and should it?". A one-to-many join multiplies rows; summing after it double-counts.
+5. **Handle the edges.** NULLs, ties, empty groups, duplicates, and time boundaries. Say which you checked.
+
+<Diagram
+  caption="Build the query in layers, checking the grain after each one."
+  chart={`flowchart LR
+    A["Grain: one row = ?"] --> B["Filter the base table"]
+    B --> C["Join: did the row count change?"]
+    C --> D["Aggregate to the answer's grain"]
+    D --> E["Edges: NULLs, ties, empty groups"]`}
+  steps={[
+    { nodes: ['A'], text: 'Decide what one output row means before writing anything.' },
+    { nodes: ['B'], text: 'Start from the finest-grained table you need and filter it early.' },
+    { nodes: ['C'], text: 'Every join either keeps, removes or multiplies rows. Know which.' },
+    { nodes: ['D'], text: 'GROUP BY exactly the columns that define the output grain.' },
+    { nodes: ['E'], text: 'Finish by testing the awkward cases out loud.' },
+  ]}
+/>
+
+## Worked example: revenue by country
+
+**Question:** total revenue from delivered orders by the customer's country, highest first.
+
+The grain of the answer is **one row per country**. Revenue lives on `order_items` (one row per product in an order), so the finest grain we need is the order line. Start with the orders we care about:
+
+<SqlExample id="solving/step1-grain" />
+
+Now join the user (for the country) and the items (for the money). Each order has one user but possibly several items, so the row count **grows** — that is expected here, because we will sum line totals, and each line appears once.
+
+<SqlExample id="solving/step2-join" />
+
+Finally aggregate to one row per country. `COUNT(DISTINCT o.id)` counts orders correctly even though each order now appears once per item. One user has no country: decide what to show (here, `unknown`) instead of letting it silently become a NULL group.
+
+<SqlExample id="solving/step3-aggregate" />
+
+<Callout type="tip" title="Talk while you build">
+  Say the grain, then say what each join does to it: "orders to users is many-to-one, so the row count stays the same; orders to items is one-to-many, so it grows to one row per line". Interviewers score the reasoning as much as the final query.
+</Callout>
+
+## How this volume works
+
+- **One dataset everywhere.** An online shop with users, products, orders, order items, payments and product-analytics events, plus an org chart, subscriptions and meeting-room bookings. It is small enough to check answers by eye and full of the traps interviewers love: NULLs, ties, duplicate events, failed payments and an order with no items. [The practice dataset](/sql/practice-dataset-and-query-order/) describes every table.
+- **Run anything.** Each query box is an editor. **Run** executes it; your changes are always rolled back, so you can `DELETE` freely.
+- **Practice problems** have an empty editor, the expected output, a hint and a folded solution. **Check** compares your result with the expected one: column names don't matter, and row order only matters when the question asks for an order.
+- **Postgres first.** Everything is PostgreSQL. Where MySQL, SQL Server, Snowflake or BigQuery differ, a callout says so.
+
+## Practice
+
+<SqlProblem id="solving/p-signups-per-month" n={1} />
+
+<SqlProblem id="solving/p-avg-order-value" n={2} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Walk me through how you approach a SQL question you haven't seen before.">
+
+First I pin down the grain of the answer — what one output row represents — and sketch the output columns with a couple of example rows, which surfaces the ambiguous parts: whether zero-count groups should appear, which timezone defines a day, how ties are broken. Then I find the table at the finest grain I need, filter it early, and add joins one at a time, saying for each one whether it keeps or multiplies the row count. I aggregate to the output grain last, using CTEs so each step is readable. Before I call it done, I check NULLs, ties, duplicates and empty groups, and I run it on a small sample to sanity-check the numbers.
+
+<Fragment slot="deeper">
+
+- **How do you test a query without the data?** Build a tiny example in a CTE with `VALUES`, including the edge cases, and run the query against it.
+- **When would you use a subquery instead of a CTE?** They are equivalent in modern Postgres (CTEs are inlined unless `MATERIALIZED`); choose whichever reads better.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Grain", "What one row of a table or result represents, e.g. one row per order line."],
+  ["Fan-out", "A one-to-many join multiplying rows, which inflates sums and counts computed afterwards."],
+  ["CTE", "A named subquery introduced with WITH, used to build a query in readable layers."],
+  ["Output sketch", "The columns and a few example rows of the answer, written before the query."],
+]} />

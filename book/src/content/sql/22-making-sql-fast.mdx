@@ -1,0 +1,78 @@
+---
+title: Making SQL fast — indexes for each pattern
+part: Advanced
+order: 22
+level: advanced
+summary: Reading a plan in the SQL round, sargable predicates, the composite index that serves "latest N per user", keyset pagination instead of OFFSET, EXISTS instead of COUNT, and which index each pattern in this volume needs.
+---
+
+Once the answer is right, the follow-up is almost always *"this table has a billion rows — is it fast?"*. You don't need to recite planner internals; you need to say which index the query wants and spot the patterns that defeat indexes. The deep dives are in [reading query plans](/db/explain/), [indexing](/db/indexing/) and [the slow-query patterns](/db/slow-query-patterns/).
+
+## Sargable predicates
+
+The examples below build a 200,000-row copy of the orders table inside the transaction so the planner has a reason to use an index. Compare the two plans:
+
+<SqlExample id="fast/function-on-column" />
+
+<SqlExample id="fast/sargable" />
+
+Casting `created_at` to a date runs the cast on every row — a sequential scan. The half-open range on the raw column lets the planner seek the index. (An expression index on `(created_at::date)` would also work, but only for that exact expression.)
+
+## Top-N per key needs a composite index
+
+"Latest three orders for a user" is served perfectly by an index on `(user_id, created_at)`: Postgres jumps to the user and reads the index backwards, stopping after three rows — no sort at all.
+
+<SqlExample id="fast/top-n-index" />
+
+## Which index for which pattern
+
+| Pattern | Index that helps |
+|---|---|
+| filter + range (`WHERE user_id = ? AND created_at >= ?`) | `(user_id, created_at)` — equality columns first, then the range |
+| latest / top-N per key | `(key, sort_column)`; `DISTINCT ON` and `ROW_NUMBER() = 1` can use it |
+| anti/semi-join on a foreign key | an index on the foreign key column |
+| window `PARTITION BY a ORDER BY b` | `(a, b)` lets the window read rows pre-sorted |
+| JSONB containment, arrays | GIN |
+| range overlap | GiST on a range type |
+| case-insensitive lookup | expression index on `lower(email)` |
+| only some rows queried (`WHERE status = 'placed'`) | a partial index `WHERE status = 'placed'` |
+
+## Habits that keep queries fast
+
+- **Paginate by key, not OFFSET.** `OFFSET 100000` reads and throws away 100,000 rows; `WHERE id > :last ORDER BY id LIMIT n` seeks.
+- **EXISTS, not COUNT, for "is there any?"** It stops at the first match.
+- **Pre-aggregate before joining** — it fixes [fan-out](/sql/joins-in-depth/) and shrinks the join.
+- **Select only the columns you need** — enables index-only scans and moves less data.
+- **UNION ALL** instead of UNION when duplicates are impossible.
+
+## Practice
+
+<SqlProblem id="fast/p-sargable-rewrite" n={1} />
+
+<SqlProblem id="fast/p-exists-not-count" n={2} />
+
+<SqlProblem id="fast/p-keyset" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Your query works but the interviewer says the orders table has a billion rows. What do you say?">
+
+I'd walk through what the query needs to touch. For the filters, I'd check they're sargable — ranges on raw columns rather than functions of them — and propose a composite index with the equality columns first and the range or sort column last, so the database seeks to a small slice instead of scanning. For top-N per user or latest-row questions, an index on user and timestamp lets it read just a few rows per user without sorting. I'd pre-aggregate large child tables before joining, use EXISTS for existence checks, and keyset pagination instead of OFFSET. Then I'd confirm with EXPLAIN ANALYZE — looking for sequential scans on big tables and estimated versus actual row counts — and, if it's an analytics query over most of the table, say it probably belongs in a columnar warehouse or a pre-aggregated table rather than the OLTP database.
+
+<Fragment slot="deeper">
+
+- **Too many indexes?** Each one slows writes and uses memory; index for the queries you actually run, and drop unused ones (pg_stat_user_indexes).
+- **Why might Postgres ignore my index?** The filter matches a large fraction of rows, statistics are stale, or the predicate doesn't match the index expression.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Sargable", "A predicate that can use an index — typically a comparison on the raw column."],
+  ["Composite index", "An index on several columns; equality columns first, then range or sort columns."],
+  ["Keyset pagination", "Paging with WHERE key > last_seen ORDER BY key LIMIT n instead of OFFSET."],
+  ["Partial index", "An index over only the rows matching a WHERE condition."],
+  ["Index-only scan", "Answering a query from the index alone, without visiting the table."],
+]} />

@@ -23,6 +23,7 @@ export default defineConfig({
     shikiConfig: { theme: bookTheme, wrap: false },
   },
   vite: {
-    optimizeDeps: { include: ['mermaid'] },
+    // PGlite ships its own WebAssembly and data files; pre-bundling would break their URLs
+    optimizeDeps: { include: ['mermaid'], exclude: ['@electric-sql/pglite'] },
   },
 });

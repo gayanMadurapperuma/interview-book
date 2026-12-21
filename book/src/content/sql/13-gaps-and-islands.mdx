@@ -1,0 +1,79 @@
+---
+title: Gaps and islands — streaks, runs and missing ranges
+part: Window functions
+order: 13
+level: advanced
+summary: The row-number subtraction trick that turns consecutive values into groups, login streaks and longest streaks, runs of equal values with two row numbers, and finding missing ranges with LEAD.
+---
+
+An **island** is a run of consecutive values — consecutive login days, consecutive orders with the same status. A **gap** is the space between islands. "Longest streak", "consecutive days", "runs of at least three" and "find the missing ids" are all gaps-and-islands questions, and one trick solves most of them.
+
+## The trick
+
+Number the rows in order. Within a run of consecutive days, the date and the row number both go up by one each row — so **date minus row number stays constant**. When there's a gap, the date jumps but the row number doesn't, so the difference changes. That constant is an island id you can `GROUP BY`.
+
+<SqlExample id="gi/the-trick" />
+
+<Diagram
+  caption="Consecutive dates minus their row number give the same value, so each streak becomes a group."
+  chart={`flowchart LR
+    A["1 Jan − 1"] --> I1["31 Dec"]
+    B["2 Jan − 2"] --> I1
+    C["5 Jan − 5"] --> I1
+    D["8 Jan − 6"] --> I2["2 Jan"]
+    E["9 Jan − 7"] --> I2
+    F["12 Jan − 8"] --> I3["4 Jan"]`}
+/>
+
+Deduplicate first: Ava logged in twice on 3 January, and two rows for one day would break the arithmetic. `SELECT DISTINCT user_id, day` (or `GROUP BY`) is step zero.
+
+<SqlExample id="gi/streaks" />
+
+## Runs of equal values: two row numbers
+
+When the sequence is not dates but a category — status, team, sensor state — subtract a row number **within the category** from a row number **over everything**. Within a run both increase together, so the difference is constant.
+
+```sql
+ROW_NUMBER() OVER (ORDER BY id)
+- ROW_NUMBER() OVER (PARTITION BY status ORDER BY id) AS grp
+-- then GROUP BY status, grp
+```
+
+## Gaps: what's missing?
+
+For missing ranges, compare each value with the next one; wherever the next value jumps by more than one, the numbers in between are missing.
+
+<SqlExample id="gi/missing-ids" />
+
+To list missing **dates**, generate the full calendar with `generate_series` and anti-join the dates you have.
+
+## Practice
+
+<SqlProblem id="gi/p-active-ranges" n={1} />
+
+<SqlProblem id="gi/p-longest-streak" n={2} />
+
+<SqlProblem id="gi/p-status-runs" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Find each user's longest streak of consecutive login days.">
+
+First I reduce the events to one row per user per day with DISTINCT, because multiple logins on one day would break the streak logic. Then I use the gaps-and-islands trick: within each user, number the days with ROW_NUMBER ordered by date and subtract that number from the date. Consecutive days produce the same value, so it works as an island id. Grouping by user and island gives each streak's start, end and length, and taking the MAX length per user gives the longest. It's two window passes and an aggregate — linear after the sort.
+
+<Fragment slot="deeper">
+
+- **Allow one missed day in a streak?** Use LAG to flag a new streak only when the gap exceeds 2 days, then a running SUM of the flags as the island id — the sessionisation pattern.
+- **Current streak?** The island containing today's date, if any.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Island", "A maximal run of consecutive values, such as consecutive login days."],
+  ["Gap", "A missing range between two islands."],
+  ["Row-number subtraction", "value − ROW_NUMBER() is constant within a consecutive run, giving a group id."],
+  ["Two row numbers", "Global row number minus per-category row number identifies runs of equal values."],
+]} />

@@ -1,0 +1,96 @@
+---
+title: Joins in depth — outer joins, semi- and anti-joins, and fan-out
+part: Core patterns
+order: 5
+level: core
+summary: Which rows each join keeps, why a condition in ON differs from the same condition in WHERE, semi-joins (EXISTS) and anti-joins (NOT EXISTS), and the fan-out bug that double-counts money when two one-to-many tables are joined.
+---
+
+Interviewers test joins less on syntax than on **which rows survive** and **how many times**. Keep two questions in mind for every join: *which side must keep all its rows?* and *can one row on this side match many on the other?*
+
+## What each join keeps
+
+| Join | Keeps |
+|---|---|
+| `INNER JOIN` | only pairs that match |
+| `LEFT JOIN` | every left row; right columns NULL when there's no match |
+| `RIGHT JOIN` | the mirror image (rewrite as LEFT for readability) |
+| `FULL JOIN` | every row from both sides |
+| `CROSS JOIN` | every combination (m × n rows) |
+| semi-join (`EXISTS`) | left rows that have at least one match, each once |
+| anti-join (`NOT EXISTS`) | left rows with no match |
+
+<SqlExample id="joins/left-keeps-all" />
+
+Count `o.id`, not `*`: after a LEFT JOIN, a user with no orders still produces one row (with NULLs), so `COUNT(*)` would say 1.
+
+## ON versus WHERE in an outer join
+
+For an inner join it makes no difference where a condition goes. For an outer join it changes the answer:
+
+- In **ON**, the condition decides which right rows *match*; left rows with no match are still kept.
+- In **WHERE**, it runs *after* the join and filters out the NULL-extended rows — quietly turning the LEFT JOIN into an inner join.
+
+<SqlExample id="joins/on-vs-where" />
+
+Move `o.status = 'cancelled'` into a `WHERE` and every user with zero cancellations disappears.
+
+## Fan-out: the double-counting bug
+
+An order has many items **and** may have several payments. Join both to the order and every item row is repeated once per payment, and every payment once per item. Sums computed afterwards are wrong.
+
+<SqlExample id="joins/fan-out-bug" />
+
+Order 1 has two items and one payment, so the payment is counted twice. Order 13 has two items and two payments, so **both** totals double — and they still agree with each other, which makes the bug easy to miss. The fix is to aggregate each child table to the order's grain **before** joining:
+
+<SqlExample id="joins/fan-out-fix" />
+
+<Diagram
+  caption="Fan-out: joining an order to 2 items and 2 payments produces 4 rows, so each amount is summed twice."
+  chart={`flowchart LR
+    O["order 13"] --> I1["item: Headset 129"]
+    O --> I2["item: Speakers 129"]
+    I1 --> P1["payment 200"]
+    I1 --> P2["payment 58"]
+    I2 --> P3["payment 200"]
+    I2 --> P4["payment 58"]`}
+/>
+
+## Semi-joins and anti-joins
+
+When you only need to know **whether** a match exists, don't join and `DISTINCT` — use `EXISTS`. It returns each left row once and stops at the first match.
+
+<SqlExample id="joins/semi-join" />
+
+<SqlExample id="joins/anti-join" />
+
+## Practice
+
+<SqlProblem id="joins/p-never-ordered" n={1} />
+
+<SqlProblem id="joins/p-buyers-per-category" n={2} />
+
+<SqlProblem id="joins/p-billed-vs-paid" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Revenue from your dashboard is higher than finance's number. What would you check first?">
+
+The first suspect is fan-out: a query that joins orders to two one-to-many tables — say order items and payments, or items and shipments — and then sums. Every item row is repeated once per payment, so totals inflate, and they can still look internally consistent. I'd compare row counts before and after each join, and fix it by aggregating each child table to the order grain in its own CTE before joining them. After that I'd check the definitions: which statuses count as revenue, refunds, currency, and time zone boundaries.
+
+<Fragment slot="deeper">
+
+- **Why not just add DISTINCT?** `SUM(DISTINCT amount)` drops genuinely equal amounts; it hides the bug instead of fixing it.
+- **When is a LEFT JOIN with WHERE right.col = x fine?** When you actually want inner-join semantics — but then write INNER JOIN so the intent is clear.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Outer join", "A join that keeps unmatched rows from one or both sides, filling the other side with NULLs."],
+  ["Semi-join", "Returns left rows that have at least one match, each once (EXISTS, IN)."],
+  ["Fan-out", "Row multiplication from one-to-many joins, which inflates later aggregates."],
+  ["Pre-aggregation", "Summarising a child table to the parent's grain before joining it."],
+]} />

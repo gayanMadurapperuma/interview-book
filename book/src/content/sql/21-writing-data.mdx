@@ -1,0 +1,70 @@
+---
+title: Writing data — RETURNING, upserts, UPDATE … FROM and data-modifying CTEs
+part: Advanced
+order: 21
+level: core
+summary: The Postgres write features backend interviews probe — RETURNING, INSERT … ON CONFLICT for idempotent writes and upserts, UPDATE and DELETE with joins, data-modifying CTEs — and how to run risky changes safely.
+---
+
+Backend interviews ask about writes as much as reads: *make this insert idempotent*, *update rows based on another table*, *return what changed*. Every query on this page runs inside a transaction that is rolled back, so experiment freely.
+
+## RETURNING
+
+Every `INSERT`, `UPDATE` and `DELETE` can return the affected rows — generated ids, defaults, the new values — without a second query.
+
+<SqlExample id="write/insert-returning" />
+
+## Upserts and idempotent inserts
+
+`INSERT … ON CONFLICT (key) DO UPDATE` inserts a row or, if one with the same unique key exists, updates it — atomically, without a race between a check and an insert. `EXCLUDED` refers to the row you tried to insert. `DO NOTHING` makes retries harmless.
+
+<SqlExample id="write/upsert" />
+
+The conflict target must match a unique index or constraint. MySQL's equivalent is `INSERT … ON DUPLICATE KEY UPDATE`; standard SQL (and Postgres 15+) also has `MERGE`, which handles more complex match/no-match logic but isn't safe against concurrent inserts the way `ON CONFLICT` is.
+
+## Updating and deleting with joins
+
+<SqlExample id="write/update-from" />
+
+Postgres writes the join as `UPDATE … FROM` and `DELETE … USING`. If several rows in `FROM` match one target row, only one of them is applied — and which one is unspecified, so make the join produce one match.
+
+## Data-modifying CTEs
+
+A CTE can contain an `INSERT`, `UPDATE` or `DELETE … RETURNING`, and the main query can read what it returned — moving rows between tables, or deleting and reporting, in one atomic statement.
+
+<SqlExample id="write/insert-select" />
+
+<Callout type="pitfall" title="Running risky changes">
+  Wrap them in `BEGIN`, check the affected count or the `RETURNING` rows, then `COMMIT` or `ROLLBACK`. For large updates, batch by key ranges so each transaction is short (see [data migrations at scale](/scn/data-migrations-at-scale/)).
+</Callout>
+
+## Practice
+
+<SqlProblem id="write/p-upsert-counter" n={1} />
+
+<SqlProblem id="write/p-cancel-unpaid" n={2} />
+
+<SqlProblem id="write/p-raise" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you make an API endpoint that creates a record safe to retry?">
+
+I'd have the client send an idempotency key and store it in a column with a unique constraint. The insert becomes INSERT … ON CONFLICT (idempotency_key) DO NOTHING RETURNING id; if nothing is returned, the request was a retry and I fetch and return the existing row. Because the unique index decides, two concurrent retries can't both insert — there's no race between a SELECT check and an INSERT. If the operation also has side effects, such as charging a card, the key and the stored result guard those too.
+
+<Fragment slot="deeper">
+
+- **Why not SELECT then INSERT?** Two concurrent requests both see no row and both insert; only a unique constraint closes that gap.
+- **Upsert counters?** `ON CONFLICT (key) DO UPDATE SET n = t.n + EXCLUDED.n` is atomic per row.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["RETURNING", "Returns the rows affected by INSERT, UPDATE or DELETE."],
+  ["Upsert", "Insert a row or update the existing one with the same key, atomically."],
+  ["EXCLUDED", "In ON CONFLICT DO UPDATE, the row that was proposed for insertion."],
+  ["Data-modifying CTE", "A WITH clause containing INSERT, UPDATE or DELETE whose RETURNING rows feed the main query."],
+]} />

@@ -1,0 +1,67 @@
+---
+title: CTEs and set operations
+part: Core patterns
+order: 9
+level: core
+summary: Building queries in named layers with WITH, when Postgres inlines or materialises a CTE, and combining result sets with UNION, UNION ALL, INTERSECT and EXCEPT.
+---
+
+A **common table expression** (`WITH name AS (…)`) names a subquery so the main query can use it like a table. It is the single best tool for writing interview SQL you can explain: each CTE is one step, read top to bottom.
+
+<SqlExample id="cte/layers" />
+
+<Callout type="note" title="Are CTEs slower?">
+  Since PostgreSQL 12, a CTE used once is inlined into the main query and optimised with it. Add `MATERIALIZED` to force it to be computed once (useful when it's referenced several times and is expensive), or `NOT MATERIALIZED` to force inlining. Before 12, every CTE was an optimisation fence — a fact still asked about.
+</Callout>
+
+## Set operations
+
+Set operations combine the results of two queries with the same number of columns and compatible types, matching columns by **position**, not name.
+
+| Operator | Returns | Duplicates |
+|---|---|---|
+| `UNION` | rows in either | removed |
+| `UNION ALL` | rows in either | kept (faster: no de-duplication) |
+| `INTERSECT` | rows in both | removed |
+| `EXCEPT` | rows in the first but not the second | removed |
+
+<SqlExample id="set/union-vs-all" />
+
+Use `UNION ALL` unless you need de-duplication: `UNION` must sort or hash the whole result.
+
+<SqlExample id="set/except" />
+
+<SqlExample id="set/intersect" />
+
+`EXCEPT` and `INTERSECT` are compact, but they compare **whole rows** and need the same columns on both sides. When you need other columns from the first table, the equivalent `NOT EXISTS` / `EXISTS` is more flexible. MySQL added `INTERSECT` and `EXCEPT` only in 8.0.31; Oracle calls `EXCEPT` `MINUS`.
+
+## Practice
+
+<SqlProblem id="set/p-active-in-march" n={1} />
+
+<SqlProblem id="set/p-cart-no-purchase" n={2} />
+
+<SqlProblem id="cte/p-top-customer-share" n={3} />
+
+## Explaining it in an interview
+
+<InterviewAnswer question="When do you use UNION versus UNION ALL?">
+
+UNION ALL simply appends the second result to the first; UNION also removes duplicate rows, which costs a sort or hash over the whole result. So I default to UNION ALL — when combining partitions, event types or time periods that can't overlap — and use UNION only when duplicates are possible and unwanted, like building a distinct list of users who did either of two things. If the duplicates come from a join bug, I fix the join rather than hiding it with UNION or DISTINCT.
+
+<Fragment slot="deeper">
+
+- **ORDER BY in a UNION?** One ORDER BY at the end applies to the combined result; to sort a branch, put it in a subquery with LIMIT.
+- **Column names?** The result takes the names of the first query.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["CTE", "A named subquery defined with WITH and used like a table in the main query."],
+  ["MATERIALIZED", "Forces a Postgres CTE to be computed once instead of being inlined."],
+  ["UNION ALL", "Concatenates two results without removing duplicates."],
+  ["EXCEPT", "Rows from the first query that don't appear in the second."],
+]} />
