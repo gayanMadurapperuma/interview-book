@@ -1,0 +1,123 @@
+---
+import Base from '../layouts/Base.astro';
+import { withBase } from '../lib/subjects';
+import { allChapters, subjectOf, slugOf } from '../lib/chapters';
+import { PATHS } from '../data/paths';
+
+const all = await allChapters();
+const byLink = new Map(all.map((c) => [`/${subjectOf(c)}/${slugOf(c)}/`, c]));
+const paths = PATHS.map((p) => ({
+  ...p,
+  weeks: p.weeks.map((w) => ({
+    ...w,
+    chapters: w.chapters.map((l) => {
+      const c = byLink.get(l);
+      return { id: c?.id ?? l, title: c?.data.title ?? l, vol: c ? subjectOf(c) : '', u: withBase(l) };
+    }),
+  })),
+}));
+---
+<Base title="Learning paths" description="Week-by-week study plans through the book for backend, staff, AI and data engineering roles.">
+  <main id="content" class="tool-wrap paths-wrap">
+    <header class="tool-head">
+      <p class="caps">Practice</p>
+      <h1>Learning paths</h1>
+      <p class="tool-sub">Week-by-week plans through the book for the role you want next. Each week pairs chapters with practice — read, then rehearse out loud. Ticks come from the chapters you have finished, so progress follows you across the book.</p>
+      <nav class="tool-tabs" aria-label="Practice tools">
+        <a href={withBase('/practice/')}>Flashcards</a>
+        <a href={withBase('/practice/mock/')}>Mock interview timer</a>
+        <a href={withBase('/paths/')} aria-current="page">Learning paths</a>
+        <a href={withBase('/glossary/')}>Glossary</a>
+        <a href={withBase('/cheatsheets/')}>Cheat sheets</a>
+      </nav>
+    </header>
+
+    <nav class="path-pick" aria-label="Paths">
+      {paths.map((p) => (
+        <a href={`#${p.key}`} data-path-link={p.key}>
+          <span class="pp-name">{p.name}</span>
+          <span class="pp-meta">{p.weeks.length} week{p.weeks.length > 1 ? 's' : ''} · {p.hours}</span>
+          <span class="pp-bar" aria-hidden="true"><span data-path-bar={p.key}></span></span>
+        </a>
+      ))}
+    </nav>
+
+    {paths.map((p) => (
+      <section class="path" id={p.key} aria-labelledby={`${p.key}-h`} data-path={p.key}>
+        <h2 id={`${p.key}-h`}>{p.name}</h2>
+        <p class="path-who"><b>For:</b> {p.who}</p>
+        <p class="path-who"><b>You will finish with:</b> {p.outcome}</p>
+        <p class="path-progress" data-path-progress={p.key}></p>
+        <ol class="weeks">
+          {p.weeks.map((w) => (
+            <li class="week">
+              <h3>{w.title}</h3>
+              <p class="week-focus">{w.focus}</p>
+              <div class="week-cols">
+                <div>
+                  <p class="caps">Read</p>
+                  <ul class="week-ch">
+                    {w.chapters.map((c) => (
+                      <li data-read-key={c.id} data-subject={c.vol}><a href={c.u}>{c.title}</a></li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <p class="caps">Practise</p>
+                  <ul class="week-pr">
+                    {w.practice.map((t) => <li>{t}</li>)}
+                  </ul>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+    ))}
+  </main>
+</Base>
+
+<script>
+  try {
+    const read = JSON.parse(localStorage.getItem('book:read') || '{}');
+    document.querySelectorAll<HTMLElement>('[data-read-key]').forEach((li) => {
+      if (read[li.dataset.readKey!]) li.classList.add('is-read');
+    });
+    document.querySelectorAll<HTMLElement>('[data-path]').forEach((sec) => {
+      const key = sec.dataset.path!;
+      const ids = [...new Set([...sec.querySelectorAll<HTMLElement>('[data-read-key]')].map((li) => li.dataset.readKey!))];
+      const done = ids.filter((id) => read[id]).length;
+      const pct = ids.length ? Math.round((done / ids.length) * 100) : 0;
+      const p = document.querySelector<HTMLElement>(`[data-path-progress="${key}"]`);
+      if (p && done) p.textContent = `${done} of ${ids.length} chapters read (${pct}%)`;
+      const bar = document.querySelector<HTMLElement>(`[data-path-bar="${key}"]`);
+      if (bar) bar.style.width = `${pct}%`;
+    });
+  } catch {}
+</script>
+
+<style>
+  .path-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin-bottom: 48px; }
+  .path-pick a { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 10px; text-decoration: none; }
+  .path-pick a:hover { border-color: var(--ink); }
+  .pp-name { font-weight: 650; color: var(--ink); }
+  .pp-meta { font-size: 12.5px; color: var(--muted); }
+  .pp-bar { display: block; height: 3px; background: var(--rule); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+  .pp-bar span { display: block; height: 100%; width: 0; background: var(--ink); }
+  .path { padding-top: 24px; margin-bottom: 56px; border-top: 1px solid var(--rule); scroll-margin-top: 80px; }
+  .path h2 { font-family: var(--font-read); font-size: 2rem; font-weight: 600; color: var(--ink); margin: 0 0 10px; letter-spacing: -0.02em; }
+  .path-who { margin: 0 0 6px; color: var(--text); line-height: 1.55; }
+  .path-who b { color: var(--ink); font-weight: 620; }
+  .path-progress { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+  .weeks { list-style: none; padding: 0; margin: 22px 0 0; }
+  .week { padding: 18px 0; border-top: 1px dashed var(--rule); }
+  .week h3 { margin: 0 0 4px; font-size: 1.08rem; color: var(--ink); }
+  .week-focus { margin: 0 0 12px; color: var(--muted); font-size: 14.5px; }
+  .week-cols { display: grid; grid-template-columns: 1.3fr 1fr; gap: 28px; }
+  .week-cols .caps { margin: 0 0 6px; }
+  .week-ch, .week-pr { margin: 0; padding-left: 18px; font-size: 14.5px; line-height: 1.7; }
+  .week-ch a { color: var(--ink); }
+  .week-ch li.is-read { list-style: '✓  '; }
+  .week-ch li.is-read a { color: var(--muted); }
+  @media (max-width: 680px) { .week-cols { grid-template-columns: 1fr; gap: 12px; } }
+</style>

@@ -1,0 +1,120 @@
+---
+title: "Live comments: requirements and design"
+part: Live comments
+order: 31
+level: advanced
+summary: Designing live comments for a live stream or big event (Facebook Live, YouTube Live chat, Twitch) — requirements and estimates, choosing SSE or WebSockets, the write path, fan-out through a pub/sub layer to connection servers, subscriptions by video, and loading recent history.
+---
+
+**Design live comments**: viewers of a live video see comments from other viewers appear in near real time, and can post their own. A popular stream may have **millions of concurrent viewers**, and each comment must reach all of them within a second or two. It's the purest **real-time fan-out** problem, and it shares most of its design with chat, live reactions, sports scores and collaborative presence.
+
+<Analogy>
+  A stadium announcer with a microphone. Fans pass notes to the booth; the announcer reads them out, and every speaker in the stadium plays the same message. The booth doesn't phone each fan individually — the speaker system broadcasts to everyone in the section at once.
+</Analogy>
+
+## Clarifying questions
+
+- **One-to-many broadcast or conversations?** Broadcast per live video; no threads or replies (mention as extension).
+- **Scale?** ~10M concurrent viewers across all streams; the biggest streams have ~2M viewers.
+- **Latency?** Comments visible to others within ~2 seconds.
+- **Ordering?** Roughly chronological; strict global order not required.
+- **Do all viewers need every comment?** For huge streams, viewers can't read thousands per second anyway — sampling is acceptable.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Viewers can **post** a comment on a live video',
+    'Viewers **see new comments** in near real time while watching',
+    'Viewers joining late see the **recent comments**',
+  ]}
+  nonFunctional={[
+    '**Low latency**: under ~2 s from post to display at p95',
+    '**Massive fan-out**: millions of connected viewers, hot streams with ~2M viewers',
+    '**Availability over consistency**: a dropped comment is acceptable; a frozen stream is not',
+    'Write rate is much lower than delivery rate (post ≪ read)',
+  ]}
+  outOfScope={[
+    'Video streaming itself',
+    'Moderation model internals (mention the hook)',
+    'Comment threads and reactions (extensions)',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Connections and fan-out" rows={[
+  ['Concurrent viewers', 'given', '**10M** open connections'],
+  ['Connections per server', '~50–100k per tuned server', '≈ **100–200 connection servers**'],
+  ['Comments posted', '10M viewers × 1 per 10 min', '≈ **17k comments/s** overall'],
+  ['Hot stream writes', '2M viewers × 1 per 5 min', '≈ **7k comments/s** on one video'],
+  ['Hot stream deliveries', '7k/s × 2M viewers', '≈ **14 billion deliveries/s** if we sent everything'],
+]} note="That last number is impossible and useless — no one reads 7,000 comments a second. Fan-out must be broadcast-efficient, and for hot streams we sample or rate-limit what each viewer receives." />
+
+## Push mechanism: SSE or WebSockets
+
+| | Server-Sent Events | WebSockets |
+|---|---|---|
+| Direction | server → client | bidirectional |
+| Protocol | plain HTTP, works through proxies and CDNs, HTTP/2 multiplexed | upgrade to a separate protocol |
+| Reconnect | built-in with `Last-Event-ID` | manual |
+| Fit here | **receiving** comments; posting uses a normal POST | if you also need low-latency client → server messages (games, typing indicators) |
+
+Live comments are overwhelmingly server → client, so **SSE for delivery + HTTP POST for posting** is a clean fit; WebSockets work too ([Real-time APIs](/api/realtime-and-choosing/)).
+
+## High-level design
+
+<Diagram
+  caption="Live comments: posts go to a durable store and a pub/sub channel per video; connection servers subscribe to channels for the videos their viewers watch."
+  chart={`flowchart LR
+    V1["Viewer posts"] --> API["Comment API<br/>auth, rate limit, moderation"]
+    API --> DB[("Comments store<br/>by video, time")]
+    API --> PS[("Pub/sub<br/>channel per video")]
+    PS --> CS1["Connection server 1<br/>subscribed to videos it serves"]
+    PS --> CS2["Connection server 2"]
+    CS1 --> VA["Viewers of video A<br/>(SSE)"]
+    CS2 --> VB["Viewers of video A and B<br/>(SSE)"]
+    VA -. "join: recent history" .-> DB`}
+  steps={[
+    { nodes: ["V1", "API"], text: "A viewer posts a comment over HTTP. The API authenticates, rate-limits per user, and runs fast moderation checks." },
+    { nodes: ["DB"], text: "The comment is stored (partitioned by video ID, sorted by time) for history and replay." },
+    { nodes: ["PS"], text: "It's also published to a pub/sub channel for that video — Redis Pub/Sub, NATS, or Kafka for larger scale." },
+    { nodes: ["CS1", "CS2"], text: "Each connection server subscribes only to the channels of videos its connected viewers are watching." },
+    { nodes: ["VA", "VB"], text: "When a message arrives, the server writes it to each local viewer's SSE stream — one network message from pub/sub fans out to thousands of local connections." },
+  ]}
+/>
+
+The key efficiency: pub/sub delivers each comment **once per connection server**, not once per viewer. With 200 servers, a comment on a hot stream is 200 internal messages, then local fan-out in memory.
+
+## Subscriptions and routing
+
+- A connection server keeps a map: `videoId → set of local connections`. On the first viewer of a video, it subscribes to that channel; when the last leaves, it unsubscribes.
+- Load balancers can route viewers of the same video to the same subset of servers (consistent hashing on video ID) to reduce subscriptions — but hot videos then need many servers anyway, so random assignment with per-server subscriptions is simpler and works well.
+- Track viewer counts per video via periodic counts from connection servers.
+
+## Joining late
+
+On connect, the client fetches the last ~50–100 comments from the store (or a cache of recent comments per video), then opens the stream; event IDs let it resume after reconnecting without gaps or duplicates.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design live comments for a live video with millions of viewers.">
+
+Posting is a normal HTTP request: authenticate, rate-limit per user, run fast moderation, store the comment partitioned by video and time, and publish it to a pub/sub channel for that video. Delivery is push: viewers hold Server-Sent Events connections to a fleet of connection servers, each handling tens of thousands of connections. Each connection server subscribes only to the channels of videos its viewers are watching, so a comment travels once per connection server rather than once per viewer, then fans out in memory to local connections. Late joiners fetch recent comments from a cache, then stream, with event IDs for resuming. The scale problem is hot streams: thousands of comments per second to two million viewers is more than anyone can read, so for big streams we sample or batch what each viewer receives rather than delivering everything.
+
+<Fragment slot="deeper">
+
+- **Why SSE rather than WebSockets?** Traffic is mostly server-to-client; SSE is plain HTTP with built-in reconnect.
+- **What's the efficiency trick?** Pub/sub per connection server, then local in-memory fan-out.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Fan-out", "Delivering one message to many recipients."],
+  ["Connection server", "A server holding long-lived client connections for push delivery."],
+  ["Pub/sub channel", "A topic that subscribers receive published messages from."],
+  ["Server-Sent Events", "A one-way HTTP streaming protocol from server to client."],
+]} />

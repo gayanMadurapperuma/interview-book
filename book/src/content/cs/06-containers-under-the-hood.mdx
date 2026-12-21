@@ -1,0 +1,107 @@
+---
+title: Containers under the hood
+part: Operating systems
+order: 6
+level: core
+summary: What a container really is — a process with Linux namespaces and cgroups — the namespaces that isolate it, cgroups for CPU and memory limits, union file systems and image layers, why PID 1 matters, seccomp and capabilities, and how containers differ from virtual machines.
+---
+
+A container isn't a tiny virtual machine. It's an ordinary Linux **process** that the kernel shows a restricted view of the system (**namespaces**) and limits in resources (**cgroups**), running from a layered file system image. Knowing this explains container behaviour in production: OOM kills, CPU throttling, zombie processes and security boundaries.
+
+## Containers vs virtual machines
+
+<Diagram
+  caption="VMs virtualise hardware and run their own kernels; containers share the host kernel and isolate processes."
+  chart={`flowchart TB
+    subgraph VM["Virtual machines"]
+      direction TB
+      A1["App A"] --> G1["Guest OS kernel"]
+      A2["App B"] --> G2["Guest OS kernel"]
+      G1 --> HV["Hypervisor"]
+      G2 --> HV
+      HV --> H1["Hardware"]
+    end
+    subgraph CT["Containers"]
+      direction TB
+      B1["App A process<br/>namespaces + cgroups"] --> HK["Shared host kernel"]
+      B2["App B process<br/>namespaces + cgroups"] --> HK
+      HK --> H2["Hardware"]
+    end
+    VM ~~~ CT`}
+  steps={[
+    { nodes: ["A1", "G1", "HV"], text: "Each VM runs a full guest kernel on virtual hardware. Strong isolation, but more memory and slower start-up." },
+    { nodes: ["B1", "B2", "HK"], text: "Containers are processes on one shared kernel, isolated by namespaces and limited by cgroups. They start in milliseconds and add little overhead." },
+    { nodes: ["HK"], text: "The shared kernel is also the security trade-off: a kernel vulnerability can cross container boundaries. MicroVMs (Firecracker, used by Lambda and Fargate) and gVisor add a stronger boundary." },
+  ]}
+/>
+
+## Namespaces: what a container can see
+
+| Namespace | Isolates | Effect |
+|---|---|---|
+| PID | process IDs | the container's entrypoint is PID 1; it can't see host processes |
+| Network | interfaces, IPs, ports, routes | its own `eth0` and localhost; pods share one network namespace |
+| Mount | file system mounts | its own root file system |
+| UTS | hostname | its own hostname |
+| IPC | shared memory, semaphores | private IPC |
+| User | user and group IDs | root inside can map to an unprivileged user outside (rootless containers) |
+| Cgroup | cgroup view | sees only its own cgroup |
+
+A Kubernetes pod is several containers sharing network (and optionally PID/IPC) namespaces — which is why sidecars reach the app on `localhost`.
+
+## cgroups: what a container can use
+
+**Control groups** limit and account for resources:
+
+- **Memory**: a hard limit; exceeding it triggers the OOM killer within the cgroup → `OOMKilled`, exit 137 ([Memory and virtual memory](/cs/memory-and-virtual-memory/)).
+- **CPU**: shares/weights for fair contention (Kubernetes requests) and quota per period for hard limits (Kubernetes limits → throttling — see [CPU scheduling](/cs/cpu-scheduling/)).
+- **PIDs**: maximum processes/threads — protects against fork bombs.
+- **I/O**: bandwidth and IOPS weights or limits.
+
+Runtimes should read cgroup limits rather than host totals: `os.cpus()` in Node reports host cores, not the container's quota — use `os.availableParallelism()` and size pools accordingly.
+
+## Images and union file systems
+
+An image is a stack of **read-only layers** (one per Dockerfile instruction that changes files) plus a thin writable layer per container, combined by a union file system (overlayfs). Layers are content-addressed and shared between images, so pulling a new version downloads only changed layers. Order Dockerfile steps from least to most frequently changing to maximise cache hits ([Production images](/k8s/production-images/)).
+
+The writable layer is ephemeral — data written there disappears with the container; use volumes for persistent data.
+
+## PID 1 responsibilities
+
+The container's entrypoint runs as PID 1, which has special duties:
+
+- Signals with no handler are **ignored** for PID 1 — a process that doesn't handle `SIGTERM` won't stop, and gets `SIGKILL`ed after the grace period.
+- It must **reap zombie** child processes.
+- Run the app directly (exec form: `CMD ["node", "server.js"]`, not via `npm start` or a shell that swallows signals), or use a minimal init (`tini`, `docker run --init`). See [Graceful shutdown](/node/graceful-shutdown/).
+
+## Security controls
+
+- **Capabilities**: root's powers split into units (`NET_BIND_SERVICE`, `SYS_ADMIN`…); drop all and add only what's needed.
+- **seccomp**: filter which system calls the process may make.
+- **AppArmor/SELinux**: mandatory access control profiles.
+- Run as a **non-root user**, read-only root file system, no privileged mode. See [Secrets and cloud security](/sec/secrets-and-cloud-security/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What actually is a container?">
+
+A container is a regular Linux process, or group of processes, that the kernel isolates and limits. Namespaces control what it can see — its own process IDs, network interfaces and ports, mounts, hostname and user IDs — so it looks like it has the machine to itself. Cgroups control what it can use — memory limits, CPU shares and quotas, process counts. Its file system comes from an image made of read-only layers stacked with a union file system, plus a writable layer. Unlike a virtual machine, there's no guest kernel: all containers share the host kernel, which makes them fast and lightweight but means the kernel is the isolation boundary, so for untrusted workloads people add microVMs or sandboxes. Practical consequences: exceeding the memory cgroup gets you OOM-killed, CPU limits cause throttling, and PID 1 must handle signals and reap children.
+
+<Fragment slot="deeper">
+
+- **Why does my container ignore SIGTERM?** PID 1 has no default signal handlers; handle it or use an init like tini.
+- **How do pod containers share localhost?** They share a network namespace.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Namespace", "A kernel feature giving a process an isolated view of a resource."],
+  ["cgroup", "A kernel mechanism to limit and account for resource usage."],
+  ["Union file system", "Stacking layers into a single file system view (e.g. overlayfs)."],
+  ["PID 1", "The first process in a PID namespace, with special signal and reaping duties."],
+  ["Capability", "A unit of root privilege that can be granted or dropped."],
+  ["seccomp", "A filter restricting which system calls a process may make."],
+]} />

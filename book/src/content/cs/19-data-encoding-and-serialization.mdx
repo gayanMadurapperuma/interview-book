@@ -1,0 +1,105 @@
+---
+title: Data encoding and serialization
+part: Runtimes & data
+order: 19
+level: core
+summary: How data is represented in bytes — binary and hexadecimal, integers, endianness and two's complement, floating point and why 0.1 + 0.2 isn't 0.3, money as integers, text encoding with Unicode and UTF-8, Base64, and serialization formats from JSON to Protobuf, Avro and Parquet with schema evolution.
+---
+
+Every value your service handles — numbers, text, timestamps, messages — is ultimately bytes. Bugs at this level are subtle and expensive: money off by a cent, IDs corrupted above 2⁵³, emoji splitting strings, consumers broken by a schema change. This chapter covers the encodings a backend engineer meets every week.
+
+## Bits, bytes and integers
+
+- A byte is 8 bits (0–255), written in hex as `00`–`FF`.
+- **Unsigned integers** of n bits hold 0 to 2ⁿ − 1. **Signed** integers use **two's complement**: a 32-bit int holds −2³¹ to 2³¹ − 1. Overflow wraps around (or is undefined, or throws, depending on the language).
+- **Endianness**: the byte order of multi-byte numbers. Most CPUs are little-endian; network protocols traditionally use big-endian ("network byte order"). It matters when you parse binary formats (`buf.readUInt32BE` vs `readUInt32LE` in Node).
+
+## Floating point
+
+JavaScript's `number` is an IEEE 754 **64-bit float**: a sign, an exponent and a 52-bit fraction.
+
+- Many decimals can't be represented exactly in binary: `0.1 + 0.2 === 0.30000000000000004`.
+- Integers are exact only up to **2⁵³ − 1** (`Number.MAX_SAFE_INTEGER`, about 9 quadrillion). 64-bit database IDs (Snowflake IDs, Postgres `bigint`) beyond that **silently lose precision** when parsed as numbers — send them as strings in JSON or use `BigInt`.
+- `NaN !== NaN`; there's a `-0`.
+
+**Money**: never use floats. Store integer minor units (cents) or a decimal type (`numeric` in Postgres, a decimal library in code), and define rounding rules explicitly (banker's rounding, per-line vs per-total) — see [Splitwise](/lld/splitwise/).
+
+## Text: Unicode and UTF-8
+
+<Diagram
+  caption="Text layers: user-perceived characters are made of code points, which UTF-8 encodes into 1–4 bytes each."
+  chart={`flowchart LR
+    G["Grapheme (what users see)<br/>👍🏽"] --> CP["Code points<br/>U+1F44D + U+1F3FD"]
+    CP --> U8["UTF-8 bytes<br/>F0 9F 91 8D F0 9F 8F BD<br/>(8 bytes)"]
+    CP --> U16["UTF-16 code units<br/>(JS string.length = 4)"]`}
+  steps={[
+    { nodes: ["G"], text: "A user-perceived character (grapheme) may be several code points — an emoji with a skin-tone modifier, a letter with combining accents, a flag." },
+    { nodes: ["CP"], text: "Unicode assigns each character a code point (U+0000 to U+10FFFF)." },
+    { nodes: ["U8"], text: "UTF-8 encodes code points in 1–4 bytes; ASCII stays 1 byte. It's the default for the web, JSON, files and databases." },
+    { nodes: ["U16"], text: "JavaScript strings are UTF-16: characters outside the basic plane take two code units (a surrogate pair), so length and slicing count units, not characters." },
+  ]}
+/>
+
+Practical rules:
+
+- Use UTF-8 everywhere: databases (`utf8mb4` in MySQL — plain `utf8` there can't store emoji), files, HTTP `Content-Type: application/json; charset=utf-8`.
+- Byte length ≠ string length: `Buffer.byteLength(str)` for size limits; `Intl.Segmenter` for counting user-visible characters; never truncate by bytes in the middle of a character.
+- **Normalisation**: "é" can be one code point or "e" + combining accent; normalise (`str.normalize('NFC')`) before comparing or using as keys (usernames, file names).
+- Case-insensitive comparison is locale-dependent (Turkish dotted i) — use proper collation.
+
+## Base64 and friends
+
+**Base64** encodes binary as text using 64 safe characters, growing size by ~33%. Used for binary in JSON, data URLs, basic auth headers, JWT segments (Base64URL: `-` and `_` instead of `+` and `/`, no padding). It is **encoding, not encryption**. Hex doubles size; used for hashes and IDs.
+
+## Serialization formats
+
+| Format | Type | Schema | Strengths | Weaknesses |
+|---|---|---|---|---|
+| JSON | text | optional (JSON Schema) | universal, human-readable | verbose, no int64/binary/date types, slow-ish to parse |
+| XML | text | XSD | mature tooling, documents | very verbose |
+| CSV | text | none | spreadsheets, simple exchange | quoting rules, no types |
+| MessagePack / CBOR | binary | none | compact JSON-like | less tooling |
+| **Protocol Buffers** | binary | required (`.proto`) | compact, fast, typed, codegen; gRPC | needs schema to read |
+| Avro | binary | required, sent or registered | schema evolution, Kafka with Schema Registry | needs writer's schema |
+| Parquet / ORC | columnar binary | embedded | analytics: compression, column pruning | not for row-by-row access |
+
+See [Data formats](/de/file-formats-and-partitioning/) for analytical formats and [gRPC and protobuf](/api/grpc/) for RPC.
+
+## Schema evolution
+
+Data outlives code: old messages in Kafka, old clients calling your API, old rows in a table. Formats must allow schemas to change safely:
+
+- **Backward compatible**: new readers can read old data (add optional fields with defaults).
+- **Forward compatible**: old readers can read new data (ignore unknown fields).
+- Protobuf rules: never reuse or renumber field tags; mark removed fields `reserved`; new fields are optional.
+- JSON APIs: add fields freely; never change a field's type or meaning; clients should ignore unknown fields ([API versioning](/api/versioning-and-evolution/)).
+- A **schema registry** enforces compatibility rules for event streams ([CDC and the outbox pattern](/db/cdc-outbox/)).
+
+## Dates and times
+
+Store instants in **UTC** (ISO 8601 strings like `2026-12-21T09:30:00Z`, or epoch milliseconds); keep the user's time zone separately for display and for scheduling "9 a.m. local" events. Beware DST gaps and repeats, leap seconds, and `Date` parsing quirks; use `Temporal` or a well-tested library.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why shouldn't you store money as a floating-point number?">
+
+Because binary floating point can't represent most decimal fractions exactly — 0.1 is stored as a nearby binary value — so arithmetic accumulates tiny errors, and 0.1 plus 0.2 gives 0.30000000000000004. In money that shows up as totals off by a cent, mismatched reconciliation and rounding disputes. Instead I'd store amounts as integers in the smallest unit, like cents, along with the currency — taking care that some currencies have zero or three decimal places — or use a decimal type such as Postgres numeric with a decimal library in code. Then I'd make rounding explicit: when it happens, which mode, and how remainders are allocated, for example when splitting a bill. A related JavaScript trap is that integers above 2 to the 53 lose precision, so large IDs should travel as strings.
+
+<Fragment slot="deeper">
+
+- **UTF-8 vs UTF-16?** UTF-8 uses 1–4 bytes per code point and is ASCII-compatible; JS strings use UTF-16 code units.
+- **Protobuf compatibility rule?** Never reuse or change field numbers; add new fields as optional.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Two's complement", "The standard binary representation of signed integers."],
+  ["Endianness", "The byte order of multi-byte values."],
+  ["IEEE 754", "The standard for binary floating-point numbers."],
+  ["Code point", "A Unicode number identifying a character."],
+  ["UTF-8", "A variable-width Unicode encoding using 1–4 bytes per code point."],
+  ["Schema evolution", "Changing data schemas while staying compatible with old readers and writers."],
+]} />

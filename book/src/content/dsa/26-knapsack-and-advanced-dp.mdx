@@ -1,0 +1,146 @@
+---
+title: Knapsack, interval and state-machine DP
+part: Dynamic programming
+order: 26
+level: advanced
+summary: The 0/1 and unbounded knapsack and their loop-order secret, subset-sum and partition problems, interval DP for burst balloons and matrix chains, state-machine DP for stock trading, DP on trees, and bitmask DP.
+---
+
+Beyond one- and two-index DP, a few **families** cover most hard DP questions. Recognising the family tells you the state and the loop order immediately.
+
+<Analogy>
+  Packing a suitcase with a weight limit. For each item you decide: take it or leave it. The best packing for "the first 10 items and 20 kg" is either the best for "first 9 items and 20 kg" (leave it) or item 10 plus the best for "first 9 items and 20 kg minus its weight" (take it).
+</Analogy>
+
+## 0/1 knapsack
+
+Each item used at most once. `dp[w]` = best value with capacity w. Loop capacity **downwards** so each item is counted once.
+
+```ts
+function knapsack01(weights: number[], values: number[], W: number): number {
+  const dp = new Array(W + 1).fill(0);
+  for (let i = 0; i < weights.length; i++)
+    for (let w = W; w >= weights[i]; w--)               // downwards: item i used at most once
+      dp[w] = Math.max(dp[w], dp[w - weights[i]] + values[i]);
+  return dp[W];
+}
+```
+
+**Unbounded knapsack** (items reusable): loop capacity **upwards** — `dp[w - weight]` may already include this item.
+
+<Diagram
+  caption="The loop direction is the whole difference between 0/1 and unbounded knapsack in a 1D table."
+  chart={`flowchart TB
+    subgraph Z["0/1: w from W down to weight"]
+      direction LR
+      Z1["dp[w - wt] is still the value<br/>from before item i"] --> Z2["item i used at most once"]
+    end
+    subgraph U["unbounded: w from weight up to W"]
+      direction LR
+      U1["dp[w - wt] may already<br/>include item i"] --> U2["item i reusable"]
+    end
+    Z ~~~ U`}
+/>
+
+## The subset-sum family (0/1 knapsack in disguise)
+
+| Problem | Reframe |
+|---|---|
+| Partition Equal Subset Sum | can a subset reach total / 2? (boolean knapsack) |
+| Target Sum (assign + or −) | count subsets with sum `(total + target) / 2` |
+| Last Stone Weight II | subset closest to total / 2 |
+| Ones and Zeroes | knapsack with two capacities (zeros, ones) |
+| Coin Change II | unbounded, counting combinations (coins outer loop) |
+| Combination Sum IV | counting **permutations** (amount outer loop) |
+
+```ts
+function canPartition(nums: number[]): boolean {
+  const total = nums.reduce((a, b) => a + b, 0);
+  if (total % 2) return false;
+  const half = total / 2, dp = new Array(half + 1).fill(false); dp[0] = true;
+  for (const x of nums) for (let s = half; s >= x; s--) dp[s] ||= dp[s - x];
+  return dp[half];
+}
+```
+
+## Interval DP
+
+State over a range `dp[i][j]`; try every split point k inside it; fill by **increasing length**. O(n³).
+
+- **Burst Balloons**: choose the balloon burst **last** in `(i, j)` — its neighbours are then i and j: `dp[i][j] = max over k of dp[i][k] + dp[k][j] + nums[i]·nums[k]·nums[j]`.
+- **Matrix Chain Multiplication**, **Minimum Cost Tree From Leaf Values**, **Minimum Cost to Merge Stones**, **Strange Printer**, **Longest Palindromic Subsequence**.
+
+Thinking about the **last** action in the interval (not the first) is usually the key insight.
+
+## State-machine DP: stock trading
+
+Model each day with a few states and transitions between them.
+
+```ts
+// Best Time to Buy and Sell Stock with Cooldown
+function maxProfit(prices: number[]): number {
+  let hold = -Infinity, sold = 0, rest = 0;
+  for (const p of prices) {
+    const prevSold = sold;
+    sold = hold + p;                     // sell today
+    hold = Math.max(hold, rest - p);     // keep holding, or buy after resting
+    rest = Math.max(rest, prevSold);     // cooldown passes
+  }
+  return Math.max(sold, rest);
+}
+```
+
+The same shape handles at most k transactions (states per transaction count), a transaction fee (subtract on sell), and other "mode" problems such as Paint House (state = last colour).
+
+## DP on trees
+
+Compute each node's states from its children in post-order.
+
+```ts
+// House Robber III: return [best if node robbed, best if not robbed]
+function robTree(n: TreeNode | null): [number, number] {
+  if (!n) return [0, 0];
+  const [lr, ln] = robTree(n.left), [rr, rn] = robTree(n.right);
+  return [n.val + ln + rn, Math.max(lr, ln) + Math.max(rr, rn)];
+}
+```
+
+Also: Binary Tree Cameras (three states per node), Diameter and Maximum Path Sum.
+
+## Bitmask DP
+
+When n ≤ ~20 and the state is "which items are used", encode the set as a bitmask (see [Bits and math](/dsa/bits-and-math/)). Travelling Salesman: `dp[mask][last]` = cheapest path visiting `mask` ending at `last`; O(2ⁿ · n²).
+
+## Choosing the family
+
+| Clue | Family |
+|---|---|
+| choose items under a capacity / reach a sum | knapsack |
+| merge, burst or split a range; cost depends on neighbours | interval |
+| days with modes (holding, cooldown) | state machine |
+| tree, choose nodes with neighbour constraints | tree DP |
+| n ≤ 20, visit all / assign all | bitmask |
+| two strings or a grid | 2D prefix DP ([previous chapter](/dsa/dp-on-grids-and-strings/)) |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Can the array be split into two subsets with equal sums?">
+
+If the total is odd, no. Otherwise the question becomes whether some subset sums to half the total, which is a 0/1 knapsack with booleans. I keep an array where dp of s says whether sum s is reachable, starting with only zero reachable. For each number, I go through sums from half down to that number and mark dp of s true if dp of s minus the number was true. Going downwards ensures each number is used at most once. The answer is dp of half. It's O(n × sum) time and O(sum) space.
+
+<Fragment slot="deeper">
+
+- **Why downwards?** Going upwards would let the same number be used several times — that's the unbounded version.
+- **Huge sums?** Use a bitset: shift-or of a BigInt gives the same result much faster.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["0/1 knapsack", "Choosing items, each at most once, to maximise value under a capacity."],
+  ["Interval DP", "DP over subranges, trying every split point."],
+  ["State machine DP", "DP where each step is in one of a few modes with defined transitions."],
+  ["Bitmask DP", "DP whose state includes a set of items encoded in bits."],
+]} />

@@ -1,0 +1,129 @@
+---
+title: "Typeahead: requirements and design"
+part: Typeahead
+order: 29
+level: core
+summary: Designing search autocomplete — requirements and the tight latency budget, estimates, tries with precomputed top-k completions, building suggestions offline from query logs, serving from memory with sharding by prefix, client-side debouncing and caching, and the request path.
+---
+
+**Design typeahead (search autocomplete)**: as a user types into a search box, show the top ~10 suggested completions after each keystroke. It's a deceptively small feature with a brutal latency budget — suggestions must feel instant — and it's the classic place to show you know **tries, precomputation and caching**.
+
+## Clarifying questions
+
+- **What's suggested?** Popular past queries matching the typed prefix (not documents).
+- **Ranking?** By popularity, with recency boost; personalisation as an extension.
+- **Scale?** ~500M daily active users, ~10 searches each, ~5 keystrokes producing requests per search.
+- **Freshness?** Trending queries should appear within ~15 minutes; general popularity can update daily.
+- **Languages?** Multi-language; prefix matching on normalised text.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Return the **top 10 completions** for a prefix as the user types',
+    'Rank by **popularity** with a **recency** boost',
+    '**Filter** offensive or unsafe suggestions',
+  ]}
+  nonFunctional={[
+    '**Latency**: under ~50 ms server time, ~100 ms end to end at p99',
+    '**High availability** — degrade to no suggestions rather than slow the search box',
+    '**Scale**: hundreds of thousands of requests per second',
+    'Eventual consistency for popularity updates is fine',
+  ]}
+  outOfScope={[
+    'Spelling correction (mention fuzzy matching)',
+    'Search results themselves',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Traffic and data" rows={[
+  ['Searches', '500M users × 10 ÷ 10⁵ s', '≈ **50k searches/s**'],
+  ['Suggestion requests', '× ~5 requests per search (after debouncing)', '≈ **250k req/s**, peaks ~500k'],
+  ['Distinct queries kept', 'long tail pruned', '~**100M** queries'],
+  ['Trie size', '100M queries × ~30 chars, with top-k lists', '≈ **tens of GB** — fits in memory across a few shards'],
+]} note="Read-dominated and latency-critical: precompute answers offline, serve from memory, cache heavily at every layer." />
+
+## The data structure: a trie with top-k at each node
+
+<Diagram
+  caption="A trie where each node stores its precomputed top-k completions. A lookup walks the prefix and returns the stored list — no subtree search at request time."
+  chart={`flowchart TB
+    ROOT["(root)"] --> C["c<br/>top: cat, car, cake…"]
+    C --> CA["ca<br/>top: cat, car, cake…"]
+    CA --> CAT["cat<br/>top: cat, cat food, catalog…"]
+    CA --> CAR["car<br/>top: car, car rental, cards…"]
+    CAT --> CATF["cat f…<br/>top: cat food, cat facts"]`}
+  steps={[
+    { nodes: ["ROOT", "C", "CA"], text: "Each character of the prefix moves one level down the trie." },
+    { nodes: ["CAT", "CAR"], text: "Every node stores the top-k most popular completions for its prefix, computed offline." },
+    { nodes: ["CATF"], text: "A request for 'cat f' walks five nodes and returns the stored list — O(prefix length), regardless of how many queries share the prefix." },
+  ]}
+/>
+
+Without precomputed lists, each request would have to search the whole subtree below the prefix (huge for one-letter prefixes). Storing top-k per node trades memory for constant-time answers. See [Tries](/dsa/tries/).
+
+Alternatives: a plain **prefix → top-k key-value map** (precompute for all prefixes up to ~20 characters, store in Redis or an in-memory map) — simpler to shard and replicate; or search-engine **completion suggesters** (OpenSearch/Elasticsearch FSTs).
+
+## Building suggestions offline
+
+<Diagram
+  caption="Data pipeline: query logs → aggregated counts → filtered, ranked top-k per prefix → published to serving nodes."
+  chart={`flowchart LR
+    LOG["Search query logs<br/>(Kafka)"] --> AGG["Aggregate counts<br/>daily batch + 15-min stream"]
+    AGG --> SCORE["Score<br/>popularity with time decay"]
+    SCORE --> FILT["Filter<br/>blocklist, safety, PII,<br/>min frequency"]
+    FILT --> BUILD["Build top-k per prefix<br/>(trie / prefix map)"]
+    BUILD --> SNAP[("Versioned snapshot<br/>object storage")]
+    SNAP --> SRV["Serving nodes<br/>load and swap atomically"]`}
+  steps={[
+    { nodes: ["LOG", "AGG"], text: "Every completed search is logged. A batch job aggregates long-term counts; a streaming job counts recent windows for trends." },
+    { nodes: ["SCORE"], text: "Scores combine popularity with exponential time decay so recent spikes rise quickly and old fads fade." },
+    { nodes: ["FILT"], text: "Remove offensive terms, personal data (emails, phone numbers), and queries below a minimum frequency — rare queries can leak private information." },
+    { nodes: ["BUILD", "SNAP"], text: "Build the top-k structure per prefix and publish an immutable, versioned snapshot." },
+    { nodes: ["SRV"], text: "Serving nodes download the snapshot and swap it in atomically, with easy rollback to the previous version." },
+  ]}
+/>
+
+## The request path
+
+<Diagram
+  caption="Each keystroke can be answered by the browser cache, the CDN or the in-memory serving tier."
+  chart={`flowchart LR
+    U["User types 'cat f'"] --> DB["Client: debounce ~100 ms,<br/>local cache, cancel stale"]
+    DB --> CDN["CDN edge cache<br/>GET /suggest?q=cat%20f"]
+    CDN --> GW["Suggest service<br/>(stateless)"]
+    GW --> SH["Trie shard<br/>(in memory, replicated)"]
+    SH --> GW
+    GW --> CDN
+    CDN --> DB`}
+/>
+
+- **Client**: debounce keystrokes (~100 ms), cancel in-flight requests when a new one starts (`AbortController`), cache responses per prefix, and filter a cached longer list locally when the user keeps typing.
+- **CDN / HTTP caching**: suggestions for short prefixes are identical for everyone — cache with a short TTL (minutes) at the edge; that absorbs a large share of traffic.
+- **Serving tier**: stateless services in front of in-memory trie shards replicated for availability.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design search autocomplete. How do you make it fast enough?">
+
+The key is to precompute everything. Offline, a pipeline aggregates search query logs into popularity scores with time decay, filters unsafe or rare queries, and builds a trie — or a simple prefix-to-list map — where every node stores its top ten completions, published as a versioned snapshot. Serving nodes hold it in memory, so a request just walks the prefix and returns the stored list, in well under a millisecond. Around that, caching does a lot: the client debounces keystrokes, cancels stale requests and reuses cached results; the CDN caches responses for common prefixes with a short TTL since they're the same for everyone; and the in-memory tier is sharded and replicated. A streaming job refreshes trending queries every few minutes, and if the service is slow, the search box simply shows no suggestions.
+
+<Fragment slot="deeper">
+
+- **Why store top-k at every node?** Otherwise short prefixes require searching huge subtrees on each request.
+- **Why a minimum frequency?** Rare queries can expose private information.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Typeahead", "Suggesting completions as the user types."],
+  ["Trie", "A tree where each path from the root spells a prefix."],
+  ["Top-k per node", "Precomputed best completions stored at each trie node."],
+  ["Debouncing", "Waiting for a pause in input before sending a request."],
+  ["Time decay", "Weighting recent events more heavily than old ones."],
+]} />

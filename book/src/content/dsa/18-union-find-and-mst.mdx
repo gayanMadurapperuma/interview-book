@@ -1,0 +1,124 @@
+---
+title: Union-find and minimum spanning trees
+part: Graphs
+order: 18
+level: advanced
+summary: The disjoint-set union structure with path compression and union by rank, near-constant-time connectivity, cycle detection, dynamic components, and minimum spanning trees with Kruskal's and Prim's algorithms.
+---
+
+**Union-find** (disjoint-set union, DSU) keeps track of which items belong to the same group, supporting two operations — **find** (which group is x in?) and **union** (merge two groups) — in nearly O(1) each. It answers connectivity questions as edges arrive, and it is the engine of Kruskal's minimum spanning tree algorithm.
+
+<Analogy>
+  Companies merging. Every employee knows their manager; to find which company you work for, follow managers up to the CEO. When two companies merge, one CEO starts reporting to the other. Path compression is everyone updating their contact card to point straight at the CEO after the first lookup.
+</Analogy>
+
+## Implementation
+
+```ts
+class DSU {
+  parent: number[]; rank: number[]; components: number;
+  constructor(n: number) {
+    this.parent = Array.from({ length: n }, (_, i) => i);
+    this.rank = new Array(n).fill(0);
+    this.components = n;
+  }
+  find(x: number): number {
+    while (this.parent[x] !== x) {
+      this.parent[x] = this.parent[this.parent[x]];   // path halving (compression)
+      x = this.parent[x];
+    }
+    return x;
+  }
+  union(a: number, b: number): boolean {
+    let ra = this.find(a), rb = this.find(b);
+    if (ra === rb) return false;                       // already connected
+    if (this.rank[ra] < this.rank[rb]) [ra, rb] = [rb, ra];
+    this.parent[rb] = ra;                              // attach shorter tree under taller
+    if (this.rank[ra] === this.rank[rb]) this.rank[ra]++;
+    this.components--;
+    return true;
+  }
+}
+```
+
+With both **path compression** and **union by rank**, operations cost O(α(n)) amortised — the inverse Ackermann function, which is at most 4 for any realistic n.
+
+<Diagram
+  caption="Union-find as a forest. union(3, 5) links the two roots; a later find(5) compresses its path straight to the root."
+  chart={`flowchart BT
+    N2((2)) --> N1((1))
+    N3((3)) --> N1
+    N5((5)) --> N4((4))
+    N6((6)) --> N5
+    N4 -. "union(3, 5): root 4 → root 1" .-> N1`}
+  steps={[
+    { nodes: ["N1", "N2", "N3"], text: "Group 1: nodes 2 and 3 point to root 1. find(3) returns 1." },
+    { nodes: ["N4", "N5", "N6"], text: "Group 2: 6 → 5 → 4. find(6) walks to root 4." },
+    { nodes: ["N4", "N1"], text: "union(3, 5) finds both roots (1 and 4) and points one at the other — the two groups merge in O(1) after the finds." },
+    { nodes: ["N6", "N1"], text: "The next find(6) walks 6 → 5 → 4 → 1 and compresses the path, so later lookups from 6 take one step." },
+  ]}
+/>
+
+## What it's good for
+
+- **Connectivity with edges arriving**: Number of Provinces, Number of Connected Components, Accounts Merge (union emails belonging to the same account).
+- **Cycle detection in undirected graphs**: adding an edge whose ends already share a root creates a cycle — Redundant Connection, Graph Valid Tree (n − 1 edges and no cycle).
+- **Dynamic islands**: Number of Islands II — add land cells one by one, union with land neighbours, track the component count.
+- **Equivalence**: Satisfiability of Equality Equations (union all `==`, then check `!=` pairs), Similar String Groups.
+- **Offline queries sorted by threshold**: sort edges by weight and answer "connected using edges ≤ limit" queries in order.
+
+## Minimum spanning tree
+
+A **minimum spanning tree (MST)** connects all nodes of a weighted undirected graph with the minimum total edge weight (V − 1 edges, no cycles). Uses: laying cable or pipes, clustering, approximate solutions to routing problems.
+
+**Kruskal's algorithm**: sort edges by weight; add each edge unless it would create a cycle (checked with union-find).
+
+```ts
+function kruskal(n: number, edges: [number, number, number][]): number {
+  edges.sort((a, b) => a[2] - b[2]);
+  const dsu = new DSU(n); let total = 0, used = 0;
+  for (const [u, v, w] of edges) {
+    if (dsu.union(u, v)) { total += w; if (++used === n - 1) break; }
+  }
+  return used === n - 1 ? total : -1;                // -1: graph not connected
+}
+```
+
+O(E log E) for sorting. **Prim's algorithm** grows the tree from one node, always adding the cheapest edge leaving it (a min-heap of edges): O(E log V), better for dense graphs given as adjacency lists.
+
+**Why greedy works (the cut property)**: for any split of the nodes into two sides, the cheapest edge crossing the split belongs to some MST. Kruskal and Prim both only ever add such edges.
+
+| Problem | Technique |
+|---|---|
+| Min Cost to Connect All Points | Prim's on the implicit complete graph (O(n²)) |
+| Connecting Cities With Minimum Cost | Kruskal |
+| Optimize Water Distribution | add a virtual node for wells, then MST |
+| Find Critical and Pseudo-Critical Edges | MST with each edge forced or excluded |
+
+## Union-find or BFS/DFS?
+
+Use union-find when edges **arrive over time**, when you only need "same group?" answers, or for Kruskal. Use BFS/DFS when you need paths, distances or traversal order, or when the graph is static and small.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is union-find, and how would you use it to detect a redundant edge in a graph?">
+
+Union-find tracks groups of connected items as a forest: each item points to a parent, and the root identifies the group. Find follows parents to the root, and union links one root under another. With path compression and union by rank, both are effectively constant time. For a redundant edge, I process the edges in order: for each edge I find the roots of its two ends; if they're already the same, the ends were already connected, so this edge creates a cycle and is the redundant one. Otherwise I union them. That's O(E · α(V)), essentially linear.
+
+<Fragment slot="deeper">
+
+- **Why union by rank?** It keeps trees shallow so finds stay short even before compression.
+- **Kruskal vs Prim?** Kruskal sorts edges and suits sparse graphs; Prim grows from a node with a heap and suits dense graphs.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Union-find (DSU)", "A structure for merging groups and finding an item's group."],
+  ["Path compression", "Pointing nodes closer to their root during find."],
+  ["Union by rank", "Attaching the shorter tree under the taller one."],
+  ["Minimum spanning tree", "A set of edges connecting all nodes with the minimum total weight."],
+  ["Cut property", "The cheapest edge across any cut belongs to some MST."],
+]} />

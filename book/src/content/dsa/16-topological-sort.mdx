@@ -1,0 +1,117 @@
+---
+title: Topological sort
+part: Graphs
+order: 16
+level: core
+summary: Ordering tasks so every dependency comes first, Kahn's algorithm with in-degrees, the DFS post-order method, detecting cycles, and the problems that use it — course schedules, build systems and alien dictionaries.
+---
+
+A **topological order** of a directed graph lists every node so that each edge `u → v` has `u` before `v`. It exists only when the graph has **no cycles** (a DAG). Any "do these tasks respecting prerequisites" problem is a topological sort — and so are build tools, package managers and data pipeline schedulers.
+
+<Analogy>
+  Getting dressed: socks before shoes, shirt before tie, trousers before belt. Many valid orders exist, but none puts shoes before socks. If someone insisted "shoes before socks" *and* "socks before shoes", no order would work — that's a cycle.
+</Analogy>
+
+## Kahn's algorithm (BFS on in-degrees)
+
+Repeatedly take any node with no remaining prerequisites (in-degree 0), output it, and "remove" its outgoing edges.
+
+```ts
+function topoSort(n: number, edges: [number, number][]): number[] | null {
+  const g: number[][] = Array.from({ length: n }, () => []);
+  const indeg = new Array(n).fill(0);
+  for (const [u, v] of edges) { g[u].push(v); indeg[v]++; }
+  const q: number[] = [];
+  for (let i = 0; i < n; i++) if (indeg[i] === 0) q.push(i);
+  const order: number[] = [];
+  for (let head = 0; head < q.length; head++) {
+    const u = q[head]; order.push(u);
+    for (const v of g[u]) if (--indeg[v] === 0) q.push(v);
+  }
+  return order.length === n ? order : null;          // null → a cycle exists
+}
+```
+
+<Diagram
+  caption="Kahn's algorithm on a course graph. Courses with no remaining prerequisites are taken, which unlocks others."
+  chart={`flowchart LR
+    M["Maths"] --> AL["Algorithms"]
+    P["Programming"] --> AL
+    P --> DB["Databases"]
+    AL --> SD["System design"]
+    DB --> SD`}
+  steps={[
+    { nodes: ["M", "P"], text: "Maths and Programming have in-degree 0 — no prerequisites. Both go in the queue." },
+    { nodes: ["AL", "DB"], text: "Taking Maths and Programming drops Algorithms to 0 and Databases to 0. They join the queue." },
+    { nodes: ["SD"], text: "After Algorithms and Databases, System design's in-degree reaches 0." },
+    { nodes: ["M", "P", "AL", "DB", "SD"], text: "All 5 nodes were output, so there's no cycle. O(V + E). If some nodes never reach in-degree 0, they're on a cycle." },
+  ]}
+/>
+
+## DFS post-order method
+
+Run DFS; when a node **finishes** (all descendants explored), push it to a list. Reversing that list gives a topological order. Detect cycles with three states:
+
+```ts
+function topoDFS(g: number[][]): number[] | null {
+  const state = new Array(g.length).fill(0);         // 0 new, 1 on path, 2 done
+  const out: number[] = [];
+  const dfs = (u: number): boolean => {
+    state[u] = 1;
+    for (const v of g[u]) {
+      if (state[v] === 1) return false;              // back edge: cycle
+      if (state[v] === 0 && !dfs(v)) return false;
+    }
+    state[u] = 2; out.push(u);
+    return true;
+  };
+  for (let u = 0; u < g.length; u++) if (state[u] === 0 && !dfs(u)) return null;
+  return out.reverse();
+}
+```
+
+## Kahn's or DFS?
+
+- Kahn's is iterative (no stack overflow), naturally gives **levels** (how many "semesters" are needed: process the queue level by level), and makes it easy to pick the **lexicographically smallest** order (use a min-heap instead of a queue).
+- DFS is shorter and fits when you're already doing DFS.
+
+## Classic problems
+
+| Problem | Twist |
+|---|---|
+| Course Schedule | can all be finished? (cycle check) |
+| Course Schedule II | return an order |
+| Parallel Courses | minimum semesters = number of BFS levels |
+| Alien Dictionary | build edges from the first differing letter of adjacent words; invalid if a word precedes its own prefix |
+| Minimum Height Trees | peel leaves layer by layer (undirected variant) |
+| Sequence Reconstruction | unique order ⇔ queue never holds more than one node |
+| Build order / task scheduling with durations | longest path in a DAG via topological order |
+
+**Longest path in a DAG** (critical path): process nodes in topological order and relax `finish[v] = max(finish[v], finish[u] + duration[v])`. O(V + E) — impossible in general graphs, easy in DAGs.
+
+## Recognising it
+
+"Prerequisites", "dependencies", "must come before", "order of compilation", "is it possible to finish", deriving an order from comparisons.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Given courses and prerequisite pairs, can you finish all courses? Return an order if so.">
+
+This is a directed graph where an edge goes from a prerequisite to the course that needs it, and an order exists only if there's no cycle. I'd use Kahn's algorithm: count each course's in-degree, put every course with in-degree zero in a queue, then repeatedly take a course, add it to the order, and decrement the in-degree of the courses it unlocks, enqueuing any that reach zero. If the order ends up containing every course, it's valid; if not, the remaining courses are stuck in a cycle and it's impossible. It's O(V + E) time and space.
+
+<Fragment slot="deeper">
+
+- **Minimum number of semesters?** Process the queue level by level and count levels.
+- **Detect the cycle with DFS?** Track nodes on the current path; reaching one again is a back edge.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["DAG", "Directed acyclic graph — a directed graph with no cycles."],
+  ["Topological order", "An ordering of nodes where every edge points forward."],
+  ["In-degree", "The number of edges coming into a node."],
+  ["Back edge", "An edge to a node on the current DFS path, which proves a cycle."],
+]} />

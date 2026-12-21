@@ -1,0 +1,136 @@
+---
+title: Sliding window
+part: Linear structures
+order: 6
+level: core
+summary: Fixed and variable-size windows over arrays and strings, the expand-then-shrink template with a frequency map, why it's O(n), when it fails (negative numbers), and the classic substring and subarray problems.
+---
+
+A **sliding window** is a contiguous range `[left, right]` that moves through an array or string. Instead of recomputing each subarray from scratch (O(n²) or worse), you **add the element entering** and **remove the element leaving**, keeping a running state.
+
+<Analogy>
+  A train window. As the train moves, one new tree appears on the right and one disappears on the left; you don't need to re-count every tree in view to know how many there are.
+</Analogy>
+
+## Fixed-size window
+
+```ts
+// Maximum sum of any k consecutive elements.
+function maxSumK(a: number[], k: number): number {
+  let sum = 0;
+  for (let i = 0; i < k; i++) sum += a[i];
+  let best = sum;
+  for (let r = k; r < a.length; r++) {
+    sum += a[r] - a[r - k];            // add entering, remove leaving
+    best = Math.max(best, sum);
+  }
+  return best;
+}
+```
+
+## Variable-size window: expand, then shrink
+
+The general template: move `right` forward every step; while the window breaks the rule, move `left` forward. Record the answer when the window is valid.
+
+```ts
+// Longest substring without repeating characters.
+function lengthOfLongestSubstring(s: string): number {
+  const count = new Map<string, number>();
+  let left = 0, best = 0;
+  for (let right = 0; right < s.length; right++) {
+    const c = s[right];
+    count.set(c, (count.get(c) ?? 0) + 1);
+    while (count.get(c)! > 1) {                       // window invalid: shrink
+      const d = s[left++];
+      count.set(d, count.get(d)! - 1);
+    }
+    best = Math.max(best, right - left + 1);          // window valid: record
+  }
+  return best;
+}
+```
+
+<Diagram
+  caption="Expand-then-shrink on 'abcabcbb'. The window grows until it contains a repeat, then shrinks from the left until it's valid again."
+  chart={`flowchart LR
+    A["[abc] len 3"] --> B["add a → [abca] repeat"]
+    B --> C["shrink → [bca] len 3"]
+    C --> D["add b → [bcab] repeat"]
+    D --> E["shrink → [cab] len 3"]
+    E --> F["… best = 3"]`}
+  steps={[
+    { nodes: ["A"], text: "The right pointer expands the window while all characters are unique." },
+    { nodes: ["B", "C"], text: "Adding a second 'a' breaks the rule. The left pointer moves forward, removing characters, until the window is valid again." },
+    { nodes: ["D", "E"], text: "The same happens with 'b'. Each pointer only ever moves forward." },
+    { nodes: ["F"], text: "Each character is added once and removed at most once, so the whole scan is O(n)." },
+  ]}
+/>
+
+**Why it's O(n)**: both pointers only move forward, each at most n times, so the inner `while` loop costs O(n) in total, not per iteration.
+
+## Minimum window (shrink while valid)
+
+For "smallest window that satisfies X", flip the loop: shrink **while the window is valid**, recording the answer each time.
+
+```ts
+// Minimum Window Substring: smallest window of s containing all chars of t.
+function minWindow(s: string, t: string): string {
+  const need = new Map<string, number>();
+  for (const c of t) need.set(c, (need.get(c) ?? 0) + 1);
+  let missing = t.length, left = 0, start = 0, len = Infinity;
+  for (let right = 0; right < s.length; right++) {
+    const c = s[right];
+    if ((need.get(c) ?? 0) > 0) missing--;
+    need.set(c, (need.get(c) ?? 0) - 1);
+    while (missing === 0) {                             // valid: try to shrink
+      if (right - left + 1 < len) { len = right - left + 1; start = left; }
+      const d = s[left++];
+      need.set(d, need.get(d)! + 1);
+      if (need.get(d)! > 0) missing++;
+    }
+  }
+  return len === Infinity ? '' : s.slice(start, start + len);
+}
+```
+
+## When sliding windows fail
+
+The window logic needs **monotonicity**: extending the window must only make it "more" (bigger sum, more distinct characters), and shrinking "less". With **negative numbers**, "subarray sum equals k" isn't monotonic — use [prefix sums with a hash map](/dsa/prefix-sums/) instead.
+
+## Recognising it
+
+"Longest/shortest/count **contiguous** subarray or substring such that…", a fixed window size k, "at most k distinct", anagram/permutation in a string.
+
+| Problem | Window type |
+|---|---|
+| Maximum Average Subarray | fixed k |
+| Longest Substring Without Repeating Characters | variable, shrink when invalid |
+| Longest Repeating Character Replacement | variable: `len − maxFreq ≤ k` |
+| Permutation in String / Find All Anagrams | fixed, compare counts |
+| Minimum Window Substring | variable, shrink while valid |
+| Minimum Size Subarray Sum (positives) | variable, shrink while valid |
+| Sliding Window Maximum | fixed + monotonic deque (see [Queues and deques](/dsa/queues-and-deques/)) |
+| Subarrays with K Distinct | atMost(k) − atMost(k − 1) |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Find the longest substring with at most k distinct characters. What's your approach and complexity?">
+
+I'd use a variable-size sliding window with a map from character to count inside the window. I move the right pointer forward one character at a time, adding it to the map. Whenever the map has more than k distinct characters, I move the left pointer forward, decrementing counts and deleting characters whose count reaches zero, until the window is valid again. After each step the window is valid, so I record its length. Each pointer only moves forward, so every character is added and removed at most once: O(n) time and O(k) space.
+
+<Fragment slot="deeper">
+
+- **Exactly k distinct?** Count windows with at most k minus at most k − 1.
+- **Why not with negative numbers?** Sums stop being monotonic as the window grows, so shrinking can't be decided locally.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Sliding window", "A contiguous range updated incrementally as its ends move."],
+  ["Fixed window", "A window of constant size k."],
+  ["Variable window", "A window that grows and shrinks to satisfy a condition."],
+  ["Monotonicity", "Growing the window only moves the measure one way, which makes shrinking safe."],
+]} />

@@ -1,0 +1,107 @@
+---
+title: Testing strategy
+part: Testing
+order: 1
+level: foundation
+summary: Why we test and what a good test suite buys you, the test pyramid and its alternatives (testing trophy, honeycomb), what to test at each level for a backend service, test doubles, flaky tests, coverage and its limits, and how AI-written code changes the economics of testing.
+---
+
+Tests exist to let you **change code with confidence**. A good suite catches regressions quickly, documents behaviour, and makes refactoring and AI-assisted changes cheap to verify. A bad one is slow, flaky and breaks whenever implementation details change — so people stop trusting it. Strategy is about choosing what to test, at which level, so you get the most confidence per minute of CI time.
+
+<Analogy>
+  Quality control in a car factory. You test each bolt and part on the bench (unit), check that the engine runs when assembled (integration), confirm the doors fit the frame the supplier built (contract), and finally drive a few finished cars around the track (end to end). Driving every car for every bolt change would be slow and expensive.
+</Analogy>
+
+## The test pyramid
+
+<Diagram
+  caption="The classic pyramid: many fast, isolated tests at the bottom; few slow, broad tests at the top."
+  chart={`flowchart TB
+    E2E["End-to-end<br/>few · slow · realistic"]
+    INT["Integration / component<br/>some · real DB, queues, HTTP"]
+    CON["Contract<br/>service boundaries"]
+    UNIT["Unit<br/>many · milliseconds · pure logic"]
+    E2E --- INT
+    INT --- CON
+    CON --- UNIT`}
+  steps={[
+    { nodes: ["UNIT"], text: "Unit tests check small pieces of logic in isolation — pricing rules, parsers, state machines. Fast enough to run on every save." },
+    { nodes: ["CON"], text: "Contract tests check that services agree on the shape of requests and events without deploying them together." },
+    { nodes: ["INT"], text: "Integration tests run your code against real infrastructure — a database in a container, a real HTTP server — catching SQL, serialisation and wiring bugs." },
+    { nodes: ["E2E"], text: "A few end-to-end tests exercise critical user journeys through the deployed system. Valuable but slow, brittle and expensive to debug." },
+  ]}
+/>
+
+Alternatives emphasise different shapes:
+
+- **Testing trophy** (Kent C. Dodds): static checks at the base, then most effort on integration tests — popular for front ends and APIs.
+- **Honeycomb** (Spotify, for microservices): mostly integration tests per service, few unit and few cross-service tests.
+
+The common principle: **test behaviour through stable interfaces**, and prefer the cheapest test that gives real confidence. For a typical Node API, that often means a solid layer of **integration tests against a real database** plus unit tests for complex domain logic.
+
+## What to test at each level (backend service)
+
+| Level | Test | Avoid |
+|---|---|---|
+| Static | TypeScript strict mode, ESLint, schema validation | — |
+| Unit | domain rules, calculations, validation, edge cases, error mapping | testing private methods; mocking everything |
+| Integration | HTTP endpoints with a real DB (Testcontainers), repositories, queue consumers, migrations | sharing state between tests |
+| Contract | request/response and event schemas with consumers | duplicating full E2E flows |
+| End to end | 5–20 critical journeys (sign-up, checkout) in a staging-like environment | covering every edge case here |
+| Production | synthetic checks, canaries, monitoring and alerting | — |
+
+## Good tests
+
+- **Fast** and **deterministic**: no real clocks, random seeds or network unless that's the point.
+- **Isolated**: each test sets up its own data; order doesn't matter; runs in parallel.
+- **Behaviour-focused**: assert outcomes (responses, persisted state, emitted events), not internal calls. Tests that break on every refactor are a tax.
+- **Readable**: Arrange–Act–Assert; descriptive names (`rejects expired coupons`); builders/factories for test data.
+- **Fail clearly**: one reason to fail, with helpful messages.
+
+## Test doubles
+
+| Double | What it does | Use for |
+|---|---|---|
+| Dummy | placeholder, never used | filling parameters |
+| Stub | returns canned answers | simulating a dependency's responses |
+| Spy | records calls | checking an email was sent |
+| Mock | pre-programmed expectations | interaction-heavy protocols (use sparingly) |
+| Fake | working lightweight implementation | in-memory repository, fake payment gateway |
+
+Mock at **architectural boundaries you don't own** (payment provider, email), not your own classes. Prefer fakes and real infrastructure in containers over deep mocking — over-mocked tests pass while production fails. Ports and adapters make this natural ([Layered, clean and hexagonal](/lld/layered-clean-hexagonal/)).
+
+## Flaky tests
+
+A test that sometimes fails without code changes destroys trust. Causes: timing and `sleep`s, shared state or order dependence, real time zones and clocks, unawaited promises, network calls, resource leaks, parallel tests using the same DB rows. Fix the cause; **quarantine** (skip with a ticket) only briefly; track flakiness rates in CI.
+
+## Coverage
+
+Coverage tells you what code **ran**, not what was **verified**. Use it to find untested areas, not as a target — 100% line coverage with weak assertions proves little. **Mutation testing** (Stryker) measures whether tests actually catch injected bugs. Reasonable practice: require coverage not to drop on changed code, and review tests as carefully as production code.
+
+## Testing in the AI era
+
+AI tools make code cheap to produce and plausible-looking; tests are how you know it's right. Write or review **tests first** (they encode intent), use property-based tests to find edge cases, and keep the suite fast so agents and humans can iterate against it. See [Reviewing AI-generated code](/ai/reviewing-ai-generated-code/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you decide what tests to write for a backend service?">
+
+I aim for the most confidence per minute of CI time, testing behaviour through stable interfaces. Complex domain logic — pricing, state machines, validation — gets fast unit tests with lots of edge cases. Most of the API gets integration tests that call real HTTP endpoints against a real database in a container, because that's where SQL, serialisation and wiring bugs live. Service boundaries get contract tests so teams can deploy independently, and a handful of end-to-end tests cover the critical user journeys. I mock only boundaries I don't own, like payment providers, preferring fakes. Tests must be deterministic and isolated so they can run in parallel, and I treat flaky tests as bugs. Coverage guides me to gaps, but I'd rather check test quality with mutation testing than chase a percentage.
+
+<Fragment slot="deeper">
+
+- **Why not mostly E2E?** Slow, flaky, expensive to debug, and they can't reach most edge cases.
+- **Mock vs fake?** A mock checks interactions; a fake is a working simplified implementation.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Test pyramid", "Many unit tests, fewer integration tests, very few end-to-end tests."],
+  ["Test double", "A stand-in for a real dependency in a test: dummy, stub, spy, mock or fake."],
+  ["Flaky test", "A test that passes and fails without code changes."],
+  ["Coverage", "The share of code executed by tests."],
+  ["Mutation testing", "Injecting bugs to check whether tests catch them."],
+]} />

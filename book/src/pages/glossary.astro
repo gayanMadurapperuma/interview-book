@@ -1,0 +1,111 @@
+---
+import Base from '../layouts/Base.astro';
+import { SUBJECTS, subjectByKey, withBase } from '../lib/subjects';
+import { allChapters, subjectOf, slugOf } from '../lib/chapters';
+import { extractTerms, initial, termKey } from '../lib/practice';
+
+type Entry = { term: string; defs: { d: string; vol: string; volName: string; ch: string; u: string }[] };
+const map = new Map<string, Entry>();
+for (const c of await allChapters()) {
+  const vol = subjectOf(c);
+  for (const t of extractTerms(c.body ?? '')) {
+    const key = termKey(t.term) || t.term.toLowerCase();
+    const e = map.get(key) ?? { term: t.term, defs: [] };
+    e.defs.push({ d: t.definition, vol, volName: subjectByKey[vol].short, ch: c.data.title, u: withBase(`/${vol}/${slugOf(c)}/`) });
+    map.set(key, e);
+  }
+}
+const entries = [...map.values()].sort((a, b) => termKey(a.term).localeCompare(termKey(b.term), 'en', { sensitivity: 'base' }));
+const letters = [...new Set(entries.map((e) => initial(e.term)))].sort((a, b) => (a === '#' ? -1 : b === '#' ? 1 : a.localeCompare(b)));
+const code = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/`([^`]+)`/g, '<code>$1</code>');
+---
+<Base title="Glossary" description="Every key term in the book, A to Z, across all volumes, with links to the chapters that explain them.">
+  <main id="content" class="tool-wrap">
+    <header class="tool-head">
+      <p class="caps">Reference</p>
+      <h1>Glossary</h1>
+      <p class="tool-sub">{entries.length.toLocaleString('en')} terms gathered from every chapter's key terms. Where volumes define a term differently, each definition is listed with its chapter.</p>
+      <nav class="tool-tabs" aria-label="Practice tools">
+        <a href={withBase('/practice/')}>Flashcards</a>
+        <a href={withBase('/practice/mock/')}>Mock interview timer</a>
+        <a href={withBase('/paths/')}>Learning paths</a>
+        <a href={withBase('/glossary/')} aria-current="page">Glossary</a>
+        <a href={withBase('/cheatsheets/')}>Cheat sheets</a>
+      </nav>
+    </header>
+
+    <div class="gl-tools" data-pagefind-ignore>
+      <label class="gl-filter">
+        <span class="caps">Filter</span>
+        <input type="search" id="glFilter" placeholder="Type a term…" autocomplete="off" />
+      </label>
+      <select id="glVol" aria-label="Volume">
+        <option value="">All volumes</option>
+        {SUBJECTS.map((s) => <option value={s.key}>{s.volume} · {s.name}</option>)}
+      </select>
+      <p class="gl-count" id="glCount" aria-live="polite"></p>
+    </div>
+    <nav class="gl-letters" aria-label="Jump to letter" data-pagefind-ignore>
+      {letters.map((l) => <a href={`#gl-${l === '#' ? 'sym' : l}`}>{l}</a>)}
+    </nav>
+
+    {letters.map((l) => (
+      <section class="gl-group" id={`gl-${l === '#' ? 'sym' : l}`}>
+        <h2>{l}</h2>
+        <dl>
+          {entries.filter((e) => initial(e.term) === l).map((e) => (
+            <div class="gl-entry" data-term={termKey(e.term)} data-vols={[...new Set(e.defs.map((d) => d.vol))].join(' ')}>
+              <dt set:html={code(e.term)} />
+              {e.defs.map((d) => (
+                <dd data-subject={d.vol}>
+                  <span set:html={code(d.d)} />
+                  <a class="gl-src" href={d.u}>{d.volName} · {d.ch}</a>
+                </dd>
+              ))}
+            </div>
+          ))}
+        </dl>
+      </section>
+    ))}
+  </main>
+</Base>
+
+<script>
+  const input = document.getElementById('glFilter') as HTMLInputElement;
+  const vol = document.getElementById('glVol') as HTMLSelectElement;
+  const count = document.getElementById('glCount')!;
+  const entries = [...document.querySelectorAll<HTMLElement>('.gl-entry')];
+  const groups = [...document.querySelectorAll<HTMLElement>('.gl-group')];
+  function apply() {
+    const q = input.value.trim().toLowerCase().replace(/[`'"]/g, '');
+    const v = vol.value;
+    let n = 0;
+    for (const e of entries) {
+      const ok = (!q || e.dataset.term!.includes(q)) && (!v || e.dataset.vols!.split(' ').includes(v));
+      e.hidden = !ok;
+      if (ok) n++;
+    }
+    for (const g of groups) g.hidden = !g.querySelector('.gl-entry:not([hidden])');
+    count.textContent = q || v ? `${n} matching term${n === 1 ? '' : 's'}` : '';
+  }
+  input.addEventListener('input', apply);
+  vol.addEventListener('change', apply);
+</script>
+
+<style>
+  .gl-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 14px; }
+  .gl-filter { display: flex; flex-direction: column; gap: 6px; flex: 1 1 260px; }
+  .gl-filter input, #glVol { padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; font-size: 14.5px; }
+  .gl-count { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
+  .gl-letters { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 28px; position: sticky; top: 56px; background: var(--bg); padding: 8px 0; z-index: 2; }
+  .gl-letters a { min-width: 26px; text-align: center; padding: 3px 4px; border-radius: 4px; font-size: 13px; text-decoration: none; color: var(--muted); }
+  .gl-letters a:hover { background: var(--surface); color: var(--ink); }
+  .gl-group { scroll-margin-top: 110px; }
+  .gl-group h2 { font-family: var(--font-read); font-size: 1.8rem; color: var(--ink); margin: 26px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--rule); }
+  .gl-group dl { margin: 0; }
+  .gl-entry { padding: 12px 0; border-bottom: 1px solid var(--rule); }
+  .gl-entry dt { font-weight: 650; color: var(--ink); margin-bottom: 4px; }
+  .gl-entry dd { margin: 0 0 6px; font-family: var(--font-read); font-size: 15.5px; line-height: 1.55; color: var(--text); }
+  .gl-src { display: inline-block; margin-left: 8px; font-family: var(--font-ui, inherit); font-size: 12px; color: var(--subj, var(--muted)); text-decoration: none; }
+  .gl-src:hover { text-decoration: underline; }
+</style>

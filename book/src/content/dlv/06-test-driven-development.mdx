@@ -1,0 +1,122 @@
+---
+title: Test-driven development
+part: Testing
+order: 6
+level: core
+summary: The red-green-refactor cycle, a worked TDD example in TypeScript, inside-out versus outside-in styles, when TDD pays off and when it doesn't, behaviour-driven development, and how TDD pairs naturally with AI coding assistants.
+---
+
+**Test-driven development** (TDD) means writing a failing test before the code that makes it pass. It's less about testing than about **design**: writing the test first forces you to decide the interface and expected behaviour before the implementation, in tiny verified steps.
+
+## Red, green, refactor
+
+<Diagram
+  caption="The TDD cycle: each loop takes minutes and leaves the code working."
+  chart={`flowchart LR
+    R["Red<br/>write a small failing test"] --> G["Green<br/>simplest code to pass"]
+    G --> RF["Refactor<br/>clean up, tests stay green"]
+    RF --> R`}
+  steps={[
+    { nodes: ["R"], text: "Write one small test for the next behaviour. Run it and watch it fail — proving the test can fail." },
+    { nodes: ["G"], text: "Write the simplest code that makes it pass, even if naive. Don't add untested behaviour." },
+    { nodes: ["RF"], text: "Improve names and structure, remove duplication, with the tests as a safety net. Then pick the next behaviour." },
+  ]}
+/>
+
+## A worked example: a password policy
+
+**Red** — the first behaviour:
+
+```ts
+it('rejects passwords shorter than 12 characters', () => {
+  expect(checkPassword('short')).toEqual({ ok: false, errors: ['too_short'] });
+});
+```
+
+**Green** — simplest implementation:
+
+```ts
+export function checkPassword(pw: string) {
+  return pw.length < 12 ? { ok: false, errors: ['too_short'] } : { ok: true, errors: [] };
+}
+```
+
+**Red** — next behaviour, which forces generalisation:
+
+```ts
+it('reports every failed rule', () => {
+  expect(checkPassword('alllowercase')).toEqual({ ok: false, errors: ['needs_digit'] });
+  expect(checkPassword('short1')).toEqual({ ok: false, errors: ['too_short'] });
+});
+```
+
+**Green, then refactor** into a rule table:
+
+```ts
+type Rule = { code: string; test: (pw: string) => boolean };
+const rules: Rule[] = [
+  { code: 'too_short', test: (pw) => pw.length >= 12 },
+  { code: 'needs_digit', test: (pw) => /\d/.test(pw) },
+];
+export function checkPassword(pw: string) {
+  const errors = rules.filter((r) => !r.test(pw)).map((r) => r.code);
+  return { ok: errors.length === 0, errors };
+}
+```
+
+Each new rule is now one test and one line. The design (a rule list returning all errors) emerged from the tests.
+
+## Styles
+
+- **Inside-out (classic, Detroit)**: start with domain objects and build up; few mocks; design emerges from refactoring.
+- **Outside-in (London, mockist)**: start from an acceptance test at the API boundary, then drive out collaborators with mocks; good for discovering interfaces in layered systems.
+- **Double loop**: an outer failing acceptance test for the feature, inner unit TDD cycles until it passes — combines both.
+
+## When TDD pays off
+
+| Good fit | Weaker fit |
+|---|---|
+| Domain logic with clear rules (pricing, validation, state machines) | exploratory spikes and prototypes (throw away, then TDD the real thing) |
+| Bug fixes — write the failing test that reproduces the bug first | UI layout and visual design |
+| Algorithms and parsers | heavy integration glue where the behaviour is defined by external systems |
+| Refactoring legacy code (characterisation tests first) | when requirements are completely unknown |
+
+Even when not doing strict TDD, **"test first for bugs"** is a near-universal good habit: it proves you understood the bug and prevents regressions.
+
+## BDD
+
+**Behaviour-driven development** expresses tests in domain language, often as Given/When/Then scenarios agreed with product owners (Gherkin, Cucumber). Valuable when business stakeholders actually read or write the scenarios; otherwise the plain test names in your framework give most of the benefit.
+
+```text
+Given a cart with items totalling £120
+When the customer applies coupon SAVE20
+Then the total is £96
+```
+
+## TDD with AI assistants
+
+TDD fits AI-assisted development very well: **you** write (or carefully review) the failing tests that capture intent, and the assistant writes the implementation to make them pass. The tests are the specification and the verification — the assistant can iterate against them, and you review a diff that is already proven to meet the stated behaviour. See [AI-assisted engineering](/ai/ai-assisted-engineering/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Do you practise TDD? When is it worth it?">
+
+I use it selectively. The red–green–refactor loop — write a small failing test, make it pass with the simplest code, then refactor with the tests as a safety net — is most valuable for domain logic with clear rules, like pricing or state machines, where it drives a clean interface and gives a thorough suite as a side effect. For every bug fix I write the failing test that reproduces it first, which proves I understood the bug and prevents regressions. For exploratory work I spike first, throw it away and then test-drive the real version, and for heavy integration code I lean on integration tests rather than strict TDD. It's also become a great way to work with AI assistants: I write the tests that capture the intent, and the generated implementation has to pass them.
+
+<Fragment slot="deeper">
+
+- **Why watch the test fail first?** It proves the test can detect the missing behaviour.
+- **Inside-out vs outside-in?** Build up from domain objects versus drive down from an acceptance test with mocks.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["TDD", "Writing a failing test before the code that makes it pass."],
+  ["Red–green–refactor", "The TDD cycle: failing test, passing code, clean-up."],
+  ["Characterisation test", "A test capturing existing behaviour before refactoring legacy code."],
+  ["BDD", "Specifying behaviour as Given/When/Then scenarios in domain language."],
+  ["Double-loop TDD", "An outer acceptance test driving inner unit-level TDD cycles."],
+]} />

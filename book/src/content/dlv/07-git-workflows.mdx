@@ -1,0 +1,111 @@
+---
+title: Git and branching workflows
+part: Delivery
+order: 7
+level: foundation
+summary: How Git stores history (commits, trees, refs), merge versus rebase, interactive history clean-up, trunk-based development versus GitFlow and GitHub Flow, pull request size, commit messages, monorepos, and recovering from common Git mistakes.
+---
+
+Git is the shared foundation of every delivery pipeline. Knowing how it models history makes merges, rebases and recoveries unscary, and choosing a sensible branching workflow is one of the biggest levers on delivery speed.
+
+## How Git stores history
+
+- A **commit** is a snapshot (a tree of files) plus metadata and pointers to its parent commit(s); its ID is a hash of its content.
+- **Branches** and tags are just named pointers (refs) to commits; `HEAD` points to what you have checked out.
+- History is a directed acyclic graph; nothing is lost until garbage-collected — `git reflog` remembers where refs pointed.
+
+## Merge vs rebase
+
+<Diagram
+  caption="Integrating a feature branch: a merge commit preserves the branch shape; rebase replays commits on top for linear history."
+  chart={`flowchart LR
+    subgraph MERGE["Merge"]
+      direction LR
+      m1["A"] --> m2["B"] --> m3["C (main)"] --> mm["M merge commit"]
+      m2 --> f1["F1"] --> f2["F2"] --> mm
+    end
+    subgraph REBASE["Rebase"]
+      direction LR
+      r1["A"] --> r2["B"] --> r3["C (main)"] --> rf1["F1'"] --> rf2["F2'"]
+    end
+    MERGE ~~~ REBASE`}
+  steps={[
+    { nodes: ["mm", "f1", "f2"], text: "A merge creates a commit with two parents. History shows exactly what happened, including when the branch diverged." },
+    { nodes: ["rf1", "rf2"], text: "A rebase replays the branch's commits on top of main as new commits (new hashes), giving linear history." },
+  ]}
+/>
+
+- **Squash merge** collapses a PR into one commit on main — clean history, one revertible unit per change.
+- **Golden rule**: don't rebase commits others have based work on (shared branches); rebasing your own unpublished branch is fine. Use `git push --force-with-lease` (never bare `--force`) when updating your own rebased PR branch.
+- Clean up a branch before review with `git rebase -i` (squash fixups, reword messages).
+
+## Branching workflows
+
+| Workflow | How | Fits |
+|---|---|---|
+| **Trunk-based development** | short-lived branches (hours to a day or two) merged to main; main always releasable; incomplete work behind feature flags | continuous delivery, high-performing teams |
+| GitHub Flow | branch per change, PR, merge to main, deploy from main | most web services |
+| GitFlow | long-lived develop, release and hotfix branches | versioned, infrequent releases (packaged software); heavy for web services |
+| Release branches | cut a branch per release, cherry-pick fixes | mobile apps, on-premise products, multiple supported versions |
+
+Research behind the DORA metrics links **trunk-based development** with higher delivery performance: small batches integrate continuously, conflicts stay small, and main stays deployable. Long-lived branches defer integration pain ("merge hell").
+
+## Small pull requests
+
+- Aim for changes reviewable in under ~30 minutes (often under ~400 lines changed).
+- Split by layer or step: refactor first (no behaviour change), then the feature; schema expand, then code, then contract.
+- **Stacked PRs** for dependent changes.
+- Merge incomplete features dark behind flags rather than holding big branches ([Feature flags](/dlv/feature-flags/)).
+
+## Commit messages
+
+```text
+Add idempotency keys to POST /payments
+
+Retries from mobile clients created duplicate charges when the first
+response was lost. Store the key with the response for 24h and replay it.
+
+Refs: PAY-412
+```
+
+Imperative summary under ~72 characters, a body explaining **why**. Conventional Commits (`feat:`, `fix:`) enable automated changelogs and semantic versioning.
+
+## Monorepo vs polyrepo
+
+- **Monorepo**: atomic cross-project changes, shared tooling, one version of dependencies; needs build tooling that only rebuilds what changed (Nx, Turborepo, Bazel) and CODEOWNERS.
+- **Polyrepo**: independent pipelines and ownership; cross-repo changes and dependency drift are harder.
+
+## Recovering from mistakes
+
+| Mistake | Recovery |
+|---|---|
+| Committed to the wrong branch | `git switch -c new-branch`, then reset the old branch to its remote |
+| Bad last commit, not pushed | `git commit --amend` or `git reset --soft HEAD~1` |
+| Undo a pushed commit on main | `git revert <sha>` (new commit undoing it) — never rewrite shared history |
+| "Lost" commits after reset/rebase | `git reflog`, then `git branch rescue <sha>` |
+| Committed a secret | rotate the secret immediately; then purge history (git filter-repo) — removal alone is not enough |
+| Find which commit broke something | `git bisect` with a test script |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Which branching strategy do you prefer and why?">
+
+For web services I prefer trunk-based development: short-lived branches merged to main at least daily through small pull requests, with main always deployable and incomplete work hidden behind feature flags. Integrating continuously keeps conflicts small and feedback fast, and it's consistently associated with better delivery performance in the DORA research. Long-lived branches like GitFlow's develop and release branches defer integration and make releases big and risky; they make more sense for software with versioned releases or several supported versions, like mobile apps or on-premise products. I like squash merges for a clean, revertible history and keep PRs small enough to review in under half an hour, splitting refactors from behaviour changes.
+
+<Fragment slot="deeper">
+
+- **When not to rebase?** On commits others have already based work on.
+- **Undo a bad commit on main?** git revert, not reset — never rewrite shared history.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Commit", "A snapshot of the repository with metadata and parent pointers."],
+  ["Rebase", "Replaying commits onto a new base, rewriting their hashes."],
+  ["Squash merge", "Combining a branch's commits into one commit on the target."],
+  ["Trunk-based development", "Integrating small changes into main frequently, keeping it releasable."],
+  ["Reflog", "Git's log of where refs pointed, used to recover lost commits."],
+]} />

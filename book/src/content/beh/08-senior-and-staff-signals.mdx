@@ -1,0 +1,90 @@
+---
+title: Senior and staff signals
+part: Seniority
+order: 8
+level: advanced
+summary: What changes between mid, senior and staff engineer — scope, ambiguity, influence and leverage — the archetypes of staff engineers, how each interview round reveals level, the evidence to bring for a senior or staff loop, and avoiding being down-levelled.
+---
+
+Engineering levels differ less in raw coding skill than in **scope**, **ambiguity handled** and **influence**. Interviewers for senior and staff roles listen for these signals in every round — the system design depth, the behavioural stories, even how you run a coding interview.
+
+## What changes with level
+
+<Diagram
+  caption="Each level widens scope and reduces how defined the problems are."
+  chart={`flowchart LR
+    M["Mid<br/>scope: features<br/>problem: defined<br/>influence: self"] --> S["Senior<br/>scope: systems / projects<br/>problem: partly defined<br/>influence: team"]
+    S --> ST["Staff<br/>scope: multiple teams<br/>problem: ambiguous<br/>influence: org"]
+    ST --> P["Principal<br/>scope: company<br/>problem: unframed<br/>influence: industry/company"]`}
+  steps={[
+    { nodes: ["M"], text: "Mid-level: delivers well-defined features independently with good quality." },
+    { nodes: ["S"], text: "Senior: owns a system or project end to end, breaks down ambiguous work, makes sound trade-offs, raises the team's bar, mentors." },
+    { nodes: ["ST"], text: "Staff: solves problems that span teams, sets technical direction, aligns people without authority, and multiplies others' output." },
+    { nodes: ["P"], text: "Principal: shapes long-term strategy across the company. Interviews at this level are mostly about judgement and track record." },
+  ]}
+/>
+
+| Dimension | Senior | Staff |
+|---|---|---|
+| Problems | given a goal, figures out the plan | finds the problems worth solving |
+| Technical | deep in their area; designs systems | broad; designs across systems; owns architecture direction |
+| Influence | leads the team's technical work | aligns several teams; writes strategy; sets standards |
+| Leverage | mentors individuals | creates tools, processes and patterns others reuse |
+| Communication | clear design docs and reviews | writing that moves organisations; exec-level summaries |
+
+## Staff archetypes
+
+Will Larson describes common shapes of staff roles: the **tech lead** (guides one team's execution), the **architect** (owns direction for a critical area), the **solver** (parachutes into the hardest problems), and the **right hand** (extends an executive's reach). Knowing which you are helps you choose stories.
+
+## How each round reveals level
+
+- **Coding**: seniors drive the conversation, discuss trade-offs and testing unprompted, and write production-quality code.
+- **System design**: seniors go deep on two or three components with real failure modes; staff candidates question requirements, discuss evolution, cost and organisational trade-offs, and decide what *not* to build.
+- **Behavioural**: scope of stories — your project vs a cross-team initiative; your influence — doing vs enabling others.
+- **Project deep dive**: can you explain the why behind every decision, alternatives considered, what you'd change, and the business impact?
+
+## Evidence to bring
+
+For a **senior** loop:
+- A system you designed and owned in production, including what went wrong.
+- A time you broke down an ambiguous project for a team.
+- Mentoring with a concrete outcome (someone promoted, onboarding time halved).
+- A technical trade-off you made and defended.
+
+For a **staff** loop:
+- A cross-team technical problem you identified and drove to resolution.
+- A technical strategy or architecture direction you wrote and got adopted.
+- Influence without authority: aligning teams with different incentives.
+- Leverage: a platform, library, standard or process that made many engineers faster.
+- A time you stopped or redirected work — saying no at the right level.
+
+## Avoiding down-levelling
+
+- Lead with **scope** early in stories ("This spanned four teams and the payments migration…").
+- Make **your** decisions visible — not just execution.
+- Include business impact, not only technical outcomes.
+- In system design, drive: propose, prioritise, and ask clarifying questions that change the design.
+- Prepare a 5-minute **career narrative** that shows a trajectory of growing scope.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's the difference between a senior and a staff engineer?">
+
+The main difference is scope and the kind of problems they own. A senior engineer owns a system or project end to end: given a goal, they turn ambiguity into a plan, make good technical trade-offs, deliver, and raise the bar for their team through reviews and mentoring. A staff engineer works on problems that cross team boundaries and often finds those problems before anyone assigns them; they set technical direction, align several teams without formal authority, and create leverage — platforms, standards or decisions that make many engineers more effective. So the measure moves from "what did you build" to "what changed in the organisation because of you".
+
+<Fragment slot="deeper">
+
+- **Is staff a management track?** No — it's an individual contributor path, but heavy on influence and communication.
+- **How to grow towards staff?** Take ownership of cross-team problems and write things that shape decisions.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Scope", "The size of the area you're responsible for and influence."],
+  ["Leverage", "Impact multiplied through others, tools or standards."],
+  ["Influence without authority", "Getting alignment from people who don't report to you."],
+  ["Down-levelling", "Receiving an offer at a lower level than the role you interviewed for."],
+]} />

@@ -1,0 +1,99 @@
+---
+title: Zero trust architecture
+part: Secure engineering
+order: 12
+level: advanced
+summary: Why perimeter security fails, the principles of zero trust — verify explicitly, least privilege, assume breach — identity for users, devices and workloads, identity-aware proxies replacing VPNs, service-to-service authentication with mTLS and workload identity, micro-segmentation, and adopting it incrementally.
+---
+
+Traditional security was a castle: a hard perimeter (firewall, VPN) and a trusted inside. Once an attacker got in — phished credentials, a vulnerable server, a malicious insider — they could move laterally almost freely. **Zero trust** removes the idea of a trusted network: every request is authenticated, authorised and encrypted, wherever it comes from.
+
+## Principles
+
+- **Verify explicitly**: authenticate and authorise every request using identity, device health, location and other signals — not network location.
+- **Least privilege**: just enough access, just in time, for just as long as needed.
+- **Assume breach**: segment everything, encrypt everything, log everything, so a compromise is contained and detected.
+
+## Perimeter vs zero trust
+
+<Diagram
+  caption="Perimeter security trusts anything inside the network; zero trust checks identity and policy on every request."
+  chart={`flowchart LR
+    subgraph PER["Perimeter model"]
+      direction TB
+      VPN["VPN / firewall"] --> INSIDE["Flat internal network<br/>everything trusts everything"]
+    end
+    subgraph ZT["Zero trust"]
+      direction TB
+      REQ["Every request<br/>(user or service)"] --> PEP["Policy enforcement point<br/>identity-aware proxy / mesh"]
+      PDP["Policy decision<br/>identity + device + context"] --> PEP
+      PEP --> RES["Specific resource<br/>least privilege"]
+    end
+    PER ~~~ ZT`}
+  steps={[
+    { nodes: ["VPN", "INSIDE"], text: "In the perimeter model, getting onto the network (via VPN or a compromised host) grants broad access. Lateral movement is easy." },
+    { nodes: ["REQ", "PEP"], text: "In zero trust, every request — from a user or a service — goes through an enforcement point that authenticates it." },
+    { nodes: ["PDP"], text: "A policy decision combines identity, device posture and context (time, location, risk) for each request." },
+    { nodes: ["RES"], text: "Access is granted only to the specific resource, with least privilege, and logged." },
+  ]}
+/>
+
+## Users and devices
+
+- **Strong identity**: single sign-on with an identity provider, phishing-resistant MFA (FIDO2/passkeys) ([Authentication](/sec/authentication/)).
+- **Device trust**: managed devices, disk encryption, up-to-date OS, endpoint protection — checked at access time.
+- **Identity-aware proxies** (Google BeyondCorp, Cloudflare Access, AWS Verified Access, Tailscale-style overlays) put internal apps behind per-request authentication instead of a VPN that grants network access.
+- **Just-in-time access** for production: time-bound, approved, audited elevation instead of standing admin rights.
+
+## Services and workloads
+
+Inside the data centre, services must authenticate each other too:
+
+- **Workload identity**: each service gets a cryptographic identity (SPIFFE IDs, Kubernetes service account tokens, cloud IAM roles for workloads) — never shared static secrets.
+- **Mutual TLS** between services, often automated by a service mesh, so traffic is encrypted and both ends are authenticated ([Service mesh](/k8s/service-mesh/), [TLS and certificates](/cs/tls-and-certificates/)).
+- **Authorization per call**: "orders may call payments' `POST /charges`; nothing else may" — enforced by mesh policies or in the service.
+- **Propagate end-user identity** (signed tokens) where downstream decisions depend on the user, not just the calling service ([Authorization](/sec/authorization/)).
+
+## Micro-segmentation
+
+Limit what can talk to what: Kubernetes NetworkPolicies default-deny, security groups per service, separate accounts per environment, private endpoints for cloud services. A compromised pod should reach only what its job requires.
+
+## Data and monitoring
+
+- Encrypt data in transit and at rest; classify sensitive data and restrict access to it.
+- Centralise logs of authentication and authorization decisions; detect anomalies (impossible travel, unusual access patterns, a service calling something new).
+
+## Adopting it incrementally
+
+Zero trust is a direction, not a product:
+
+1. Inventory users, devices, services and data; identify the most sensitive resources.
+2. Put SSO and strong MFA in front of everything; remove shared accounts.
+3. Replace VPN access to internal tools with an identity-aware proxy, app by app.
+4. Introduce workload identity and mTLS between services; default-deny network policies.
+5. Move production access to just-in-time, audited elevation.
+6. Continuously monitor and refine policies.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What does zero trust mean in practice?">
+
+It means network location no longer implies trust: every request, from a user or a service, is authenticated, authorised and encrypted. For people, that's single sign-on with phishing-resistant MFA, device health checks, and identity-aware proxies in front of internal tools instead of a VPN that grants broad network access, plus just-in-time, audited elevation for production. For services, each workload has a cryptographic identity, traffic between them uses mutual TLS — often via a service mesh — and authorization policies define exactly which service may call which endpoint, with default-deny network segmentation so a compromised pod can't move laterally. Everything is logged for detection. It's adopted incrementally, starting with identity and the most sensitive resources.
+
+<Fragment slot="deeper">
+
+- **Why is the VPN model weak?** Once inside, attackers can move laterally across a flat network.
+- **What's workload identity?** A cryptographic identity per service instead of shared secrets.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Zero trust", "A security model that trusts no request based on network location."],
+  ["Identity-aware proxy", "A proxy that authenticates and authorises every request to an application."],
+  ["Micro-segmentation", "Fine-grained network restrictions between workloads."],
+  ["Lateral movement", "An attacker moving from one compromised system to others."],
+  ["Just-in-time access", "Temporary, approved privilege granted only when needed."],
+]} />

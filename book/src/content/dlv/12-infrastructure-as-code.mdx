@@ -1,0 +1,143 @@
+---
+title: Infrastructure as code and Terraform
+part: Infrastructure as code
+order: 12
+level: core
+summary: Why infrastructure should be code, declarative versus imperative tools, Terraform's core model — providers, resources, data sources, variables, outputs, state and the plan/apply cycle — remote state and locking, modules, importing existing resources, and common pitfalls.
+---
+
+**Infrastructure as code** (IaC) means defining servers, networks, databases, queues and permissions in version-controlled files, applied by tools rather than by clicking in a console. You get reviewable changes, repeatable environments, an audit trail, and disaster recovery by re-applying code.
+
+## Why IaC
+
+- **Reproducibility**: staging and production built from the same definitions; new regions or accounts in hours.
+- **Review**: infrastructure changes go through pull requests with a visible plan.
+- **History**: Git shows who changed what and why; roll back by reverting.
+- **Documentation**: the code *is* the inventory.
+- **No snowflakes**: manual console changes ("click-ops") drift and get forgotten.
+
+## Declarative vs imperative
+
+| Approach | You describe | Tools |
+|---|---|---|
+| Declarative | the desired end state; the tool computes the changes | Terraform/OpenTofu, CloudFormation, Pulumi and CDK (synthesise to declarative), Kubernetes manifests |
+| Imperative | the steps to perform | shell scripts, SDK calls, Ansible (partly) |
+
+Declarative tools handle "what changed since last time" for you — the core value.
+
+## Terraform's model
+
+```hcl
+terraform {
+  required_providers { aws = { source = "hashicorp/aws", version = "~> 6.0" } }
+  backend "s3" {
+    bucket       = "acme-terraform-state"
+    key          = "orders/prod/terraform.tfstate"
+    region       = "eu-west-1"
+    use_lockfile = true                 # state locking
+  }
+}
+
+provider "aws" { region = var.region }
+
+variable "region" { type = string, default = "eu-west-1" }
+variable "env"    { type = string }
+
+resource "aws_sqs_queue" "orders_dlq" {
+  name                      = "orders-${var.env}-dlq"
+  message_retention_seconds = 1209600
+}
+
+resource "aws_sqs_queue" "orders" {
+  name                       = "orders-${var.env}"
+  visibility_timeout_seconds = 60
+  redrive_policy = jsonencode({ deadLetterTargetArn = aws_sqs_queue.orders_dlq.arn, maxReceiveCount = 5 })
+}
+
+output "orders_queue_url" { value = aws_sqs_queue.orders.url }
+```
+
+- **Providers** talk to APIs (AWS, GCP, Cloudflare, GitHub, Datadog…).
+- **Resources** are things to create; **data sources** read existing things.
+- References (`aws_sqs_queue.orders_dlq.arn`) build a **dependency graph**, so Terraform creates resources in the right order and in parallel where possible.
+- **Variables** and **outputs** parameterise and expose values. OpenTofu is the open-source fork with the same language.
+
+## State and the plan/apply cycle
+
+<Diagram
+  caption="Terraform compares code, recorded state and reality, then proposes the minimal changes."
+  chart={`flowchart LR
+    CODE["Configuration<br/>.tf files (desired)"] --> PLAN["terraform plan"]
+    STATE[("State file<br/>what Terraform manages")] --> PLAN
+    REAL["Real infrastructure<br/>(refresh via APIs)"] --> PLAN
+    PLAN --> DIFF["Plan: + create, ~ update,<br/>- destroy, -/+ replace"]
+    DIFF --> REVIEW["Review in PR"]
+    REVIEW --> APPLY["terraform apply"]
+    APPLY --> STATE`}
+  steps={[
+    { nodes: ["CODE", "STATE", "REAL"], text: "Terraform reads the desired configuration, the state file mapping resources to real IDs, and refreshes the real infrastructure through provider APIs." },
+    { nodes: ["PLAN", "DIFF"], text: "The plan shows what will be created, updated in place, destroyed, or replaced (destroy then create) — read replacements carefully, they can mean data loss." },
+    { nodes: ["REVIEW", "APPLY"], text: "Run plan in CI on the pull request, review it, and apply the reviewed plan after merge." },
+    { nodes: ["STATE"], text: "Apply updates the state. State may contain secrets — store it remotely, encrypted, with locking and restricted access." },
+  ]}
+/>
+
+- **Remote state** with **locking** (S3 with lock files, Terraform Cloud, GCS) prevents two applies corrupting it.
+- **Split state** by environment and component (network, data, services) to limit blast radius and speed up plans.
+- **Protect critical resources**: `lifecycle { prevent_destroy = true }` on databases; deletion protection on the resource itself.
+
+## Modules
+
+Reusable building blocks with inputs and outputs:
+
+```hcl
+module "orders_service" {
+  source        = "./modules/ecs-service"
+  name          = "orders"
+  env           = var.env
+  image         = var.image
+  cpu           = 512
+  memory        = 1024
+  desired_count = var.env == "prod" ? 3 : 1
+}
+```
+
+Keep modules focused, version them (tags in a module registry), and avoid deep nesting and "god modules" with hundreds of variables.
+
+## Importing and refactoring
+
+- Bring existing resources under management with `import` blocks, then make the code match until `plan` shows no changes.
+- Rename or move resources with `moved` blocks so Terraform doesn't destroy and recreate them.
+
+## Pitfalls
+
+- **Manual changes** cause drift; detect it with scheduled plans and fix by codifying or reverting.
+- **Replacements** triggered by changing immutable attributes (names, some database settings).
+- **Secrets in state and in code** — use a secrets manager and references instead ([Secrets and cloud security](/sec/secrets-and-cloud-security/)).
+- Huge single states that take 20 minutes to plan.
+- Provider version upgrades without pinning.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does Terraform work, and how do you use it safely in a team?">
+
+Terraform is declarative: you describe the desired resources in code, and it builds a dependency graph from references between them. On plan, it compares that configuration with its state file — the mapping from code to real resource IDs — refreshed against the real infrastructure, and shows what it will create, update, replace or destroy; apply makes those changes and updates the state. In a team, state lives in a remote backend with encryption and locking, split per environment and component to limit blast radius. Every change goes through a pull request where CI posts the plan, reviewers read it — especially replacements and destroys — and the reviewed plan is applied from CI, not from laptops. I'd use versioned modules for common patterns, prevent-destroy on databases, keep secrets out of code, and run scheduled plans to detect drift from manual changes.
+
+<Fragment slot="deeper">
+
+- **What's in the state file?** Resource IDs, attributes and often secrets — protect it.
+- **How to rename a resource without recreating it?** A moved block.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Infrastructure as code", "Managing infrastructure through version-controlled definitions."],
+  ["Declarative", "Describing the desired end state rather than the steps."],
+  ["Terraform state", "The record mapping configuration to real resources."],
+  ["Plan", "The computed set of changes Terraform will make."],
+  ["Module", "A reusable, parameterised group of resources."],
+  ["Drift", "Differences between real infrastructure and its code."],
+]} />

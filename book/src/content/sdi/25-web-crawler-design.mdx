@@ -1,0 +1,142 @@
+---
+title: "Web crawler: requirements and design"
+part: Web crawler
+order: 25
+level: advanced
+summary: Designing a web crawler that fetches billions of pages — requirements and estimates, the crawl loop, the URL frontier with priority and per-host politeness queues, DNS caching, fetching, parsing and link extraction, URL normalisation and deduplication, and content storage.
+---
+
+**Design a web crawler** for a search engine (or for training data, price monitoring or archiving): start from seed URLs, fetch pages, extract links, and keep going — billions of pages, continuously, without overloading any website. It tests **distributed work queues, deduplication at scale and politeness**.
+
+<Analogy>
+  A team of librarians cataloguing every book in a city. They keep a to-do list of shelves to visit, prioritised by importance; they never send ten librarians to the same small bookshop at once; they skip books already catalogued; and they come back to busy shops more often because their stock changes.
+</Analogy>
+
+## Clarifying questions
+
+- **Purpose?** Search indexing — HTML only (mention PDFs and images as extensions).
+- **Scale?** ~1B pages per month; re-crawl important pages frequently.
+- **Politeness?** Obey `robots.txt` and limit requests per host.
+- **Freshness?** News sites hourly, most pages weekly to monthly.
+- **JavaScript rendering?** Mostly not; a separate rendering pool for JS-heavy sites.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Start from **seed URLs**, fetch pages, extract and enqueue new links',
+    'Store page **content and metadata** for the indexer',
+    '**Re-crawl** pages based on importance and change rate',
+  ]}
+  nonFunctional={[
+    '**Scale**: ~1B pages/month, horizontally scalable workers',
+    '**Politeness**: obey robots.txt, at most ~1 request/second per host by default',
+    '**Robustness**: survive malformed HTML, slow servers, crawler traps, worker crashes',
+    '**No duplicate work**: dedupe URLs and near-duplicate content',
+    'Extensible to new content types and processing steps',
+  ]}
+  outOfScope={[
+    'Building the search index and ranking',
+    'Login-protected or paywalled content',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Crawl throughput and storage" rows={[
+  ['Pages', '1B/month ÷ (30 × 10⁵ s)', '≈ **400 pages/s**, plan for ~1,000/s'],
+  ['Bandwidth', '1,000 pages/s × ~500 KB', '≈ **500 MB/s** (~4 Gbps)'],
+  ['Storage', '1B × 500 KB compressed to ~100 KB', '≈ **100 TB/month** raw HTML'],
+  ['URL frontier', '~10–50B known URLs', 'mostly on disk; hot part in memory'],
+  ['Hosts', 'tens of millions', 'per-host state for politeness and robots'],
+]} note="A fleet of hundreds of fetchers, a frontier that's mostly disk-backed, and object storage for content. The interesting parts are scheduling and dedup." />
+
+## The crawl loop
+
+<Diagram
+  caption="The crawler's main loop: frontier, fetch, parse, filter, enqueue."
+  chart={`flowchart LR
+    SEED["Seed URLs"] --> FR[("URL frontier<br/>priority + per-host queues")]
+    FR --> FE["Fetcher workers<br/>robots check, DNS cache,<br/>HTTP fetch"]
+    FE --> CS[("Content store<br/>S3 + metadata DB")]
+    FE --> PA["Parser<br/>extract text + links"]
+    PA --> CD{"Content seen?<br/>(fingerprint)"}
+    CD -- "new" --> IDX["To indexer<br/>(via queue)"]
+    PA --> NORM["Normalise URLs<br/>filter traps, robots"]
+    NORM --> UD{"URL seen?<br/>(Bloom filter + DB)"}
+    UD -- "new" --> FR`}
+  steps={[
+    { nodes: ["SEED", "FR"], text: "The frontier holds URLs to crawl, ordered by priority and arranged so each host gets polite treatment." },
+    { nodes: ["FE"], text: "Fetchers take URLs whose hosts are due, check cached robots.txt, resolve DNS through a local cache, and fetch with timeouts and size limits." },
+    { nodes: ["CS"], text: "Raw content goes to object storage; metadata (status, headers, fetch time, hash) to a database." },
+    { nodes: ["PA", "CD", "IDX"], text: "The parser extracts text and links. A content fingerprint skips duplicate or near-duplicate pages before indexing." },
+    { nodes: ["NORM", "UD"], text: "Extracted links are normalised, filtered (traps, disallowed paths, unwanted types) and checked against the seen-URL set." },
+    { nodes: ["FR"], text: "New URLs join the frontier with a computed priority; known URLs get re-scheduled based on change rate." },
+  ]}
+/>
+
+## The URL frontier
+
+The frontier is the heart of the design. It must balance **priority** (important pages first) and **politeness** (never hammer one host).
+
+<Diagram
+  caption="A two-level frontier (in the style of Mercator): priority queues feed per-host queues; a heap schedules hosts by next allowed fetch time."
+  chart={`flowchart LR
+    IN["New URLs"] --> PRI["Prioritiser<br/>PageRank, freshness, depth"]
+    PRI --> F1["Front queue: high"]
+    PRI --> F2["Front queue: medium"]
+    PRI --> F3["Front queue: low"]
+    F1 --> ROUTER["Back-queue router<br/>(by host)"]
+    F2 --> ROUTER
+    F3 --> ROUTER
+    ROUTER --> B1["Host queue:<br/>example.com"]
+    ROUTER --> B2["Host queue:<br/>news.site"]
+    B1 --> HEAP["Min-heap by<br/>next-allowed time"]
+    B2 --> HEAP
+    HEAP --> W["Fetcher picks the<br/>host that's due"]`}
+  steps={[
+    { nodes: ["IN", "PRI"], text: "Each URL gets a priority from signals like link-based importance, how often it changes and crawl depth." },
+    { nodes: ["F1", "F2", "F3"], text: "Front queues per priority level; higher queues are drained more often (weighted selection)." },
+    { nodes: ["ROUTER", "B1", "B2"], text: "URLs are routed into back queues, one per host (or per IP), so each host's URLs are crawled sequentially." },
+    { nodes: ["HEAP", "W"], text: "A min-heap keyed by each host's next-allowed fetch time tells fetchers which host is due. After a fetch, the host's next time is pushed back by its crawl delay." },
+  ]}
+/>
+
+Partition the frontier across machines **by host hash** so all of one host's URLs live in one place — politeness then needs no cross-machine coordination ([Consistent hashing](/sd/consistent-hashing/)).
+
+## URL normalisation and dedup
+
+- **Normalise**: lowercase scheme and host, remove default ports and fragments, resolve relative links, sort or strip tracking query parameters, honour `rel=canonical`.
+- **Seen-URL set** at tens of billions: a **Bloom filter** in memory for fast "definitely new" answers, backed by a key-value store of URL hashes for the true check ([Hashing](/dsa/hashing/)).
+- **Content dedup**: exact duplicates by hash (SHA-256 of normalised content); near-duplicates (mirrors, boilerplate changes) with **SimHash** or MinHash fingerprints compared by Hamming distance.
+
+## Fetching
+
+- **DNS** is a hidden bottleneck — run local caching resolvers; resolve asynchronously.
+- Respect `robots.txt` (cache per host, refresh daily) including `Crawl-delay`; identify the crawler with a User-Agent and contact URL.
+- Timeouts, maximum page size, redirect limits, conditional requests (`If-Modified-Since`, ETag) for re-crawls.
+- Async I/O lets each fetcher keep hundreds of connections in flight ([I/O models](/cs/io-models/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a web crawler. What's the core of it?">
+
+The core loop is: take a URL from the frontier, fetch it, store the content, parse out links, normalise and deduplicate them, and add new ones back to the frontier. The frontier is the heart of the design because it balances priority and politeness: URLs are prioritised by importance and change rate into front queues, then routed into per-host back queues, and a heap keyed by each host's next-allowed time tells fetchers which host is due, so we never exceed about one request per second per host and always obey robots.txt. I'd partition the frontier by host hash so politeness needs no coordination. Deduplication happens twice — a Bloom filter backed by a key-value store for seen URLs, and content fingerprints like SimHash to skip near-duplicate pages. Fetchers use async I/O, local DNS caching and strict timeouts, and content goes to object storage for the indexer.
+
+<Fragment slot="deeper">
+
+- **Why partition by host?** All of a host's URLs on one node makes rate limiting local.
+- **Bloom filter false positives?** A few new URLs are skipped; acceptable, or confirm against the store.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["URL frontier", "The prioritised, politeness-aware queue of URLs to crawl."],
+  ["Politeness", "Limiting request rates per host and obeying robots.txt."],
+  ["robots.txt", "A file where sites tell crawlers which paths they may fetch."],
+  ["Bloom filter", "A compact probabilistic set with no false negatives."],
+  ["SimHash", "A fingerprint where similar documents have similar hashes."],
+]} />

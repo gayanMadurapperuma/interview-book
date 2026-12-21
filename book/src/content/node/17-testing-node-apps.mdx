@@ -1,0 +1,124 @@
+---
+title: Testing Node.js applications
+part: Production
+order: 17
+level: core
+summary: The Node-specific side of testing — choosing Vitest, Jest or the built-in node:test runner, structuring an app for testability, testing HTTP servers in-process, controlling timers and the event loop, mocking modules in ESM, testing streams and workers, catching unhandled rejections and leaks, and CI setup.
+---
+
+General testing strategy is covered in the [Testing & Delivery volume](/dlv/testing-strategy/). This chapter focuses on what's specific to Node.js: test runners, ESM mocking, the event loop, and the async pitfalls that make Node test suites flaky.
+
+## Choosing a test runner
+
+| Runner | Strengths | Notes |
+|---|---|---|
+| **Vitest** | fast, native ESM and TypeScript, Jest-compatible API, watch mode | the common default for new TypeScript projects |
+| **Jest** | mature, huge ecosystem | ESM support still needs care; slower start-up |
+| **node:test** (built in) | no dependencies, `node --test`, mocking and coverage built in | lighter feature set; good for libraries and small services |
+
+```ts
+// node:test — zero dependencies
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { slugify } from './slugify.ts';
+
+test('slugify lowercases and hyphenates', () => {
+  assert.equal(slugify('Hello World!'), 'hello-world');
+});
+```
+
+## Structure the app for testability
+
+Separate building the app from starting it, and pass dependencies in:
+
+```ts
+// app.ts — builds the app, no listening, no process-level side effects
+export async function buildApp(deps: { db: Db; clock?: Clock; logger?: Logger }) {
+  const app = Fastify({ logger: deps.logger ?? false });
+  app.register(ordersRoutes, { db: deps.db, clock: deps.clock ?? systemClock });
+  return app;
+}
+
+// server.ts — the only place that reads env, listens and handles signals
+const app = await buildApp({ db: await connect(process.env.DATABASE_URL!) });
+await app.listen({ port: Number(process.env.PORT ?? 3000), host: '0.0.0.0' });
+```
+
+Avoid work at import time (connecting to databases, reading config): it makes every test file slow and order-dependent.
+
+## Testing HTTP servers in-process
+
+`app.inject()` (Fastify) or Supertest (Express) exercises routing, validation, serialisation and error handlers without a network port — fast and parallel-safe. Use a real database in a container for integration tests ([Integration testing](/dlv/integration-testing/)).
+
+## Timers and the event loop
+
+```ts
+import { vi, it, expect } from 'vitest';
+
+it('flushes the batch after 100 ms or 50 items', async () => {
+  vi.useFakeTimers();
+  const sent: string[][] = [];
+  const batcher = createBatcher({ maxItems: 50, maxWaitMs: 100, send: async (b) => { sent.push(b); } });
+  batcher.add('a'); batcher.add('b');
+  await vi.advanceTimersByTimeAsync(100);     // runs timers AND awaits the microtasks they schedule
+  expect(sent).toEqual([['a', 'b']]);
+  vi.useRealTimers();
+});
+```
+
+- Prefer `advanceTimersByTimeAsync` over the sync version when callbacks schedule promises ([Microtasks and tasks](/js/microtasks-and-tasks/)).
+- Never `await sleep(500)` and hope — poll for a condition with a timeout, or control time.
+- Remember `setImmediate` and `process.nextTick` ordering when testing code that defers work ([Event loop phases](/node/event-loop-phases/)).
+
+## Mocking in ESM
+
+ES modules' imports are live bindings that can't simply be reassigned, so mocking needs loader support:
+
+- Vitest's `vi.mock('./mailer.js', () => ({ send: vi.fn() }))` is hoisted and works with ESM.
+- `node:test` offers `mock.module()` (with the experimental module mocks flag in some versions) and `mock.fn()` / `mock.method()`.
+- Prefer **dependency injection** over module mocking for your own code — fewer surprises, no hoisting magic ([Unit testing](/dlv/unit-testing/)).
+- For outbound HTTP, intercept at the network layer: **MSW** or **nock**, or undici's `MockAgent` for `fetch`.
+
+## Streams, workers and child processes
+
+- Test streams by piping known input through and collecting output with `stream/promises` `pipeline` and an array sink; test backpressure by using a slow writable ([Streams and backpressure](/node/streams-and-backpressure/)).
+- Worker threads: test the pure function the worker runs directly; add one integration test that actually spawns the worker.
+- Child processes: wrap the spawn in a small adapter you can fake.
+
+## Catching async mistakes
+
+- Make **unhandled rejections fail the test run** (the default in modern Node and Vitest) — they usually mean a missing `await`.
+- Always `await` or `return` promises in tests; use `expect(...).rejects` for failures.
+- Detect **leaks and hanging handles**: tests that never exit indicate open servers, intervals, sockets or DB pools. Close resources in `afterAll`; `vitest --reporter=hanging-process` or `why-is-node-running` find culprits.
+- Run with `--detect-async-leaks`-style tooling or AsyncLocalStorage-based checks for advanced cases.
+
+## CI setup
+
+- `npm ci` with a cached store; pin the Node version (`.nvmrc` / `engines`) and test on the versions you support.
+- Run unit tests in parallel and integration tests with Testcontainers using the runner's Docker.
+- Collect coverage with V8's built-in coverage (`--coverage`), enforcing thresholds on changed code rather than globally.
+- Fail on lint and type errors before running tests ([CI/CD pipelines](/dlv/ci-cd-pipelines/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What makes Node.js test suites flaky, and how do you avoid it?">
+
+Mostly async mistakes and shared state. Missing awaits let assertions run before the work finishes or let rejections escape, so I make unhandled rejections fail the run and always await or return promises. Real timers and sleeps make tests timing-dependent, so I use fake timers with the async advance APIs, or poll for a condition with a timeout. Work at import time — connecting to databases or reading config — creates order dependence, so I separate building the app from starting it and inject dependencies. Shared databases cause collisions, so each test creates its own data or each worker gets its own schema. And open handles — servers, intervals, pools — make suites hang, so resources are closed in teardown and tools like why-is-node-running help find leaks.
+
+<Fragment slot="deeper">
+
+- **Why is ESM mocking harder?** Imports are live bindings resolved by the loader, so mocks need hoisting or loader hooks.
+- **Vitest vs node:test?** Feature-rich and Jest-compatible versus built in with no dependencies.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["node:test", "Node's built-in test runner."],
+  ["Fake timers", "Test utilities that control setTimeout and the clock."],
+  ["Module mocking", "Replacing an imported module with a test double."],
+  ["Open handle", "A resource such as a socket or timer that keeps the process alive."],
+  ["app.inject", "Fastify's way to send requests to an app without a network port."],
+]} />

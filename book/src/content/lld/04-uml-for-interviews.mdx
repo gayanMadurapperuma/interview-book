@@ -1,0 +1,127 @@
+---
+title: UML for whiteboards
+part: Principles
+order: 4
+level: foundation
+summary: The small subset of UML worth knowing for design discussions and LLD interviews — class diagrams with relationships and multiplicity, sequence diagrams, and state diagrams — drawn quickly and read correctly.
+---
+
+Low-level design interviews and design docs use a small part of UML to communicate structure and behaviour quickly. You don't need the full standard — just enough to draw classes and their relationships, the flow of one use case, and an object's lifecycle, so everyone reads the picture the same way.
+
+## Class diagrams
+
+A box per class: name, then fields, then methods. Visibility: `+` public, `-` private, `#` protected.
+
+<Diagram
+  caption="A class diagram for a small library system showing the main relationship types."
+  chart={`classDiagram
+    class Library {
+      -books: Map
+      +addBook(book) void
+      +checkout(isbn, member) Loan
+    }
+    class Book {
+      +isbn: string
+      +title: string
+    }
+    class Member {
+      +id: string
+      +name: string
+    }
+    class Loan {
+      +dueDate: Date
+      +isOverdue() bool
+    }
+    class Notifier {
+      <<interface>>
+      +notify(member, msg) void
+    }
+    class EmailNotifier
+    Library "1" *-- "many" Book : owns
+    Library o-- Member : registered
+    Loan --> Book
+    Loan --> Member
+    Library ..> Notifier : uses
+    EmailNotifier ..|> Notifier`}
+/>
+
+| Relationship | Arrow | Meaning | Example |
+|---|---|---|---|
+| Association | `A --> B` | A holds a reference to B | Loan → Book |
+| Aggregation | hollow diamond | "has-a"; parts can exist alone | Library ◇ Member |
+| Composition | filled diamond | parts live and die with the whole | Library ◆ Book copies |
+| Inheritance | hollow triangle, solid line | "is-a" | `Admin extends User` |
+| Realisation | hollow triangle, dashed line | implements an interface | EmailNotifier ⇢ Notifier |
+| Dependency | dashed arrow | uses temporarily (parameter, local) | Library ⇢ Notifier |
+
+**Multiplicity** at the ends: `1`, `0..1`, `*` or `many`, `1..*`.
+
+In interviews: start with **nouns** from the requirements as candidate classes, **verbs** as methods, and draw only the relationships that matter. Mark interfaces with `<<interface>>` — interviewers look for programming to interfaces.
+
+## Sequence diagrams
+
+Show how objects collaborate for **one** use case over time: participants across the top, messages as arrows downward.
+
+<Diagram
+  sequence
+  caption="Checking out a book: the controller asks the library, which creates a loan and notifies the member."
+  chart={`sequenceDiagram
+    participant C as Controller
+    participant L as Library
+    participant B as Book
+    participant N as Notifier
+    C->>L: checkout(isbn, memberId)
+    L->>B: isAvailable()
+    B-->>L: true
+    L->>L: create Loan(due = now + 14d)
+    L->>N: notify(member, "due in 14 days")
+    L-->>C: Loan`}
+  notes={[
+    "The controller passes the request to the domain object; it holds no rules itself.",
+    "The library checks availability with the book.",
+    "The book answers.",
+    "The library creates the loan — a self-call is drawn as an arrow back to itself.",
+    "It notifies the member through the Notifier interface.",
+    "The loan is returned to the controller. Solid arrows are calls; dashed arrows are returns.",
+  ]}
+/>
+
+Use one when the interviewer asks "walk me through what happens when…" — it exposes missing responsibilities quickly.
+
+## State diagrams
+
+For objects with a lifecycle (orders, elevators, payments), list the states and the events that move between them.
+
+<Diagram
+  caption="An order's lifecycle. Invalid transitions (shipping a cancelled order) are simply absent."
+  chart={`stateDiagram-v2
+    [*] --> Created
+    Created --> Paid : payment succeeded
+    Created --> Cancelled : cancel / timeout
+    Paid --> Shipped : dispatch
+    Paid --> Refunded : cancel
+    Shipped --> Delivered : delivered
+    Delivered --> [*]
+    Cancelled --> [*]
+    Refunded --> [*]`}
+/>
+
+A state diagram maps directly onto the [State pattern](/lld/behavioral-patterns/) or a transition table in code — and makes "what happens if X arrives in state Y?" questions easy to answer.
+
+## Drawing quickly
+
+- Draw boxes with only the **important** fields and methods; add detail when asked.
+- Write relationships with plain words if you forget the arrow ("owns 1..*").
+- Keep one diagram per question: structure (class), behaviour (sequence), lifecycle (state).
+- Narrate as you draw: "A Floor has many Spots; each Spot has a type and maybe a Vehicle."
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Class diagram", "Static structure: classes, attributes, methods and relationships."],
+  ["Composition (UML)", "A whole-part relationship where parts can't exist without the whole."],
+  ["Aggregation", "A whole-part relationship where parts can exist independently."],
+  ["Sequence diagram", "Messages between objects over time for one scenario."],
+  ["State diagram", "States of an object and the events that transition between them."],
+  ["Multiplicity", "How many instances participate in a relationship (1, 0..1, *)."],
+]} />

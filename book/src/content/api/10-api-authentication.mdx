@@ -1,0 +1,113 @@
+---
+title: Authenticating APIs
+part: API operations
+order: 10
+level: core
+summary: The main ways to authenticate API callers and when to use each — API keys, OAuth 2.0 access tokens and the client credentials flow, JWT validation, mutual TLS, request signing like AWS SigV4 — plus scopes, key management, rotation and common mistakes.
+---
+
+Every API needs to know **who is calling** (authentication) and **what they may do** (authorization). The right mechanism depends on who the caller is: a user in a browser, a mobile app, a partner's backend, or one of your own services. This chapter compares the options from the API designer's point of view; the protocols themselves are covered in [OAuth and OIDC](/sec/oauth-oidc/) and [JWT and sessions](/sec/jwt-and-sessions/).
+
+## Choosing a mechanism
+
+| Caller | Typical mechanism | Notes |
+|---|---|---|
+| Your own web app's users | session cookie (same site) or OAuth/OIDC tokens via a BFF | cookies with `HttpOnly`, `Secure`, `SameSite`; CSRF protection |
+| Mobile and SPA clients | OAuth 2.0 authorisation code + PKCE → short-lived access tokens | refresh tokens with rotation |
+| Third-party apps acting for users | OAuth 2.0 authorisation code with scopes and consent | the classic "Sign in with / Connect to" flow |
+| Partner backends (machine to machine) | API keys, or OAuth client credentials | client credentials give short-lived, scoped tokens |
+| Your own services | workload identity: mTLS, signed service tokens, cloud IAM | no shared static secrets ([Zero trust](/sec/zero-trust/)) |
+| High-integrity requests | request signing (HMAC, AWS SigV4) | integrity of the whole request, replay protection |
+
+## API keys
+
+Simple: a random secret sent in a header (`Authorization: Bearer sk_live_...` or `X-API-Key`).
+
+- Generate with high entropy; give them a recognisable **prefix** (`sk_live_`, `pk_test_`) so leaked keys are detectable by secret scanners.
+- **Store only a hash** server-side (like passwords, but a fast hash such as SHA-256 is fine for high-entropy keys); show the key once at creation.
+- Support **multiple keys per account** for rotation, with names, scopes, last-used timestamps and expiry.
+- Keys identify the **application/account**, not a user; they're long-lived, so scope them narrowly and monitor usage.
+
+## OAuth 2.0 client credentials
+
+For machine-to-machine access with short-lived tokens:
+
+<Diagram
+  sequence
+  caption="Client credentials: the client exchanges its credentials for a short-lived, scoped access token, then calls the API with it."
+  chart={`sequenceDiagram
+    participant C as Partner backend
+    participant AS as Authorization server
+    participant API as Resource API
+    C->>AS: POST /token (client_id, client_secret or private-key JWT, scope=orders:read)
+    AS-->>C: access_token (JWT, expires in 15 min)
+    C->>API: GET /orders (Authorization: Bearer token)
+    API-->>C: 200 orders`}
+  notes={[
+    "The client authenticates to the authorization server — ideally with a signed JWT assertion or mTLS rather than a shared secret — and requests scopes.",
+    "The server issues a short-lived access token carrying the client identity and granted scopes.",
+    "The client calls the API with the token as a bearer credential.",
+    "The API validates the token locally and checks the scope before responding.",
+  ]}
+/>
+
+Compared with API keys, a leaked access token expires quickly, and scopes are explicit. The long-lived credential is only sent to the authorization server.
+
+## Validating JWT access tokens
+
+```ts
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+const JWKS = createRemoteJWKSet(new URL('https://auth.example.com/.well-known/jwks.json'));
+
+export async function authenticate(header?: string) {
+  const token = header?.replace(/^Bearer /, '');
+  if (!token) throw new Unauthorized();
+  const { payload } = await jwtVerify(token, JWKS, {
+    issuer: 'https://auth.example.com/',
+    audience: 'orders-api',          // reject tokens minted for other APIs
+    algorithms: ['RS256', 'ES256'],  // never accept 'none' or unexpected algorithms
+  });
+  return { subject: payload.sub!, scopes: String(payload.scope ?? '').split(' ') };
+}
+```
+
+Check **signature, issuer, audience, expiry** and allowed algorithms; cache the JWKS (with key rotation support). Then authorise: scope checks, plus object-level checks (does this subject own order 42?) — most API breaches are broken object-level authorization, not broken authentication ([Authorization](/sec/authorization/)).
+
+## Mutual TLS and request signing
+
+- **mTLS**: the client presents a certificate during the TLS handshake — strong, used for B2B and service-to-service; certificate-bound tokens combine it with OAuth ([TLS and certificates](/cs/tls-and-certificates/)).
+- **Request signing** (AWS SigV4, HMAC schemes): the client signs method, path, headers, body hash and timestamp; the server recomputes. Protects integrity and limits replay even if TLS terminates at an intermediary.
+
+## Common mistakes
+
+- Credentials in **URLs** (query strings end up in logs and browser history).
+- Long-lived tokens with broad scopes; no rotation story.
+- Validating JWTs without checking **audience** — a token for one API accepted by another.
+- Treating authentication as authorization: a valid token doesn't mean access to every object.
+- Returning different errors for "user doesn't exist" vs "wrong key" (enumeration); verbose auth errors.
+- No rate limits on token and login endpoints ([Rate limiting](/sd/api-design-rate-limiting/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you authenticate partners calling your API?">
+
+For partner backends I'd offer OAuth 2.0 client credentials: the partner authenticates to our authorization server — ideally with a private-key JWT or mutual TLS rather than a shared secret — and receives a short-lived access token with explicit scopes like orders:read, which it sends as a bearer token. Our API validates it locally against the published keys, checking signature, issuer, audience, expiry and algorithm, then enforces scopes and object-level authorization, such as the partner only seeing its own orders. If simplicity matters more, API keys are fine: high-entropy, prefixed so leaks are detectable, stored hashed, scoped, rotatable with multiple active keys, and monitored. Either way, credentials never go in URLs, token endpoints are rate-limited, and every call is logged with the client identity.
+
+<Fragment slot="deeper">
+
+- **Why check the audience?** So a token issued for another API can't be replayed against yours.
+- **API keys vs client credentials?** Long-lived secret per call versus short-lived scoped tokens.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["API key", "A long-lived secret identifying an application or account."],
+  ["Client credentials flow", "OAuth flow where a machine client exchanges credentials for an access token."],
+  ["Bearer token", "A token that grants access to whoever presents it."],
+  ["Audience", "The intended recipient API of a token."],
+  ["Request signing", "Signing the request contents so the server can verify integrity and origin."],
+]} />

@@ -1,0 +1,82 @@
+---
+title: Resume, LinkedIn and portfolio
+part: Career
+order: 10
+level: foundation
+summary: Writing a backend engineer's resume that survives screening — structure, impact-driven bullets with the XYZ formula, tailoring for roles, applicant tracking systems, LinkedIn, GitHub and writing as a portfolio, referrals, and common mistakes.
+---
+
+A resume has one job: **get you the interview**. Recruiters skim it in under a minute, often after keyword filtering by an applicant tracking system (ATS). Everything should make your scope and impact obvious at a glance — and give interviewers good things to ask about.
+
+## Structure
+
+1. **Header**: name, location (city/country, remote preference), email, LinkedIn, GitHub/portfolio.
+2. **Summary** (optional, 2 lines): "Backend engineer, 6 years, Node.js and AWS; built payments and event-driven systems at scale."
+3. **Experience** (reverse chronological): company, title, dates; 3–6 bullets per recent role, fewer for older ones.
+4. **Skills**: grouped — Languages, Backend, Data, Cloud/Infra, Practices. Only what you'd be comfortable being questioned on.
+5. **Education, certifications**, selected **projects/open source/writing** if relevant.
+
+One page for under ~8 years of experience; two pages maximum otherwise. Plain, single-column layout — ATS parsers struggle with tables, columns and graphics.
+
+## Impact-driven bullets
+
+Use the **XYZ** formula: *Accomplished X, as measured by Y, by doing Z.*
+
+| Weak | Strong |
+|---|---|
+| Worked on the payments service | Cut payment failures from 2.1% to 0.4% by adding idempotent retries and a reconciliation job for the Node.js payments service |
+| Responsible for AWS infrastructure | Reduced monthly AWS spend by ~28% ($40k) by rightsizing ECS services and adding S3 lifecycle policies |
+| Built APIs | Designed and shipped the order API (REST, 3k RPS peak) used by web, mobile and 4 partner integrations |
+| Mentored juniors | Mentored 3 engineers; two promoted within 12 months; wrote the team's onboarding guide (time to first PR: 2 weeks → 4 days) |
+
+Lead with strong verbs (designed, led, reduced, migrated, automated), include scale (users, RPS, data volume, team size), and make **your** role explicit.
+
+<Diagram
+  caption="Turning a task into an impact bullet."
+  chart={`flowchart LR
+    T["Task<br/>'worked on search'"] --> W["What changed?<br/>p95 2s → 300ms"]
+    W --> H["How?<br/>OpenSearch, caching,<br/>query redesign"]
+    H --> S["So what?<br/>search conversion +9%"]
+    S --> B["Bullet: Improved search<br/>conversion 9% by cutting p95<br/>latency 2s → 300ms with …"]`}
+/>
+
+## Tailoring
+
+- Mirror the job description's language where it's true for you (if they say "event-driven architecture" and you built Kafka pipelines, say both).
+- Reorder bullets so the most relevant experience comes first.
+- Keep a long "master resume" and cut a targeted version per role family (backend, platform, AI engineering).
+
+## LinkedIn
+
+- Headline with role and specialities ("Senior Backend Engineer · Node.js · AWS · Distributed systems"), not just a title.
+- About section: a short narrative of what you build and care about.
+- Experience matching the resume; skills for search; "open to work" visible to recruiters only if you prefer.
+- Recruiters search by keywords and location — make sure the obvious ones are present.
+
+## Portfolio: GitHub and writing
+
+- A few **substantive** projects beat many tutorials: a service with tests, CI, a README explaining design decisions, and a deployment.
+- Open-source contributions (even docs and bug fixes) show collaboration in public.
+- **Writing** — blog posts, internal-style design docs, talks — signals senior communication skills and makes you findable.
+
+## Referrals and applications
+
+Referrals substantially improve the chance of an interview at most companies. Ask former colleagues and your network with a short note: the role link, why you're a fit in two lines, and your resume. Apply directly too; track applications in a simple spreadsheet (company, role, date, stage, contacts).
+
+## Common mistakes
+
+- Listing responsibilities instead of outcomes.
+- Skill lists with every technology ever touched — each one is fair game for questions.
+- Typos and inconsistent formatting.
+- Unexplained jargon or internal project names ("Built Falcon v2").
+- Inflating titles or impact — references and interviewers check.
+- Photos, age, or personal details that invite bias (norms vary by country; follow local practice).
+
+## Key terms
+
+<KeyTerms terms={[
+  ["ATS", "Applicant tracking system; software that parses and filters resumes."],
+  ["XYZ bullet", "Accomplished X, as measured by Y, by doing Z."],
+  ["Tailoring", "Adjusting a resume's emphasis and language to a specific role."],
+  ["Referral", "An employee recommending you for a role."],
+]} />

@@ -1,0 +1,118 @@
+---
+title: Concurrency, parallelism and race conditions
+part: Concurrency
+order: 7
+level: core
+summary: The difference between concurrency and parallelism, what makes shared mutable state dangerous, data races versus race conditions, critical sections and atomicity, Amdahl's law, and where races appear in single-threaded Node.js and distributed systems.
+---
+
+**Concurrency** is dealing with many things at once; **parallelism** is doing many things at once. A single-core machine can be concurrent (interleaving tasks) without being parallel. Both create the same class of bug: when tasks interleave over **shared mutable state**, the result depends on timing.
+
+<Analogy>
+  One cook juggling three dishes on one stove is concurrency — switching between them. Three cooks each making a dish on their own stove is parallelism. Trouble starts when two cooks reach for the same pan.
+</Analogy>
+
+## Concurrency vs parallelism
+
+<Diagram
+  caption="Concurrency interleaves tasks over time; parallelism runs them at the same instant on different cores."
+  chart={`flowchart TB
+    subgraph CONC["Concurrent, one core"]
+      direction LR
+      a1["A"] --> b1["B"] --> a2["A"] --> c1["C"] --> b2["B"]
+    end
+    subgraph PAR["Parallel, three cores"]
+      direction LR
+      p1["Core 1: A A A"]
+      p2["Core 2: B B B"]
+      p3["Core 3: C C C"]
+    end
+    CONC ~~~ PAR`}
+/>
+
+- Node's event loop is **concurrent** (many requests in progress, interleaved at `await` points) but runs JavaScript on one thread — not parallel.
+- Worker threads, multiple processes and multi-core languages add **parallelism**.
+
+## Why shared mutable state is dangerous
+
+Even `count++` is three steps: read, add, write. Two threads interleaving those steps lose updates:
+
+<Diagram
+  sequence
+  caption="A lost update: both threads read 5, both write 6. One increment vanishes."
+  chart={`sequenceDiagram
+    participant T1 as Thread 1
+    participant M as Memory (count = 5)
+    participant T2 as Thread 2
+    T1->>M: read count
+    M-->>T1: 5
+    T2->>M: read count
+    M-->>T2: 5
+    T1->>M: write 6
+    T2->>M: write 6`}
+  notes={[
+    "Thread 1 starts count++ by reading the value.",
+    "It sees 5.",
+    "Before Thread 1 writes, Thread 2 reads too.",
+    "It also sees 5.",
+    "Thread 1 writes 6.",
+    "Thread 2 writes 6. Two increments, but the count only went up by one.",
+  ]}
+/>
+
+## Data races vs race conditions
+
+- A **data race**: two threads access the same memory concurrently, at least one writes, with no synchronisation. In C/C++ it's undefined behaviour; in Java and Go it produces surprising values.
+- A **race condition**: correctness depends on timing — a broader idea that includes check-then-act logic even when each individual access is safe (e.g. two requests both check a seat is free, then both book it).
+
+You can have race conditions without data races — Node.js has no data races in JavaScript (one thread), but plenty of race conditions across `await`s and across instances (see [Designing for concurrency](/lld/concurrency-in-design/)).
+
+## Critical sections and atomicity
+
+A **critical section** is code that must not be interleaved with other code touching the same state. Ways to protect it:
+
+1. **Mutual exclusion** — locks ([Locks and synchronization](/cs/locks-and-synchronization/)).
+2. **Atomic operations** — hardware instructions like compare-and-swap ([Memory models and atomics](/cs/memory-models-and-atomics/)).
+3. **Avoid sharing** — immutable data, message passing, single ownership (actors) ([Concurrency models](/cs/concurrency-models/)).
+4. **Push it down** — let a database do it atomically (conditional updates, transactions, unique constraints).
+
+The best fix is usually the last two: shared mutable state is the problem, so share less.
+
+## Amdahl's law: limits of parallelism
+
+If a fraction *p* of a task can run in parallel, the maximum speedup on *n* cores is `1 / ((1 − p) + p/n)`. With 90% parallel work, even infinite cores give at most 10×. Serial parts — locks, coordination, a single database — dominate as you scale. **Gunther's universal scalability law** adds coordination costs, which can make throughput *decrease* past a point. See [Scalability and statelessness](/sd/scalability-statelessness/).
+
+## Where races appear in backends
+
+| Place | Example | Typical fix |
+|---|---|---|
+| Within one Node process | two async requests read-modify-write a cache entry | single synchronous update, per-key mutex |
+| Across instances | two pods both run the "daily report" cron | distributed lock with lease, or a scheduler with exactly one leader |
+| Database | lost update on `balance = balance - x` computed in app | `update … set balance = balance - $1 where balance >= $1`, transactions, versions |
+| Caches | stale value written after invalidation | delete-after-write ordering, versioned keys |
+| Message consumers | redelivered message processed twice | idempotency keys |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's the difference between concurrency and parallelism, and why does it matter for bugs?">
+
+Concurrency is structuring a program to make progress on several tasks over the same period, interleaving them; parallelism is actually executing multiple tasks at the same instant on different cores. Node's event loop is concurrent but not parallel — many requests are in flight, interleaving at awaits, while JavaScript runs on one thread. Both create race conditions when tasks share mutable state: a read-modify-write split by an await or by another thread can lose updates. Parallelism adds true data races at the memory level. The fixes are to make critical sections atomic — locks, atomic instructions, or database-level atomic operations — or better, to avoid shared mutable state with immutability, message passing or single ownership.
+
+<Fragment slot="deeper">
+
+- **Can single-threaded code have race conditions?** Yes — logical races across async boundaries and across processes.
+- **Amdahl's law?** Speedup is limited by the serial fraction of the work.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Concurrency", "Making progress on multiple tasks by interleaving them."],
+  ["Parallelism", "Executing multiple tasks simultaneously on different cores."],
+  ["Data race", "Unsynchronised concurrent access to memory with at least one write."],
+  ["Race condition", "Correctness depends on the timing of concurrent events."],
+  ["Critical section", "Code that must run without interference on shared state."],
+  ["Amdahl's law", "The serial fraction of work limits parallel speedup."],
+]} />

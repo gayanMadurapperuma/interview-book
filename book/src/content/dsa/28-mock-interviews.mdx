@@ -1,0 +1,155 @@
+---
+title: Mock interviews, worked end to end
+part: Interview practice
+order: 28
+level: advanced
+summary: Three coding interviews played out with the six-step method — a hashing warm-up, a sliding-window medium with follow-ups, and a graph problem with a twist — showing what to say, where candidates lose points, and how follow-up questions escalate.
+---
+
+Reading solutions isn't the same as performing them. These three sessions show the six steps from [How to solve a coding problem](/dsa/solving-coding-problems/) as a conversation, including the follow-ups interviewers use to probe depth.
+
+## Mock 1 (warm-up, 15 minutes): Group Anagrams
+
+**Interviewer**: Given a list of words, group the anagrams together.
+
+**1. Clarify** — "Are words lowercase English letters only? Can the list be empty? Does the order of groups or words matter?" → lowercase, possibly empty, any order.
+
+**2. Examples** — `["eat","tea","tan","ate","nat","bat"]` → `[[eat,tea,ate],[tan,nat],[bat]]`. Edge: `[""]` → `[[""]]`.
+
+**3. Brute force** — "Compare every pair by sorting both: O(n² · k log k). Too slow for large n."
+
+**4. Optimise** — "Anagrams share a canonical form. If I map each word to its sorted letters, all anagrams get the same key, so a hash map from key to list groups them in one pass: O(n · k log k). With letter counts as the key, O(n · k)."
+
+**5. Code**
+
+```ts
+function groupAnagrams(words: string[]): string[][] {
+  const groups = new Map<string, string[]>();
+  for (const w of words) {
+    const counts = new Array(26).fill(0);
+    for (const c of w) counts[c.charCodeAt(0) - 97]++;
+    const key = counts.join('#');                     // '#' avoids ambiguity like 1,11 vs 11,1
+    const g = groups.get(key);
+    if (g) g.push(w); else groups.set(key, [w]);
+  }
+  return [...groups.values()];
+}
+```
+
+**6. Test** — trace "eat" and "tea" to the same key; empty string → key of 26 zeros; one word → one group.
+
+**Where candidates lose points**: joining counts without a separator (`"111"` is ambiguous), not stating complexity, forgetting the empty-string case.
+
+## Mock 2 (medium, 35 minutes): Longest Repeating Character Replacement
+
+**Interviewer**: Given a string of uppercase letters and an integer k, you may replace at most k characters. Return the length of the longest substring of one repeated letter you can get.
+
+**Clarify** — "Uppercase only, k ≥ 0, length up to 10⁵?" → yes.
+
+**Brute force** — "For every substring, it's valid if length minus its most frequent letter count ≤ k. O(n²) substrings × 26: too slow at 10⁵."
+
+**Optimise** — "Contiguous substring plus a condition — sliding window. Keep letter counts in the window and the max frequency seen. While `windowLength − maxFreq > k`, shrink from the left."
+
+<Diagram
+  caption="The candidate's reasoning path: from brute force to a sliding window, then a subtle optimisation the interviewer asks about."
+  chart={`flowchart LR
+    B["Brute force<br/>all substrings O(26·n²)"] --> W["Sliding window<br/>valid if len − maxFreq ≤ k"]
+    W --> M["maxFreq never decreased<br/>still correct, O(n)"]
+    M --> F["Follow-up: lowercase + digits?<br/>map instead of array"]`}
+  steps={[
+    { nodes: ["B"], text: "State the brute force and its cost to set a baseline — interviewers want to hear it, even briefly." },
+    { nodes: ["W"], text: "Spot the pattern from the cue 'longest substring' and the validity condition: the replacements needed are the window length minus the count of its most common letter." },
+    { nodes: ["M"], text: "The interviewer asks why maxFreq isn't recomputed when shrinking. Answer: the result only grows when a larger maxFreq appears, so a stale (too high) value never produces a wrong larger answer." },
+    { nodes: ["F"], text: "Follow-ups test flexibility: a different alphabet, a stream, or returning the substring itself." },
+  ]}
+/>
+
+```ts
+function characterReplacement(s: string, k: number): number {
+  const count = new Array(26).fill(0);
+  let left = 0, maxFreq = 0, best = 0;
+  for (let right = 0; right < s.length; right++) {
+    maxFreq = Math.max(maxFreq, ++count[s.charCodeAt(right) - 65]);
+    while (right - left + 1 - maxFreq > k) count[s.charCodeAt(left++) - 65]--;
+    best = Math.max(best, right - left + 1);
+  }
+  return best;
+}
+```
+
+**Test** — `"AABABBA", k = 1` → 4 ("AABA" → "AAAA" or "ABBB"). Edge: k ≥ length → whole string; single character → 1.
+
+**Follow-ups**
+- *"Why don't you decrease maxFreq when shrinking?"* — see the diagram; the window never shrinks below the best valid size found.
+- *"What if the alphabet is Unicode?"* — a `Map` for counts; complexity unchanged.
+- *"Return the substring, not the length."* — record `left` when `best` improves.
+
+## Mock 3 (hard-ish, 40 minutes): Shortest Path in a Grid with Obstacle Elimination
+
+**Interviewer**: An m × n grid of 0 (empty) and 1 (wall). Move in four directions. You may remove at most k walls. Return the minimum steps from top-left to bottom-right, or −1.
+
+**Clarify** — "m, n ≤ 40, k ≤ m·n? Start and end are empty?" → yes.
+
+**Approach** — "Unweighted shortest path → BFS. But position alone isn't enough state: reaching a cell with more removals left is better. So the BFS state is (row, col, removals left). Visit each state once."
+
+**Optimisation they want to hear** — "If k ≥ m + n − 2, I can walk straight through anything: return m + n − 2 immediately. And instead of a 3D visited array, track the best removals-left seen per cell; skip a state if we've been there with at least as many."
+
+```ts
+function shortestPath(grid: number[][], k: number): number {
+  const R = grid.length, C = grid[0].length;
+  if (k >= R + C - 2) return R + C - 2;
+  const best = Array.from({ length: R }, () => new Array(C).fill(-1));   // most removals left seen
+  let frontier: [number, number, number][] = [[0, 0, k]]; best[0][0] = k;
+  for (let steps = 0; frontier.length; steps++) {
+    const next: [number, number, number][] = [];
+    for (const [r, c, left] of frontier) {
+      if (r === R - 1 && c === C - 1) return steps;
+      for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr >= R || nc < 0 || nc >= C) continue;
+        const nl = left - grid[nr][nc];
+        if (nl < 0 || nl <= best[nr][nc]) continue;
+        best[nr][nc] = nl; next.push([nr, nc, nl]);
+      }
+    }
+    frontier = next;
+  }
+  return -1;
+}
+```
+
+**Complexity** — O(m · n · k) states, each with 4 edges.
+
+**Where candidates lose points**: using plain BFS with position-only visited (wrongly blocks better paths), DFS (no shortest-path guarantee), not explaining the state.
+
+## After the interview: self-review
+
+| Question | Why |
+|---|---|
+| Did I clarify before coding? | most early mistakes are misunderstandings |
+| Did I say the brute force and its complexity? | shows a baseline and the problem-solving path |
+| Did I explain *why* the optimisation works? | correctness arguments separate senior candidates |
+| Did I test without being asked, including edges? | verification is scored |
+| Did I handle follow-ups by adapting, not restarting? | shows understanding over memorisation |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="You've finished coding. What do you do before saying you're done?">
+
+I test it myself. First I trace the example we agreed through the code line by line, tracking the key variables, to confirm it produces the expected output. Then I run through the edge cases from the start — empty input, a single element, all equal values, the largest sizes — and check for off-by-one errors at boundaries and any null or undefined access. If I find a bug I explain it and fix it. Finally I restate the time and space complexity and mention any trade-offs or follow-ups, like how I'd handle a stream or much larger input.
+
+<Fragment slot="deeper">
+
+- **Should you run code?** If the environment allows it, yes — but trace first; interviewers value reasoning.
+- **Out of time?** Explain what's left and how you'd finish it.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Follow-up question", "A variation the interviewer adds to test depth and flexibility."],
+  ["State space", "The set of (position, extra information) combinations a search explores."],
+  ["Self-review", "Checking your own interview performance against the scoring rubric."],
+]} />

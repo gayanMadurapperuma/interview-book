@@ -1,0 +1,126 @@
+---
+title: End-to-end, load and resilience testing
+part: Testing
+order: 5
+level: core
+summary: The top of the testing stack — choosing and writing a small set of end-to-end tests, Playwright for API and UI journeys, test environments and data, load testing with k6 (load, stress, soak, spike), reading results against SLOs, and chaos and resilience testing.
+---
+
+Some things can only be tested with the system running as a whole: a user journey across services, behaviour under 10× traffic, recovery when a dependency dies. These tests are expensive, so the skill is choosing **few, high-value** scenarios and running them in the right place.
+
+## End-to-end tests
+
+**Pick the critical journeys** — the ones that lose money or trust if broken: sign up and log in, search → add to cart → checkout, create and share a document. Aim for tens of tests, not hundreds.
+
+```ts
+// Playwright API test across deployed services (staging)
+import { test, expect } from '@playwright/test';
+
+test('checkout journey', async ({ request }) => {
+  const user = await request.post('/test-support/users', { data: { plan: 'free' } });
+  const token = (await user.json()).token;
+  const auth = { Authorization: `Bearer ${token}` };
+
+  const cart = await request.post('/cart/items', { headers: auth, data: { sku: 'E2E-SKU', qty: 1 } });
+  expect(cart.ok()).toBeTruthy();
+
+  const order = await request.post('/checkout', { headers: auth, data: { paymentMethod: 'pm_card_visa' } });
+  expect(order.status()).toBe(201);
+  await expect.poll(async () => (await (await request.get(`/orders/${(await order.json()).id}`, { headers: auth })).json()).status)
+    .toBe('confirmed');
+});
+```
+
+Practices:
+
+- **Own your test data**: create it via APIs or test-support endpoints per run; never depend on shared fixtures someone may change.
+- **Poll for eventual outcomes** (`expect.poll`) rather than sleeping.
+- Use stable selectors for UI tests (`getByRole`, `data-testid`), and Playwright's auto-waiting.
+- Capture traces, screenshots and logs on failure; propagate a test run ID through headers for log search.
+- Run on deploy to staging and as **synthetic monitoring** in production for the most critical paths.
+
+## Test environments
+
+| Environment | Use | Trade-offs |
+|---|---|---|
+| Local (docker compose) | dev loop, integration tests | not production-like at scale |
+| Ephemeral preview per PR | review and E2E on real infra | cost; needs IaC and seeded data |
+| Shared staging | integration across teams, release checks | drift from production, contention |
+| Production (safely) | synthetics, canaries, feature flags, dark launches | must not harm real users or data |
+
+Many teams shift confidence to **production-safe techniques** — canaries and flags — rather than ever-more-elaborate staging ([Release strategies](/dlv/release-strategies/)).
+
+## Load and performance testing
+
+<Diagram
+  caption="Load test shapes answer different questions. Run them against a production-like environment with realistic data."
+  chart={`flowchart LR
+    L["Load<br/>expected peak traffic<br/>are SLOs met?"] --> S["Stress<br/>ramp past peak<br/>where and how does it break?"]
+    S --> SP["Spike<br/>sudden 10× burst<br/>does autoscaling cope?"]
+    SP --> SK["Soak<br/>hours at normal load<br/>leaks, slow degradation?"]`}
+  steps={[
+    { nodes: ["L"], text: "Load test: expected peak — verify latency percentiles and error rates against your SLOs." },
+    { nodes: ["S"], text: "Stress test: keep increasing until something breaks, to find the bottleneck and see whether failure is graceful." },
+    { nodes: ["SP"], text: "Spike test: sudden bursts check autoscaling lag, queue behaviour and cold starts." },
+    { nodes: ["SK"], text: "Soak test: long runs reveal memory leaks, connection leaks, growing queues and disk filling." },
+  ]}
+/>
+
+```js
+// k6 script: ramp to 500 virtual users, fail if SLO thresholds are breached
+import http from 'k6/http';
+import { check, sleep } from 'k6';
+
+export const options = {
+  stages: [{ duration: '2m', target: 100 }, { duration: '5m', target: 500 }, { duration: '2m', target: 0 }],
+  thresholds: { http_req_duration: ['p(95)<300', 'p(99)<800'], http_req_failed: ['rate<0.01'] },
+};
+
+export default function () {
+  const res = http.get(`${__ENV.BASE_URL}/products?category=shoes`);
+  check(res, { 'status 200': (r) => r.status === 200 });
+  sleep(1);
+}
+```
+
+Reading results:
+
+- Look at **percentiles** (p95, p99), not averages, and at error rates alongside latency.
+- Find the **knee**: where latency starts rising sharply with load — that's practical capacity ([Queueing theory](/sd/queueing-theory/)).
+- Correlate with resource metrics: CPU, event loop lag, DB connections, pool wait time, GC.
+- Beware **coordinated omission**: closed-loop tools wait for slow responses and under-report latency; use arrival-rate (open model) executors for realistic traffic.
+- Tools: k6, Gatling, Locust, Artillery, autocannon for quick Node benchmarks.
+
+## Chaos and resilience testing
+
+Verify the system degrades gracefully when things fail:
+
+- Kill instances or pods; add latency or errors to a dependency; fill a disk; block a zone.
+- Start in staging, then run **game days** in production with a clear hypothesis, blast-radius limits and an abort plan.
+- Tools: AWS Fault Injection Service, Chaos Mesh / Litmus for Kubernetes, Toxiproxy for network faults in tests.
+- Check timeouts, retries with backoff, circuit breakers, fallbacks and alerts actually work ([Resilience patterns](/sd/resilience-patterns/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you load test a new service before launch?">
+
+I'd start from the expected traffic and SLOs — say peak requests per second and a p99 latency target — and build a realistic workload: a mix of endpoints matching production proportions, realistic payloads and a production-sized dataset, run against an environment configured like production. I'd use an arrival-rate tool like k6 to avoid coordinated omission, and run a load test at expected peak with thresholds on p95, p99 and error rate, a stress test ramping beyond peak to find the breaking point and see whether failure is graceful, a spike test for autoscaling behaviour, and a soak test for leaks. While it runs I'd watch CPU, event loop lag, database connections and pool waits to identify the bottleneck, fix it, and repeat — and turn the key scenario into a regular regression check.
+
+<Fragment slot="deeper">
+
+- **What's coordinated omission?** Load tools that wait on slow responses send fewer requests and under-report latency.
+- **How many E2E tests?** Tens, covering critical journeys; edge cases belong lower in the pyramid.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["End-to-end test", "A test exercising a full user journey through the deployed system."],
+  ["Synthetic monitoring", "Running scripted journeys against production continuously."],
+  ["Stress test", "Increasing load until the system fails, to find limits."],
+  ["Soak test", "Running sustained load for hours to find leaks and degradation."],
+  ["Coordinated omission", "Latency under-reporting when load generators wait for slow responses."],
+  ["Game day", "A planned exercise injecting failures to test resilience and response."],
+]} />

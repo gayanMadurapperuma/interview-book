@@ -1,0 +1,90 @@
+---
+title: "Typeahead: deep dives and scale"
+part: Typeahead
+order: 30
+level: core
+summary: Deep dives on autocomplete — sharding the trie by prefix and handling hot prefixes, real-time trending updates, personalisation, fuzzy matching and multiple languages, safety filtering, and what interviewers expect at each level.
+---
+
+With the core from [Typeahead: requirements and design](/sdi/typeahead-design/), these are the common follow-ups.
+
+## Deep dive 1: sharding
+
+The full trie may not fit comfortably on one node, and one node can't serve 500k requests per second.
+
+- **Replicate first**: if the structure fits in memory (tens of GB), full replicas behind a load balancer are simplest — scale reads by adding replicas.
+- **Shard by prefix** when it doesn't fit: route by the first one or two characters. Naive alphabetical ranges are skewed (far more queries start with "s" than "x"), so assign ranges by **measured traffic and size**, or hash the first few characters ([Consistent hashing](/sd/consistent-hashing/)).
+- A **routing table** maps prefix ranges to shards; each shard is replicated.
+- **Hot prefixes** (single letters, a trending name) are best handled by caching at the CDN and service layers rather than by the shard.
+
+## Deep dive 2: real-time trending
+
+Daily rebuilds miss breaking news. Add a fast path:
+
+- A streaming job (Flink, Kafka Streams) counts queries in sliding windows (5–15 minutes) and detects **spikes** relative to the baseline.
+- Trending queries are merged into suggestions at serving time: the service combines the static top-k with a small, frequently updated trending list for the prefix.
+- Apply stricter safety review to trending candidates (they're where abuse and misinformation appear first).
+
+See [Ad-click aggregator](/sdi/ad-click-requirements/) for the stream-aggregation pattern.
+
+## Deep dive 3: personalisation
+
+- Blend global suggestions with the user's **own recent searches** (stored per user, small) and context (location, language, device).
+- Do the blending in the suggest service: fetch global top-k for the prefix plus the user's matching history, re-rank, and return.
+- Personalised responses can't be shared at the CDN — cache the global part, merge on the client or in the service.
+- Respect privacy settings; let users delete history.
+
+## Deep dive 4: fuzzy matching and languages
+
+- **Typos**: allow edit distance 1–2 using a spelling-correction step (candidate corrections from a dictionary) or FST-based fuzzy search in a search engine.
+- **Normalisation**: case folding, accent removal (with care), Unicode normalisation ([Data encoding and serialization](/cs/data-encoding-and-serialization/)).
+- **Languages without spaces** (Chinese, Japanese) or with input methods: suggest on partial syllables or pinyin; segment queries.
+- **Infix matching** ("york" → "new york") needs additional indexes on word starts.
+
+## Deep dive 5: safety and quality
+
+- Blocklists and classifiers for offensive, hateful or sexual content; extra care with people's names (defamatory completions).
+- Remove personal data patterns; enforce minimum frequency and distinct-user thresholds.
+- A manual removal tool with fast propagation (a deny-list consulted at serving time, not only at build time).
+- Measure quality: suggestion click-through rate, keystrokes saved, abandonment.
+
+## Deep dive 6: updates without downtime
+
+- Build new snapshots offline; load them alongside the old one; switch a pointer atomically; keep the previous version for instant rollback.
+- For frequent small updates, keep a small **delta** structure (recent additions and removals) merged at query time, folded into the next full build.
+
+## What interviewers expect
+
+- **Mid** — a trie or prefix map, ranking by frequency, caching, debouncing.
+- **Senior** — top-k stored per node, offline build from logs with time decay, CDN caching of common prefixes, sharding by traffic, trending via streaming, safety filters.
+- **Staff+** — personalisation and its cache implications, multi-language and fuzzy matching, quality metrics and experimentation, privacy (thresholds, deletion), operational rollout of snapshots.
+
+## Apply the pattern
+
+- **Product or place search suggestions** — the same structure over catalogue names, with business boosts.
+- **@mention and hashtag autocomplete** — per-workspace small tries or prefix indexes, personalised by relationships.
+- **Command palettes and IDE completion** — local in-memory prefix structures; ranking by usage.
+- **Code search and AI-assisted completion** move to semantic models, but the latency budget and caching lessons still apply ([Search ranking](/ai/design-search-ranking/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you add trending queries and personalisation to typeahead without breaking latency?">
+
+I keep the precomputed global top-k as the backbone and add small, fast layers on top. For trending, a streaming job counts queries in sliding windows and detects spikes against the baseline; the suggest service merges a small trending list for the prefix with the static suggestions at query time, with stricter safety checks because that's where abuse shows up first. For personalisation, the service fetches the user's own recent matching searches — a small per-user list — and re-ranks them with the global suggestions, possibly using location and language. The trade-off is caching: global results can be cached at the CDN, personalised ones can't, so I cache the global part and do the blend in the service or on the client. Everything has tight timeouts and falls back to the global list.
+
+<Fragment slot="deeper">
+
+- **How do you shard by prefix fairly?** Assign ranges by measured traffic and size rather than alphabetically.
+- **How to remove a bad suggestion immediately?** A serving-time deny-list, not just the next build.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Prefix sharding", "Splitting data across nodes by key prefix."],
+  ["Hot prefix", "A prefix receiving disproportionate traffic."],
+  ["Edit distance", "The number of character changes between two strings."],
+  ["Snapshot swap", "Loading a new immutable data version and switching to it atomically."],
+]} />

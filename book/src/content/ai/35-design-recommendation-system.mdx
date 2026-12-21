@@ -1,0 +1,111 @@
+---
+title: "ML system design: a recommendation system"
+part: ML system design
+order: 35
+level: advanced
+summary: Designing recommendations for a video or e-commerce feed — framing the ML problem, the multi-stage funnel of candidate generation, ranking and re-ranking, two-tower embeddings and approximate nearest neighbour retrieval, features, training data and labels, cold start, evaluation offline and online, and serving at scale.
+---
+
+"Design YouTube's home feed" or "recommend products on Amazon" is the most common ML system design question. The core idea is a **funnel**: cheaply narrow millions of items to hundreds of candidates, then spend more compute ranking those precisely.
+
+<Analogy>
+  A bookshop assistant. They can't consider every book in existence for you, so they first grab a few dozen from relevant sections (candidate generation), then think carefully about which five you'd love most (ranking), and finally make sure the stack isn't five books by the same author (re-ranking).
+</Analogy>
+
+## 1. Clarify and frame
+
+- **Goal**: what are we optimising? Clicks alone reward clickbait; better: watch time, purchases, long-term retention, satisfaction surveys. Agree a primary metric and guardrails.
+- **Scale**: e.g. 500M users, 100M items, feed requests at 50k/s peak, latency budget ~200 ms.
+- **ML framing**: predict, for a (user, item, context) pair, the probability of a positive engagement — and rank by expected value (e.g. P(click) × expected watch time).
+
+## 2. The multi-stage funnel
+
+<Diagram
+  caption="Recommendation funnel: each stage handles fewer items with more expensive models."
+  chart={`flowchart LR
+    ALL["Corpus<br/>100M items"] --> CG["Candidate generation<br/>~1,000 items<br/>ANN, co-visitation, follows"]
+    CG --> FL["Filtering<br/>seen, blocked, unavailable"]
+    FL --> RK["Ranking<br/>~500 → scored<br/>deep model, rich features"]
+    RK --> RR["Re-ranking<br/>diversity, freshness,<br/>business rules"]
+    RR --> FEED["Feed<br/>top 20"]`}
+  steps={[
+    { nodes: ["ALL", "CG"], text: "Candidate generation uses several cheap sources in parallel: embedding nearest neighbours, items co-watched with recent history, followed creators, trending — each returning a few hundred." },
+    { nodes: ["FL"], text: "Filters remove items already seen, blocked, out of stock or region-restricted." },
+    { nodes: ["RK"], text: "A heavier ranking model scores each remaining candidate with rich user, item and context features." },
+    { nodes: ["RR", "FEED"], text: "Re-ranking applies diversity (not ten videos from one channel), freshness, fairness and business rules, then returns the page." },
+  ]}
+/>
+
+## 3. Candidate generation: two-tower retrieval
+
+A **two-tower model** learns a user embedding (from history, demographics, context) and an item embedding (from content, metadata, engagement) such that their dot product predicts engagement. Item embeddings are precomputed and indexed in an **approximate nearest neighbour (ANN)** index (HNSW, ScaNN, FAISS); at request time, compute the user embedding and fetch the top-k nearest items in milliseconds. See [Embeddings and vector search](/ai/embeddings-and-vector-search/).
+
+Other sources: item-to-item **co-visitation** (people who watched X watched Y), collaborative filtering (matrix factorisation), graph-based, editorial and trending lists.
+
+## 4. Ranking
+
+- **Model**: gradient-boosted trees for smaller systems; deep networks (wide-and-deep, DLRM-style, transformers over user history) at scale; often **multi-task** — predict click, watch time, like, share, skip — combined into one score with tuned weights.
+- **Features**: user (history embeddings, preferences, activity), item (category, age, quality, popularity), user-item cross features (has the user watched this creator? similarity to recent items), context (time, device, location).
+- Served from a **feature store** with online lookups (see [ML in production](/ai/ml-in-production/)).
+
+## 5. Training data and labels
+
+- Log **impressions** (what was shown, in which position) and outcomes (click, watch time, purchase). Negatives = shown but not engaged.
+- **Position bias**: top items get clicked more because they're on top. Include position as a training feature (set to a constant at serving time) or use randomised exploration data.
+- **Feedback loops**: the model only learns from what it shows. Reserve a small share of traffic for exploration.
+- Daily or continuous retraining; time-based validation splits.
+
+## 6. Cold start
+
+- **New users**: popular and trending items by region, onboarding preferences, contextual signals (device, referrer), fast session-based updates.
+- **New items**: content embeddings (text, image, audio) so they can be retrieved before engagement exists; boosted exploration slots.
+
+## 7. Evaluation
+
+- **Offline**: recall@k for candidate generation; AUC, log-loss, NDCG for ranking; evaluated on a held-out future time window.
+- **Online**: A/B tests on the primary metric (watch time, purchases, retention) with guardrails (diversity, creator fairness, latency, complaints).
+- Offline gains don't always translate online — the A/B test decides.
+
+## 8. Serving architecture
+
+<Diagram
+  caption="Request-time path for the home feed within a ~200 ms budget."
+  chart={`flowchart LR
+    APP["Feed API"] --> ORCH["Recommendation service"]
+    ORCH --> UE["User embedding<br/>(precomputed or online)"]
+    ORCH --> ANN["ANN index<br/>top-k items"]
+    ORCH --> CV["Co-visitation<br/>key-value store"]
+    ORCH --> FS[("Online feature store")]
+    ORCH --> RS["Ranking model server<br/>(batched GPU/CPU)"]
+    RS --> ORCH
+    ORCH --> LOG["Impression log → Kafka<br/>→ training data"]`}
+/>
+
+- Candidate sources queried **in parallel** with per-source timeouts; missing sources degrade gracefully.
+- Ranking requests batched for model server efficiency.
+- Cache precomputed candidate lists for inactive users; fall back to popular items if the ranker times out.
+- Log every impression with the features used, for training and debugging.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a recommendation system for a video platform's home feed.">
+
+I'd first agree the objective — not raw clicks but something like long-term watch time or satisfaction, with guardrails — and the scale and latency budget. Then a multi-stage funnel: candidate generation pulls a thousand or so items from several cheap sources in parallel — a two-tower embedding model queried through an approximate nearest-neighbour index, co-watched items, subscriptions and trending. After filtering seen or unavailable items, a heavier multi-task ranking model scores each candidate using user, item, cross and context features from an online feature store, and re-ranking adds diversity, freshness and business rules. Training data comes from logged impressions with outcomes, corrected for position bias, with some exploration traffic to avoid feedback loops. Cold start uses content embeddings and popularity. I'd evaluate offline with recall@k and NDCG on future data, but decide launches with A/B tests.
+
+<Fragment slot="deeper">
+
+- **Why multi-stage?** Scoring 100M items with a heavy model per request is impossible; cheap retrieval narrows the set first.
+- **Why not optimise clicks?** It rewards clickbait; watch time or satisfaction aligns better with long-term value.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Candidate generation", "Cheaply retrieving a few hundred relevant items from a huge corpus."],
+  ["Two-tower model", "Separate user and item encoders whose embeddings' similarity predicts engagement."],
+  ["Re-ranking", "Adjusting ranked results for diversity, freshness and rules."],
+  ["Position bias", "Higher-placed items get more engagement regardless of relevance."],
+  ["Cold start", "Making recommendations without interaction history."],
+]} />

@@ -1,0 +1,108 @@
+---
+title: The low-level design interview
+part: LLD interviews
+order: 16
+level: core
+summary: What the LLD or object-oriented design round tests, a 45-minute framework — requirements, entities, relationships, APIs, core code, extensions and concurrency — how it differs from system design, what each level is expected to show, and common mistakes.
+---
+
+The **low-level design (LLD)** or object-oriented design round asks you to design the classes, interfaces and interactions for a self-contained system — a parking lot, an elevator, a rate limiter — and usually to code the core of it. Amazon, Uber, Microsoft, Flipkart, Atlassian and many others run it as a separate round from system design.
+
+<Analogy>
+  An architect's floor plan versus a city map. System design is the city map: where the districts, roads and power stations go. Low-level design is one building's floor plan: which rooms exist, what each is for, where the doors are, and how people move between them.
+</Analogy>
+
+## LLD vs system design
+
+| | Low-level design | System design |
+|---|---|---|
+| Unit | classes, interfaces, methods | services, databases, queues |
+| Output | class diagram + working core code | architecture diagram + estimates |
+| Scale | one process, in memory (usually) | many machines, network |
+| Evaluated on | modelling, OOP/SOLID, patterns, extensibility, code quality, concurrency | scalability, reliability, trade-offs |
+
+## The 45-minute framework
+
+<Diagram
+  caption="A time budget for the LLD round. Code the core; describe the rest."
+  chart={`flowchart LR
+    R["1. Requirements<br/>5 min"] --> E["2. Entities +<br/>relationships 8 min"]
+    E --> A["3. APIs / interfaces<br/>5 min"]
+    A --> C["4. Core code<br/>17 min"]
+    C --> X["5. Extensions +<br/>patterns 5 min"]
+    X --> K["6. Concurrency +<br/>edge cases 5 min"]`}
+  steps={[
+    { nodes: ["R"], text: "**Requirements**: list use cases and actors; agree what's in and out of scope. 'Multiple floors? Spot sizes? Payment? Reservations?' Write them down." },
+    { nodes: ["E"], text: "**Entities**: nouns become classes, verbs become methods. Draw a quick class diagram with relationships and multiplicity." },
+    { nodes: ["A"], text: "**APIs**: the public methods of the main service class (`park(vehicle)`, `unpark(ticketId)`) and key interfaces for things that vary." },
+    { nodes: ["C"], text: "**Core code**: implement the main flow cleanly in your language — the parts that show modelling and logic, not boilerplate getters." },
+    { nodes: ["X"], text: "**Extensions**: show how new requirements fit — a new vehicle type, pricing rule or strategy — ideally without modifying existing classes." },
+    { nodes: ["K"], text: "**Concurrency and edge cases**: what happens when two requests take the last spot, invalid input, failures." },
+  ]}
+/>
+
+## Finding the entities
+
+From "Design a parking lot: multiple floors, spots for motorcycles, cars and buses, tickets at entry, payment at exit":
+
+- **Nouns**: ParkingLot, Floor, Spot, Vehicle, Ticket, Payment, EntryGate, ExitGate → classes.
+- **Verbs**: park, unpark, issue ticket, calculate fee, pay → methods.
+- **Things that vary**: vehicle types, spot types, fee rules, payment methods → enums or interfaces + strategies.
+- **Lifecycles**: ticket (active → paid → closed) → state.
+
+## What good looks like
+
+- **Clear responsibilities**: `ParkingLot` coordinates; `Floor` manages its spots; `FeeCalculator` prices — not one god class.
+- **Interfaces for what varies**: `PricingStrategy`, `SpotAssignmentStrategy`, `PaymentProcessor`.
+- **Encapsulation**: spots are taken via a method that checks availability, not by setting a public field.
+- **Patterns used for a reason** — strategy for fees, factory for vehicles, state for lifecycles, observer for display boards — named when you use them.
+- **Runnable core**: a small `main` or test showing the flow.
+- **Concurrency awareness**: where shared state lives and how it's protected.
+
+## Expectations by level
+
+- **Junior/mid**: correct entities and relationships, clean working code for the main flow, sensible naming.
+- **Senior**: SOLID applied naturally, appropriate patterns, extensibility shown by adding a requirement live, thread safety, testability via interfaces and injected dependencies.
+- **Staff**: questions the requirements, discusses trade-offs between designs, persistence and API boundaries, and how the design would evolve into services.
+
+## Common mistakes
+
+- Jumping into code before agreeing requirements and entities.
+- One giant class, or the opposite — dozens of tiny classes and every pattern in the book.
+- Public mutable fields everywhere; no invariants protected.
+- Ignoring concurrency when the problem obviously has shared resources (spots, seats, elevators).
+- Spending time on getters, setters and boilerplate instead of the interesting logic.
+
+## The problems in this part
+
+| Problem | Main ideas |
+|---|---|
+| [Parking lot](/lld/parking-lot/) | entity modelling, strategies for assignment and pricing, concurrency on spots |
+| [LRU cache and KV store with TTL](/lld/lru-and-kv-store/) | data structure design, expiry, eviction policies as strategies |
+| [Rate limiter library](/lld/rate-limiter/) | algorithms as strategies, per-key state, clocks for testing |
+| [Elevator system](/lld/elevator-system/) | state machines, scheduling strategies, controller vs car responsibilities |
+| [Splitwise](/lld/splitwise/) | split strategies, balance graphs, debt simplification |
+
+Other common prompts with the same shapes: vending machine and ATM (state), library management (entities, lifecycles), movie ticket booking (concurrency), chess/tic-tac-toe (game state, validation), logger and pub/sub (observer, strategy), file system (composite), food delivery or ride matching (strategies, state), meeting scheduler (intervals).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you approach a low-level design question?">
+
+I start by agreeing requirements: the main use cases, actors, and what's out of scope, and I write them down. Then I identify entities from the nouns and behaviours from the verbs, and sketch a class diagram showing relationships and multiplicity, highlighting things that vary — like pricing or assignment rules — which become interfaces with strategy implementations. Next I define the public API of the main classes, then implement the core flow in clean code, keeping responsibilities separate and state encapsulated. Finally I show extensibility by walking through a new requirement, and I discuss concurrency — where shared state is and how I'd protect it — plus edge cases and how I'd test it.
+
+<Fragment slot="deeper">
+
+- **How much code?** The core flow and the interesting logic; skip boilerplate and explain it instead.
+- **How many patterns?** Only where they solve a stated need — name them as you use them.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Low-level design", "Designing classes, interfaces and their interactions for a component."],
+  ["Entity identification", "Deriving classes from nouns and methods from verbs in the requirements."],
+  ["Extensibility", "Adding requirements with minimal changes to existing code."],
+]} />

@@ -1,0 +1,97 @@
+---
+title: How to solve a coding problem in the interview
+part: Foundations
+order: 1
+level: foundation
+summary: A repeatable six-step method for the coding round — clarify, examples, brute force, optimise, code, test — what interviewers score, how to talk while you think, and how this volume is organised around patterns.
+---
+
+The coding round is not a test of whether you have seen the problem before. It is a test of **how you think when you haven't**: whether you clarify before coding, find a correct solution, improve it with reasons, write clean code, and catch your own bugs. A calm, repeatable method beats raw speed.
+
+<Analogy>
+  A doctor's consultation. A good doctor doesn't prescribe the moment you walk in: they ask questions, examine, form a hypothesis, rule out the obvious, then treat — and explain each step so you trust the diagnosis. Interviewers want the same visible reasoning from you.
+</Analogy>
+
+## The six steps
+
+<Diagram
+  caption="The method for every coding question. Most of the score is earned before and after the typing."
+  chart={`flowchart LR
+    C["1. Clarify<br/>inputs, outputs, limits"] --> E["2. Examples<br/>normal + edge cases"]
+    E --> B["3. Brute force<br/>state it + its cost"]
+    B --> O["4. Optimise<br/>find the bottleneck"]
+    O --> K["5. Code<br/>clean, named, modular"]
+    K --> T["6. Test<br/>trace, edge cases, fix"]
+    T -. "bug found" .-> K`}
+  steps={[
+    { nodes: ["C"], text: "**Clarify** (2–3 min): input size and types, duplicates, negatives, empty input, sorted or not, what to return when there is no answer, and whether to optimise for time or memory." },
+    { nodes: ["E"], text: "**Examples**: write one normal example and two edge cases (empty, one element, all equal, very large). Examples catch misunderstandings early." },
+    { nodes: ["B"], text: "**Brute force**: say the obvious solution and its complexity out loud, even if you won't code it. It proves you can solve it and gives a baseline." },
+    { nodes: ["O"], text: "**Optimise**: ask *what work is repeated?* and *which pattern fits?* (hashing, two pointers, sliding window, heap, BFS, DP…). Agree the approach with the interviewer **before** coding." },
+    { nodes: ["K"], text: "**Code**: small helper functions, clear names, no premature micro-optimisations. Narrate the intent, not every keystroke." },
+    { nodes: ["T"], text: "**Test**: trace your example through the code line by line, then run the edge cases. Fixing your own bug is a strong positive signal." },
+  ]}
+/>
+
+## Using the constraints to choose the algorithm
+
+Input size tells you the complexity the interviewer expects (assuming roughly 10⁸ simple operations per second):
+
+| n up to | Target complexity | Typical techniques |
+|---|---|---|
+| ~10 | O(n!) or O(2ⁿ · n) | permutations, backtracking |
+| ~20 | O(2ⁿ) | subsets, bitmask DP |
+| ~500 | O(n³) | triple loops, interval DP |
+| ~5,000 | O(n²) | nested loops, 2D DP |
+| ~10⁶ | O(n log n) or O(n) | sorting, heaps, hashing, two pointers |
+| ~10⁹ | O(log n) or O(1) | binary search, math |
+
+## What interviewers score
+
+Most companies use a rubric close to this:
+
+- **Problem solving** — clarified, found an approach, improved it with reasons, analysed complexity.
+- **Coding** — correct, readable, idiomatic; sensible data structures; handles edge cases.
+- **Communication** — explained the plan, listened to hints, collaborated.
+- **Verification** — tested without being asked, found and fixed bugs.
+
+A correct optimal solution coded in silence often scores lower than a slightly slower one explained well.
+
+## Talking while you think
+
+- Think in **sentences you'd say anyway**: "The brute force compares every pair, O(n²). The repeated work is searching for the complement — a hash map makes that O(1)."
+- When stuck, **say what you're trying**: "Could sorting help? If sorted, two pointers would…". Interviewers can't give hints to silence.
+- Take hints gracefully — using a hint well is a skill they score.
+
+## How this volume is organised
+
+Each chapter teaches one **structure** or **pattern**, the template code for it in TypeScript, how to recognise when it applies, complexity, and the classic problems that use it. [The pattern map](/dsa/pattern-map/) at the end turns problem statements into "which pattern?" cues, and [Mock interviews](/dsa/mock-interviews/) shows three problems worked end to end.
+
+<Callout type="tip" title="Practise the method, not just problems">
+
+Solve fewer problems, but solve each one with all six steps out loud, timed (35–40 minutes). Re-solve problems a week later from scratch. Breadth of **patterns** matters more than the count of problems.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Walk me through how you approach a coding problem you haven't seen before.">
+
+First I make sure I understand it: I restate the problem, ask about input size, edge cases like empty input or duplicates, and what to return when there's no answer. I write a couple of examples, including edge cases. Then I describe the brute-force solution and its complexity, so we have a correct baseline. Next I look for the repeated work in that brute force and pick a pattern that removes it — often a hash map, two pointers, a heap or dynamic programming — and I agree the approach with you before coding. I write clean code with helper functions, and finally I trace an example through it and test the edge cases, fixing anything I find.
+
+<Fragment slot="deeper">
+
+- **What if you're stuck?** Say what you're considering, try smaller examples, and think about which pattern the constraints point to.
+- **When to code the brute force?** When the optimal idea isn't coming and time is passing — a working solution beats none.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Brute force", "The straightforward, usually slow solution that is obviously correct."],
+  ["Bottleneck", "The part of a solution that dominates its cost; the target for optimisation."],
+  ["Edge case", "An input at the boundary of what's allowed: empty, single element, maximum size, duplicates."],
+  ["Pattern", "A reusable technique (two pointers, sliding window, BFS, DP) that solves a family of problems."],
+]} />

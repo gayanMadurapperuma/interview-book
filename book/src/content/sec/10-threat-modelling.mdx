@@ -1,0 +1,118 @@
+---
+title: Threat modelling
+part: Secure engineering
+order: 10
+level: core
+summary: Thinking like an attacker before writing code — the four threat-modelling questions, data flow diagrams and trust boundaries, STRIDE, rating and prioritising risks, mitigations, a worked example for a file-upload feature, and making threat modelling a lightweight team habit.
+---
+
+Most security bugs are design bugs: a missing authorization check, an internal endpoint exposed, trust placed in data that an attacker controls. **Threat modelling** is a structured way to find them while they're still cheap to fix — on a whiteboard, before the code exists. It's also a favourite senior and staff interview topic.
+
+## The four questions
+
+Adam Shostack's framing captures the whole practice:
+
+1. **What are we working on?** — draw the system.
+2. **What can go wrong?** — enumerate threats.
+3. **What are we going to do about it?** — mitigate, accept, transfer or avoid.
+4. **Did we do a good job?** — validate and revisit.
+
+## Draw the system: data flows and trust boundaries
+
+<Diagram
+  caption="A data flow diagram for a document-upload feature. Dashed boundaries are where trust changes — threats concentrate there."
+  chart={`flowchart LR
+    subgraph INTERNET["Untrusted: internet"]
+      U["User browser"]
+    end
+    subgraph EDGE["DMZ / edge"]
+      GW["API gateway<br/>auth, rate limits"]
+    end
+    subgraph APP["Trusted: application VPC"]
+      API["Upload API"]
+      Q[("Queue")]
+      W["Processing worker<br/>(parses files)"]
+      DB[("Metadata DB")]
+    end
+    subgraph STORE["Cloud storage"]
+      S3[("Object storage")]
+    end
+    U -- "HTTPS + token" --> GW
+    GW --> API
+    API -- "pre-signed URL" --> U
+    U -- "PUT file" --> S3
+    S3 -- "event" --> Q
+    Q --> W
+    W --> S3
+    W --> DB`}
+  steps={[
+    { nodes: ["U", "GW"], text: "Requests cross from the untrusted internet into our edge — authentication, input validation and rate limiting live here." },
+    { nodes: ["API", "S3"], text: "The API hands out pre-signed URLs so files go straight to storage; their scope, size and expiry are security decisions." },
+    { nodes: ["Q", "W"], text: "Workers parse user-supplied files — a classic place for malicious content to attack parsers, so isolate them." },
+    { nodes: ["DB"], text: "Metadata in the database must be bound to the uploading tenant to prevent cross-tenant access." },
+  ]}
+/>
+
+Elements: external entities (users, partners), processes, data stores, data flows, and **trust boundaries** where data moves between levels of trust.
+
+## STRIDE
+
+Apply each category to each element and flow, especially those crossing boundaries:
+
+| Threat | Violates | Example | Typical mitigations |
+|---|---|---|---|
+| **S**poofing | authentication | stolen session token, forged webhook | strong auth, MFA, signed webhooks, mTLS |
+| **T**ampering | integrity | modified request body, altered file in storage | signatures, checksums, validation, immutable storage |
+| **R**epudiation | non-repudiation | user denies making a payment | audit logs, signed records |
+| **I**nformation disclosure | confidentiality | IDOR exposing another tenant's file, verbose errors | authorization on every access, encryption, minimal errors |
+| **D**enial of service | availability | huge uploads, zip bombs, expensive queries | size limits, rate limits, timeouts, quotas |
+| **E**levation of privilege | authorization | user becomes admin via mass assignment | least privilege, allowlists, policy checks |
+
+Other lenses: attack trees for specific goals ("read another tenant's documents"), OWASP Top 10 and API Top 10 as checklists ([OWASP Top 10](/sec/owasp-top-10/)), LINDDUN for privacy, and the OWASP Top 10 for LLM applications for AI features ([Prompt injection](/ai/prompt-injection/)).
+
+## Worked example: document upload
+
+| Threat | STRIDE | Mitigation |
+|---|---|---|
+| Uploading to another tenant's path via a crafted key | T, I | server generates object keys; pre-signed URL scoped to one key, short expiry |
+| Huge or endless uploads | D | content-length limit in the pre-signed policy; per-user quotas |
+| Malicious files (malware, polyglots, zip bombs, XXE in documents) | T, E | scan files; parse in sandboxed, resource-limited workers with no network; disable external entities |
+| Reading other users' files via guessable IDs | I | authorization check on every download (tenant + permission), random IDs, short-lived download URLs |
+| Stored XSS via HTML/SVG uploads served from our domain | T, E | serve user content from a separate domain with `Content-Disposition: attachment` and strict CSP |
+| Worker compromise used to reach other systems | E | least-privilege IAM role (only this bucket/prefix), network egress restrictions |
+| No record of who accessed what | R | access audit logs |
+
+## Prioritise
+
+Rate each threat by **likelihood** and **impact** (simple high/medium/low is usually enough; DREAD or CVSS for more formality). Fix high-risk items before launch; track the rest as tickets; explicitly accept low risks with an owner.
+
+## Make it a habit
+
+- Do it for **new features and significant changes**, especially those touching authentication, payments, personal data, file handling, external integrations or new trust boundaries.
+- Keep it **lightweight**: 30–60 minutes with the team around a diagram; record threats and decisions in the design doc ([Senior and staff signals](/beh/senior-and-staff-signals/)).
+- Revisit when the architecture changes; use incidents and pentest findings to improve future models.
+- Pair with secure defaults in the platform so mitigations aren't reinvented per team.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you threat model a new feature?">
+
+I follow four questions: what are we building, what can go wrong, what will we do about it, and did we do a good job. First I draw a data flow diagram — users, services, data stores and the flows between them — and mark the trust boundaries, like the internet to our gateway or our API to a worker parsing user files, because that's where threats concentrate. Then I walk through STRIDE for each element and boundary-crossing flow: spoofing, tampering, repudiation, information disclosure, denial of service and elevation of privilege. For a file upload, that surfaces things like scoping pre-signed URLs to server-generated keys, size limits, sandboxing the parser, authorization on every download and serving user content from a separate domain. I rate each threat by likelihood and impact, fix the high ones before launch, ticket or explicitly accept the rest, and record it all in the design doc so it can be revisited when the design changes.
+
+<Fragment slot="deeper">
+
+- **What's a trust boundary?** A point where data or control passes between different levels of trust.
+- **What does STRIDE stand for?** Spoofing, tampering, repudiation, information disclosure, denial of service, elevation of privilege.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Threat model", "A structured analysis of what can go wrong with a system's security."],
+  ["Data flow diagram", "A diagram of processes, stores, external entities and data flows."],
+  ["Trust boundary", "A point where data crosses between different levels of trust."],
+  ["STRIDE", "A threat taxonomy: spoofing, tampering, repudiation, disclosure, DoS, elevation."],
+  ["Attack tree", "A diagram decomposing an attacker's goal into ways to achieve it."],
+]} />

@@ -1,6 +1,6 @@
 # The Interview Book
 
-A plain-English, animated reference for backend and full-stack interviews. Every chapter explains how something actually works, with step-through diagrams, real code, common mistakes and a model interview answer.
+A plain-English, animated reference for backend and full-stack interviews — and for the fundamentals that keep an engineer relevant in the AI era. Every chapter explains how something actually works, with step-through diagrams, real code, common mistakes and a model interview answer.
 
 **Read it:** https://gayanmadurapperuma.github.io/interview-book/
 
@@ -19,8 +19,24 @@ A plain-English, animated reference for backend and full-stack interviews. Every
 | IX | AWS | IAM, VPC, EC2, ECS, EKS, Lambda, S3, RDS, DynamoDB, messaging, WAF and Shield, a production platform end to end |
 | X | Scenarios | hard production scenarios with model answers: migrations, Postgres, caching, jobs, idempotency, the event loop, memory, deploys, scaling, integrations, incidents, multi-tenancy, security, refactoring, API evolution, JS/TS bugs, testing, Kubernetes, AWS, data pipelines, AI features in production |
 | XI | Data Engineering | analytics modelling, file formats, CDC and zero-ETL, Kinesis/MSK/Firehose, the S3 lake with Glue and Lake Formation, Iceberg, Glue/EMR, Flink, Athena, Redshift, orchestration, data quality, governance and cost, QuickSight, two end-to-end case studies |
-| XII | AI Engineering | how LLMs work, choosing models, LLM APIs, streaming, structured outputs, multimodal input, prompt and context engineering, embeddings and vector search, RAG (basic, advanced, evaluation), tool calling, workflows and agents, MCP, multi-agent systems, evals and LLM judges, model migrations, cost and latency, reliability, observability, self-hosting, prompt injection, guardrails and compliance, three case studies |
-| XIII | System Design Interviews | a bank of questions reported at Google, Meta, Amazon, Netflix, Microsoft and others grouped into pattern families, and five designs worked end to end — Ticketmaster, Uber, YouTube, Google Docs + Dropbox, ad-click aggregator — each with requirements, estimates, API and data model, deep dives, failures, a 45-minute script and variants |
+| XII | AI Engineering | how LLMs work, choosing models, LLM APIs, streaming, structured outputs, multimodal input, prompt and context engineering, embeddings and vector search, RAG (basic, advanced, evaluation), tool calling, workflows and agents, MCP, multi-agent systems, evals and LLM judges, model migrations, cost and latency, reliability, observability, self-hosting, prompt injection, guardrails and compliance, three case studies, engineering with coding agents and reviewing AI-written code, ML fundamentals and ML in production, ML/GenAI system design (recommendations, search ranking, an LLM inference platform, a chat assistant) |
+| XIII | System Design Interviews | a bank of questions reported at Google, Meta, Amazon, Netflix, Microsoft and others grouped into pattern families, and five designs worked end to end — Ticketmaster, Uber, YouTube, Google Docs + Dropbox, ad-click aggregator — each with requirements, estimates, API and data model, deep dives, failures, a 45-minute script and variants — plus a payment system, web crawler, distributed job scheduler, typeahead and live comments |
+| XIV | Algorithms & Data Structures | how to solve coding problems, Big-O, arrays and hashing, two pointers, sliding window, prefix sums, stacks, queues, linked lists, trees, heaps, tries, graphs, topological sort, shortest paths, union-find, binary search, backtracking, greedy, sorting, bits, dynamic programming, a pattern map and mock interviews — all in TypeScript |
+| XV | Low-Level Design & Architecture | SOLID and design principles, UML for interviews, refactoring, creational/structural/behavioural patterns, backend patterns, concurrency in design, layered/clean/hexagonal, DDD, modular monoliths, and worked LLD problems (parking lot, LRU cache, rate limiter, elevator, Splitwise) |
+| XVI | Behavioural & Career | how behavioural rounds work, STAR, a story bank, leadership principles, conflict, failure, ownership, senior and staff signals, communicating in technical rounds, résumé, offers and negotiation, a prep plan, staying relevant in the AI era |
+| XVII | Computer Science Foundations | processes and threads, scheduling, virtual memory, file systems, I/O models, containers under the hood, concurrency, locks, deadlocks, memory models and atomics, concurrency models, networking, TCP/UDP, DNS, TLS, HTTP/1.1–3, the life of a request, compilers and runtimes, serialisation |
+| XVIII | Testing & Delivery | testing strategy, unit/integration/contract/property/E2E/performance testing, TDD, Git workflows, code review, CI/CD, release strategies, feature flags, infrastructure as code, AWS CDK, SRE, incident management, on-call, postmortems |
+
+Volumes IV, VII, VI, VIII and II also cover time-series and graph databases, threat modelling, supply-chain security and zero trust, webhooks and API versioning, Helm, GitOps, operators and service meshes, and testing and performance tuning in Node.
+
+## Practice and reference
+
+- **Learning paths** (`/paths/`) — week-by-week plans: a two-week crash course, backend mid-level, mid → senior, senior → staff, AI engineer and data engineer. Chapters you have read are ticked.
+- **Flashcards** (`/practice/`) — every key term, interview question and scenario in the book (about 2,300 cards), scheduled with spaced repetition. Progress is kept in the browser.
+- **Mock interview timer** (`/practice/mock/`) — time-boxed system design, low-level design, coding and behavioural rounds, with prompts linked to chapters, a scratchpad and a self-review rubric.
+- **Glossary** (`/glossary/`) — every key term A to Z across all volumes, filterable, linked to its chapter.
+- **Cheat sheets** (`/cheatsheets/<volume>/`) — printable revision sheets of key terms and interview answers.
+- **Progress** — the home page shows how much of each volume you have read, and every chapter shows when it was last updated (from git, or a `reviewed` date in its frontmatter).
 
 There's also an interactive **Demo Lab** that animates the JavaScript and Node.js event loops.
 
@@ -36,10 +52,11 @@ npm run build      # static site + search index in book/dist
 
 ## Writing
 
-- Chapters are MDX files in `book/src/content/<volume>/NN-slug.mdx`. The frontmatter is `title`, `part`, `order`, `level` and `summary`. Volumes and their parts are defined in `book/src/lib/subjects.ts`. Each volume also declares a `shelf` (the group it appears under in the Library menu and on the home page) and a one-line `tagline`.
+- Chapters are MDX files in `book/src/content/<volume>/NN-slug.mdx`. The frontmatter is `title`, `part`, `order`, `level` and `summary`, plus an optional `reviewed` date (YYYY-MM-DD) that is shown instead of the last git change. Volumes and their parts are defined in `book/src/lib/subjects.ts`. Each volume also declares a `shelf` (the group it appears under in the Library menu and on the home page) and a one-line `tagline`.
 - Components available in every chapter: `<Diagram>`, `<Analogy>`, `<Callout>`, `<InterviewAnswer>`, `<KeyTerms>`, `<Output>`, `<DemoLink>`, `<Scenario>`.
 - `<Requirements functional nonFunctional outOfScope>` and `<Estimate title rows note>` are for System Design Interviews: the requirements board and back-of-envelope tables. `<QuestionBank />` renders `src/data/sd-questions.ts`.
 - `<Scenario>` is for the Scenarios volume: a production question with a folded model answer (**What's going on / The fix / How you'd prove it**), optional `followups` slot, `difficulty` (`core`, `hard`, `staff`), `common`, `tags` and `see` cross-links. `npm test` checks that every `see` link points at a real chapter and that no question is repeated.
+- Flashcards, the glossary and cheat sheets are built from each chapter's `<KeyTerms>`, `<InterviewAnswer>` and `<Scenario>` blocks (`book/src/lib/practice.ts`). Learning paths live in `book/src/data/paths.ts` and mock-interview prompts in `book/src/data/mock.ts`; `npm test` checks that their links resolve.
 - Link to another chapter with a normal Markdown link from the site root, like `[Athena in depth](/de/athena-in-depth/)`. The base path is added when the page is built, and `npm test` checks that every such link points at a real chapter.
 - `<Diagram>` renders Mermaid. Flowcharts can be stepped through with `steps`, sequence diagrams with `sequence` + `notes`, and architecture diagrams use AWS icons (`aws:lambda`, `aws:s3`, …). Read the layout rules at the top of `book/src/components/Diagram.astro` before drawing an architecture diagram.
 - AWS icons come from `@iconify-json/logos` (CC0). To regenerate them: `node scripts/build-aws-icons.mjs` (run inside `book/`).

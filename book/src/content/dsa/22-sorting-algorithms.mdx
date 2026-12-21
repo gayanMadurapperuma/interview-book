@@ -1,0 +1,117 @@
+---
+title: Sorting algorithms
+part: Techniques
+order: 22
+level: core
+summary: How merge sort, quicksort, heapsort and the linear-time sorts work, stability, the O(n log n) comparison lower bound, quickselect, counting inversions with merge sort, custom comparators, and what JavaScript's sort really does.
+---
+
+You'll rarely write a sort in production — but interviews test whether you know **how** the main sorts work, their trade-offs, and the techniques they teach: divide and conquer (merge sort), partitioning (quicksort, quickselect) and counting (bucket sort). Sorting is also the first step of countless solutions.
+
+<Analogy>
+  Sorting a deck of exam papers by mark. Merge sort: split the pile between two assistants, have each sort their half, then merge the two sorted piles by repeatedly taking the lower top paper. Quicksort: pick a mark, put lower papers on the left and higher on the right, and repeat on each side.
+</Analogy>
+
+## Comparison
+
+| Algorithm | Average | Worst | Space | Stable | Notes |
+|---|---|---|---|---|---|
+| Insertion sort | O(n²) | O(n²) | O(1) | yes | fast for tiny or nearly-sorted arrays |
+| Merge sort | O(n log n) | O(n log n) | O(n) | yes | predictable; linked lists; external sorting |
+| Quicksort | O(n log n) | O(n²) | O(log n) | no | fastest in practice with random pivots |
+| Heapsort | O(n log n) | O(n log n) | O(1) | no | in place, guaranteed, cache-unfriendly |
+| Counting / radix sort | O(n + k) | O(n + k) | O(n + k) | yes | integers in a small range k |
+| TimSort | O(n log n) | O(n log n) | O(n) | yes | merge + insertion; used by JS, Python, Java objects |
+
+**Stable** means equal elements keep their original order — important when sorting by one key after another (sort by name, then stably by department).
+
+**Lower bound**: any comparison sort needs Ω(n log n) comparisons in the worst case, because there are n! orderings and each comparison halves the possibilities. Counting and radix sorts beat it by not comparing.
+
+## Merge sort
+
+```ts
+function mergeSort(a: number[]): number[] {
+  if (a.length <= 1) return a;
+  const mid = a.length >> 1;
+  const L = mergeSort(a.slice(0, mid)), R = mergeSort(a.slice(mid));
+  const out: number[] = []; let i = 0, j = 0;
+  while (i < L.length && j < R.length) out.push(L[i] <= R[j] ? L[i++] : R[j++]);   // <= keeps it stable
+  while (i < L.length) out.push(L[i++]);
+  while (j < R.length) out.push(R[j++]);
+  return out;
+}
+```
+
+The merge step is a reusable idea: **Count of inversions** (pairs `i < j` with `a[i] > a[j]`) — while merging, every time you take from the right half, all remaining left elements form inversions with it. Same trick: Count of Smaller Numbers After Self, Reverse Pairs.
+
+## Quicksort and partitioning
+
+<Diagram
+  caption="Lomuto partition around the last element (pivot 4). Everything smaller is swapped to the front; then the pivot drops into its final place."
+  chart={`flowchart LR
+    A["[7, 2, 9, 1, 4]  pivot 4"] --> B["2 < 4 → swap to front<br/>[2, 7, 9, 1, 4]"]
+    B --> C["1 < 4 → swap<br/>[2, 1, 9, 7, 4]"]
+    C --> D["pivot to index 2<br/>[2, 1, 4, 7, 9]"]
+    D --> E["recurse on [2, 1] and [7, 9]"]`}
+  steps={[
+    { nodes: ["A"], text: "Choose a pivot (here the last element; in practice pick randomly to avoid O(n²) on sorted input)." },
+    { nodes: ["B", "C"], text: "Scan once; each element smaller than the pivot is swapped into the growing 'small' region at the front." },
+    { nodes: ["D"], text: "Swap the pivot just after the small region. It's now in its final sorted position." },
+    { nodes: ["E"], text: "Recurse on both sides. Balanced splits give O(n log n); always-terrible pivots give O(n²)." },
+  ]}
+/>
+
+```ts
+function partition(a: number[], lo: number, hi: number): number {
+  const r = lo + Math.floor(Math.random() * (hi - lo + 1));
+  [a[r], a[hi]] = [a[hi], a[r]];
+  const pivot = a[hi]; let i = lo;
+  for (let j = lo; j < hi; j++) if (a[j] < pivot) { [a[i], a[j]] = [a[j], a[i]]; i++; }
+  [a[i], a[hi]] = [a[hi], a[i]];
+  return i;
+}
+```
+
+**Quickselect** uses one partition, then recurses into only the side containing index k: average O(n) for Kth Largest Element. **Three-way partitioning** (Dutch National Flag: less / equal / greater) solves Sort Colors in one pass and keeps quicksort fast with many duplicates.
+
+## Linear-time sorts
+
+- **Counting sort**: count occurrences of each value in a small range, then output in order.
+- **Bucket sort**: Top K Frequent Elements — bucket index = frequency (≤ n), read from the top.
+- **Radix sort**: sort by each digit with a stable counting sort; O(d · (n + base)).
+
+## Sorting in JavaScript
+
+```ts
+[10, 9, 1].sort();                       // [1, 10, 9]  — compares as strings!
+[10, 9, 1].sort((a, b) => a - b);        // [1, 9, 10]
+people.sort((a, b) => a.age - b.age || a.name.localeCompare(b.name));   // multi-key
+const sorted = arr.toSorted((a, b) => a - b);   // non-mutating (ES2023)
+```
+
+`Array.prototype.sort` is guaranteed **stable** since ES2019 and sorts in place.
+
+**Custom orders**: Largest Number sorts numbers as strings with comparator `(a, b) => (b + a).localeCompare(a + b)`; Reorder Data in Log Files sorts by a computed key.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Compare quicksort and merge sort. Which would you use?">
+
+Both are O(n log n) on average. Merge sort splits the array in half, sorts each half and merges them; it's always O(n log n) and stable, but needs O(n) extra memory, and it suits linked lists and external sorting of data that doesn't fit in memory. Quicksort partitions around a pivot and recurses on each side; it's in place and usually faster in practice thanks to cache-friendly scanning, but it isn't stable and degrades to O(n²) with bad pivots, which random pivots make very unlikely. Real libraries use hybrids: JavaScript uses TimSort, a stable merge-insertion hybrid that's very fast on partly sorted data.
+
+<Fragment slot="deeper">
+
+- **Why can't comparison sorts beat n log n?** There are n! orderings and each comparison at best halves the candidates.
+- **When to use counting sort?** Integers in a small known range.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Stable sort", "Keeps equal elements in their original relative order."],
+  ["Partition", "Rearranging around a pivot so smaller elements come before it and larger after."],
+  ["Quickselect", "Finding the k-th element by partitioning and recursing into one side."],
+  ["Inversion", "A pair of elements that are out of order."],
+]} />

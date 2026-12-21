@@ -1,0 +1,231 @@
+---
+title: "LLD: Parking lot"
+part: LLD interviews
+order: 17
+level: core
+summary: The most-asked LLD problem worked end to end — requirements, entities and class diagram, spot assignment and pricing as strategies, the ticket lifecycle, TypeScript implementation, concurrency on spot allocation, and extensions such as reservations, EV charging and display boards.
+---
+
+**Design a parking lot.** It's the classic LLD warm-up because it has everything: several entity types, rules that vary (spot sizes, pricing), a lifecycle (tickets) and shared resources (spots) that concurrent requests compete for.
+
+## 1. Requirements
+
+**Functional**
+- Multiple floors; each floor has spots of types **motorcycle**, **compact**, **large** (and later **EV**).
+- Vehicles: motorcycle, car, truck. A motorcycle fits any spot; a car fits compact or large; a truck needs large.
+- At entry, assign a spot and issue a **ticket**; at exit, compute the **fee** and accept payment, then free the spot.
+- Show available spots per floor and type.
+
+**Out of scope** (say so): online reservations, licence-plate recognition hardware, multiple lots.
+
+**Non-functional**: correct under concurrent entries at several gates; easy to add vehicle types, spot types and pricing rules.
+
+## 2. Entities and relationships
+
+<Diagram
+  caption="Parking lot class diagram. Strategies isolate the rules most likely to change."
+  chart={`classDiagram
+    class ParkingLot {
+      -floors: Floor[]
+      -tickets: Map
+      +park(vehicle) Ticket
+      +unpark(ticketId, payment) Receipt
+      +availability() Map
+    }
+    class Floor {
+      +level: number
+      -spots: Spot[]
+      +findFreeSpot(vehicle) Spot
+    }
+    class Spot {
+      +id: string
+      +type: SpotType
+      -vehicle: Vehicle
+      +canFit(vehicle) bool
+      +occupy(vehicle) void
+      +release() void
+    }
+    class Vehicle {
+      +plate: string
+      +type: VehicleType
+    }
+    class Ticket {
+      +id: string
+      +spot: Spot
+      +entryAt: Date
+      +status: TicketStatus
+    }
+    class SpotAssignmentStrategy {
+      <<interface>>
+      +choose(floors, vehicle) Spot
+    }
+    class PricingStrategy {
+      <<interface>>
+      +fee(ticket, exitAt) Money
+    }
+    ParkingLot "1" *-- "many" Floor
+    Floor "1" *-- "many" Spot
+    Ticket --> Spot
+    Ticket --> Vehicle
+    ParkingLot ..> SpotAssignmentStrategy
+    ParkingLot ..> PricingStrategy`}
+/>
+
+## 3. Core code
+
+```ts
+enum VehicleType { Motorcycle = 'MOTORCYCLE', Car = 'CAR', Truck = 'TRUCK' }
+enum SpotType { Motorcycle = 'MOTORCYCLE', Compact = 'COMPACT', Large = 'LARGE' }
+
+const FITS: Record<VehicleType, SpotType[]> = {
+  [VehicleType.Motorcycle]: [SpotType.Motorcycle, SpotType.Compact, SpotType.Large],
+  [VehicleType.Car]: [SpotType.Compact, SpotType.Large],
+  [VehicleType.Truck]: [SpotType.Large],
+};
+
+class Vehicle { constructor(readonly plate: string, readonly type: VehicleType) {} }
+
+class Spot {
+  private vehicle: Vehicle | null = null;
+  constructor(readonly id: string, readonly floor: number, readonly type: SpotType) {}
+  get isFree() { return this.vehicle === null; }
+  canFit(v: Vehicle) { return this.isFree && FITS[v.type].includes(this.type); }
+  occupy(v: Vehicle) { if (!this.canFit(v)) throw new Error(`spot ${this.id} unavailable`); this.vehicle = v; }
+  release() { this.vehicle = null; }
+}
+
+class Floor {
+  constructor(readonly level: number, readonly spots: Spot[]) {}
+  freeSpots(v: Vehicle) { return this.spots.filter((s) => s.canFit(v)); }
+}
+
+class Ticket {
+  status: 'ACTIVE' | 'PAID' = 'ACTIVE';
+  constructor(readonly id: string, readonly vehicle: Vehicle, readonly spot: Spot, readonly entryAt: Date) {}
+}
+
+interface SpotAssignmentStrategy { choose(floors: Floor[], v: Vehicle): Spot | null }
+interface PricingStrategy { fee(t: Ticket, exitAt: Date): number }   // cents
+
+// Smallest suitable spot, lowest floor first — keeps large spots for trucks.
+class NearestSmallestFit implements SpotAssignmentStrategy {
+  choose(floors: Floor[], v: Vehicle) {
+    for (const type of FITS[v.type]) for (const f of floors) {
+      const s = f.freeSpots(v).find((x) => x.type === type);
+      if (s) return s;
+    }
+    return null;
+  }
+}
+
+class HourlyPricing implements PricingStrategy {
+  constructor(private ratesCents: Record<SpotType, number>, private graceMinutes = 10) {}
+  fee(t: Ticket, exitAt: Date) {
+    const minutes = (exitAt.getTime() - t.entryAt.getTime()) / 60000;
+    if (minutes <= this.graceMinutes) return 0;
+    return Math.ceil(minutes / 60) * this.ratesCents[t.spot.type];
+  }
+}
+
+class ParkingLot {
+  private tickets = new Map<string, Ticket>();
+  constructor(
+    private floors: Floor[],
+    private assign: SpotAssignmentStrategy,
+    private pricing: PricingStrategy,
+    private payments: PaymentProcessor,
+    private clock: () => Date = () => new Date(),
+    private ids: () => string = () => crypto.randomUUID(),
+  ) {}
+
+  park(v: Vehicle): Ticket {
+    const spot = this.assign.choose(this.floors, v);
+    if (!spot) throw new LotFullError(v.type);
+    spot.occupy(v);
+    const t = new Ticket(this.ids(), v, spot, this.clock());
+    this.tickets.set(t.id, t);
+    return t;
+  }
+
+  async unpark(ticketId: string, method: PaymentMethod): Promise<{ feeCents: number }> {
+    const t = this.tickets.get(ticketId);
+    if (!t || t.status !== 'ACTIVE') throw new InvalidTicketError(ticketId);
+    const feeCents = this.pricing.fee(t, this.clock());
+    if (feeCents > 0) await this.payments.charge(feeCents, method, { idempotencyKey: t.id });
+    t.status = 'PAID';
+    t.spot.release();
+    this.tickets.delete(t.id);
+    return { feeCents };
+  }
+
+  availability() {
+    return this.floors.map((f) => ({ level: f.level, free: f.spots.filter((s) => s.isFree).length }));
+  }
+}
+```
+
+## 4. The flow
+
+<Diagram
+  sequence
+  caption="Entry and exit. Spot assignment and pricing are delegated to strategies."
+  chart={`sequenceDiagram
+    participant G as Entry gate
+    participant L as ParkingLot
+    participant S as AssignmentStrategy
+    participant X as Exit gate
+    participant P as PricingStrategy
+    G->>L: park(vehicle)
+    L->>S: choose(floors, vehicle)
+    S-->>L: spot F2-C14
+    L-->>G: ticket T-91
+    X->>L: unpark(T-91, card)
+    L->>P: fee(ticket, now)
+    P-->>L: 600 cents
+    L-->>X: receipt, spot released`}
+  notes={[
+    "A car arrives at an entry gate.",
+    "The lot asks the assignment strategy for a spot.",
+    "Smallest suitable spot on the lowest floor: a compact spot on floor 2. The lot occupies it.",
+    "A ticket with the entry time is issued.",
+    "At exit, the driver presents the ticket and a payment method.",
+    "The pricing strategy computes the fee from entry time, exit time and spot type.",
+    "Three hours at 200 cents per hour.",
+    "After payment (with the ticket ID as idempotency key), the spot is released.",
+  ]}
+/>
+
+## 5. Extensions
+
+- **New vehicle type** (e.g. van → large): add an enum value and a `FITS` row. No other class changes.
+- **EV spots**: a new `SpotType.EV` plus an assignment rule (EVs prefer EV spots) and a pricing decorator adding charging cost.
+- **Different pricing** (weekend flat rate, first hour free): new `PricingStrategy` implementations, combined with a decorator or composite.
+- **Display boards**: observer — spots publish `SpotFreed`/`SpotTaken` events; boards subscribe and update counts.
+- **Reservations**: a `Reservation` entity that holds a spot for a time window; assignment skips reserved spots.
+- **Persistence**: a `TicketRepository` interface; spots and tickets in a database for a real deployment.
+
+## 6. Concurrency
+
+Two gates may pick the same free spot. `Spot.occupy` checks and sets in one synchronous call — safe within one Node process because no `await` intervenes between `choose` and `occupy`. If assignment becomes async (database), make it atomic: `update spots set vehicle = $1 where id = $2 and vehicle is null`, retrying with another spot if zero rows changed. In multithreaded languages, lock per floor (or use a concurrent free-list per spot type) rather than locking the whole lot. See [Designing for concurrency](/lld/concurrency-in-design/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you make your parking lot design extensible?">
+
+I isolate the rules most likely to change behind interfaces. Spot assignment is a strategy — today the smallest suitable spot on the lowest floor, tomorrow perhaps nearest to the elevator or EV-first — and pricing is another strategy, so hourly, flat-rate or weekend pricing are new classes rather than edits. Which vehicle fits which spot is a data table, so a new vehicle type is one row. The ParkingLot class only coordinates: it asks the strategy for a spot, occupies it, issues a ticket, and at exit asks the pricing strategy for the fee and calls the payment processor through an interface. Dependencies like the clock and ID generator are injected so it's easy to test. Display boards subscribe to spot events, so adding them doesn't touch the core.
+
+<Fragment slot="deeper">
+
+- **Two gates take the same spot?** Make check-and-occupy atomic — synchronous in-process, a conditional update in a database.
+- **Lost ticket?** A fallback flow that charges the daily maximum after looking up the plate.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Assignment strategy", "Pluggable rule for choosing which spot a vehicle gets."],
+  ["Pricing strategy", "Pluggable rule for computing a fee from a ticket."],
+  ["Idempotency key", "An identifier ensuring a retried payment isn't charged twice."],
+]} />

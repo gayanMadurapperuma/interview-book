@@ -1,0 +1,132 @@
+---
+title: "Job scheduler: requirements and design"
+part: Job scheduler
+order: 27
+level: advanced
+summary: Designing a distributed job scheduler for delayed, recurring and on-demand jobs — requirements and estimates, the job and execution model, storing schedules, finding due jobs efficiently with time-bucketed polling, dispatching through queues to workers, leases and heartbeats, and at-least-once execution with idempotent handlers.
+---
+
+**Design a distributed job scheduler**: services submit jobs to run now, at a specific time ("send this reminder in 3 days"), or on a schedule ("every day at 02:00 UTC"), and the system runs them reliably on a pool of workers. Think cron at company scale, or the core of tools like Airflow, Temporal, AWS EventBridge Scheduler and Sidekiq. It tests **time-based indexing, distributed queues, leases and exactly-once illusions**.
+
+## Clarifying questions
+
+- **Job types?** One-off immediate, one-off delayed, recurring (cron expressions).
+- **What does a job do?** Calls a handler (an HTTP endpoint or a registered task type) with a payload.
+- **Timing precision?** Within a few seconds of the scheduled time is fine.
+- **Scale?** ~100M job executions per day; some tenants schedule millions of jobs for the same instant (e.g. midnight newsletters).
+- **Dependencies between jobs (DAGs)?** Out of scope initially; mention workflow engines.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Clients can **submit** immediate, delayed and recurring (cron) jobs with a payload',
+    'Clients can **cancel**, **pause** and **query** jobs and see execution history',
+    'Jobs **retry** on failure with backoff and go to a dead-letter state after N attempts',
+    'Per-tenant **concurrency limits** and priorities',
+  ]}
+  nonFunctional={[
+    '**At-least-once execution**: no scheduled job is ever silently lost',
+    '**Timeliness**: start within ~5 s of the scheduled time at p99',
+    '**Scalability**: ~100M executions/day with spikes of millions due at once',
+    'High availability; no single scheduler node as a point of failure',
+    'Isolation between tenants (one tenant\'s spike doesn\'t starve others)',
+  ]}
+  outOfScope={[
+    'Workflow DAGs with complex dependencies',
+    'Running arbitrary user code in sandboxes',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Execution load" rows={[
+  ['Executions', '100M/day ÷ 10⁵ s', '≈ **1,000/s** average'],
+  ['Spikes', 'jobs due at :00 boundaries', '**~1M due in one minute** → ~17k/s'],
+  ['Stored schedules', 'pending delayed + recurring definitions', '~**1B** rows'],
+  ['Execution history', '100M/day × 30 days × ~500 B', '≈ **1.5 TB**'],
+]} note="The hard parts: finding due jobs efficiently among a billion pending rows, smoothing top-of-the-minute spikes, and never losing or duplicating work when nodes fail." />
+
+## Data model
+
+- **Job definition**: id, tenant, handler, payload, schedule (run-at time or cron + time zone), retry policy, priority, status.
+- **Execution**: job id, scheduled time, attempt number, status (pending, leased, running, succeeded, failed, dead), worker id, lease expiry, timestamps, result or error.
+
+Recurring jobs generate executions one occurrence at a time: when an execution is created or completes, compute and insert the **next** occurrence.
+
+## High-level design
+
+<Diagram
+  caption="Scheduler architecture: durable schedule store, partitioned pollers that move due executions into ready queues, workers with leases."
+  chart={`flowchart LR
+    CL["Client services"] --> API["Scheduler API"]
+    API --> DB[("Executions store<br/>partitioned by time bucket")]
+    POLL["Due-job pollers<br/>(one per partition)"] --> DB
+    POLL --> RQ[("Ready queues<br/>per priority / tenant")]
+    RQ --> W["Worker pool"]
+    W --> H["Handlers<br/>(HTTP / task code)"]
+    W --> DB
+    W -- "heartbeat, extend lease" --> DB
+    REAP["Lease reaper"] --> DB
+    REAP --> RQ`}
+  steps={[
+    { nodes: ["CL", "API", "DB"], text: "Clients create jobs through the API; the next execution is stored durably before acknowledging, indexed by its scheduled time." },
+    { nodes: ["POLL"], text: "Pollers, each owning a set of partitions, repeatedly fetch executions due in the next few seconds and claim them atomically." },
+    { nodes: ["RQ"], text: "Claimed executions go onto ready queues — separated by priority and tenant for fairness." },
+    { nodes: ["W", "H"], text: "Workers pull from ready queues, take a lease on the execution, run the handler, and record the result." },
+    { nodes: ["REAP"], text: "If a worker dies, its lease expires; the reaper puts the execution back in the queue for another attempt." },
+  ]}
+/>
+
+## Finding due jobs efficiently
+
+Scanning a billion rows for `run_at <= now()` doesn't work. Options:
+
+1. **Indexed polling with claiming** (relational DB): an index on `(partition, run_at) WHERE status = 'pending'`, and pollers claim batches with `SELECT ... FOR UPDATE SKIP LOCKED LIMIT 500` so multiple pollers never grab the same rows. Simple and solid up to moderate scale.
+2. **Time buckets**: store executions keyed by `(minute_bucket, shard)`; a poller reads the current bucket for its shards. Works well on wide-column stores (Cassandra, DynamoDB) where range scans per partition are cheap.
+3. **Sorted sets / timer wheels** in memory (Redis `ZRANGEBYSCORE` on run time) for near-term jobs, fed from durable storage a few minutes ahead — fast and precise, with the database as the source of truth.
+
+A common hybrid: durable store for everything, plus a **near-term in-memory index** loaded a few minutes ahead of time.
+
+```sql
+-- Claim a batch of due executions for this poller's partitions
+UPDATE executions SET status = 'queued', claimed_by = $1, claimed_at = now()
+WHERE id IN (
+  SELECT id FROM executions
+  WHERE partition = ANY($2) AND status = 'pending' AND run_at <= now() + interval '5 seconds'
+  ORDER BY run_at
+  LIMIT 500
+  FOR UPDATE SKIP LOCKED
+)
+RETURNING id, job_id, run_at;
+```
+
+## Leases and at-least-once execution
+
+- A worker that picks up an execution sets `status = running, lease_until = now() + 30s` and **heartbeats** to extend it.
+- If the worker crashes, the lease expires and the execution is retried — so handlers may run **more than once**. Exactly-once execution isn't achievable in general; **exactly-once effect** comes from **idempotent handlers** (idempotency key = execution id) ([Delivery and idempotency](/sd/delivery-idempotency/)).
+- Use a **fencing token** (attempt number) so a slow "zombie" worker can't overwrite a newer attempt's result.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a distributed job scheduler. How do you find and run due jobs reliably?">
+
+Jobs and their next executions are stored durably — before acknowledging the client — and indexed by scheduled time, partitioned so the work can be split. Pollers each own some partitions and repeatedly claim executions due in the next few seconds, for example with SELECT FOR UPDATE SKIP LOCKED in Postgres or time-bucketed partitions in a wide-column store, and push them onto ready queues separated by priority and tenant. Workers take a lease on each execution, heartbeat while running, and record the result; if a worker dies, the lease expires and the execution is retried. That gives at-least-once execution, so handlers must be idempotent, keyed by execution ID, and attempt numbers act as fencing tokens against zombie workers. Recurring jobs insert their next occurrence when one is created or completes, and failures retry with backoff into a dead-letter state.
+
+<Fragment slot="deeper">
+
+- **Why not exactly-once execution?** A worker can crash after doing the work but before recording it; idempotency gives exactly-once effect.
+- **What does SKIP LOCKED do?** Lets concurrent pollers claim different rows without blocking each other.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Delayed job", "A job scheduled to run at a future time."],
+  ["Cron expression", "A compact syntax describing a recurring schedule."],
+  ["Lease", "A time-limited claim on a job by a worker, extended by heartbeats."],
+  ["SKIP LOCKED", "A SQL clause letting concurrent workers claim different rows without blocking."],
+  ["Fencing token", "An increasing number that lets storage reject stale workers."],
+]} />

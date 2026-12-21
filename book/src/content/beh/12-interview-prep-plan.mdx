@@ -1,0 +1,75 @@
+---
+title: An eight-week interview preparation plan
+part: Career
+order: 12
+level: core
+summary: A complete, week-by-week plan for backend interview loops using this book — coding, low-level design, system design, fundamentals, behavioural and mock interviews — with daily routines, how to adapt it for senior or AI roles, the day before and the day of, and handling rejection.
+---
+
+A full backend loop tests five things: **coding**, **low-level design**, **system design**, **fundamentals** (language, runtime, databases, networking) and **behavioural**. Most people over-prepare one (often coding) and neglect the rest. This plan spreads eight weeks across all of them, at roughly 10–12 hours a week alongside a job.
+
+## The shape of the plan
+
+<Diagram
+  caption="Eight weeks, three phases: foundations, depth, then simulation. Behavioural prep runs throughout."
+  chart={`flowchart LR
+    P1["Weeks 1–3<br/>Foundations<br/>DSA patterns, fundamentals,<br/>story bank draft"] --> P2["Weeks 4–6<br/>Depth<br/>system design, LLD,<br/>harder DSA, deep dives"]
+    P2 --> P3["Weeks 7–8<br/>Simulation<br/>timed mocks, weak spots,<br/>company-specific prep"]`}
+  steps={[
+    { nodes: ["P1"], text: "Foundations: the core coding patterns, refreshing fundamentals you'll be quizzed on, and drafting your stories." },
+    { nodes: ["P2"], text: "Depth: system design and low-level design practice, harder algorithm topics, and a polished project deep dive." },
+    { nodes: ["P3"], text: "Simulation: full mock interviews under time pressure, targeted fixes, and research on each company's format and values." },
+  ]}
+/>
+
+## Week by week
+
+| Week | Coding (≈5 h) | Design (≈3 h) | Fundamentals (≈2 h) | Behavioural (≈1 h) |
+|---|---|---|---|---|
+| 1 | [Method](/dsa/solving-coding-problems/), [Big-O](/dsa/big-o-complexity/), arrays, [hashing](/dsa/hashing/), two pointers | [What good design means](/lld/what-good-design-means/), [SOLID](/lld/solid-principles/) | [Event loop](/js/event-loop/), [closures](/js/closures/), [promises](/js/promises/) | [STAR](/beh/star-method/); list 15 candidate stories |
+| 2 | sliding window, prefix sums, stacks, binary search | [Patterns](/lld/behavioral-patterns/), [UML](/lld/uml-for-interviews/) | [Node event loop phases](/node/event-loop-phases/), [streams](/node/streams-and-backpressure/) | write 8–10 stories as STAR bullets |
+| 3 | linked lists, trees, heaps | [SD framework](/sd/interview-framework/), [estimation](/sd/estimation/), [building blocks](/sd/building-blocks/) | [Indexing](/db/indexing/), [isolation levels](/db/isolation-levels/), [ACID](/db/acid/) | [story bank matrix](/beh/story-bank/) |
+| 4 | graphs, topological sort, union-find | [Ticketmaster](/sdi/ticketmaster-requirements/) end to end | [Caching](/sd/caching/), [replication](/db/replication/) | practise 3 stories aloud |
+| 5 | backtracking, greedy, intervals | [Uber](/sdi/uber-requirements/), [LLD framework](/lld/lld-interview-framework/), [parking lot](/lld/parking-lot/) | [HTTP](/api/http-fundamentals/), [TLS and networking](/cs/tcp-and-udp/) | conflict + failure stories |
+| 6 | DP fundamentals, 2D DP | [YouTube](/sdi/youtube-requirements/), [rate limiter LLD](/lld/rate-limiter/) | [Kafka](/sd/kafka/), [consistency](/sd/cap-theorem/) | project deep dive (10 min) |
+| 7 | mixed timed sets (2 problems / 45 min) | [Docs & Dropbox](/sdi/docs-dropbox-requirements/), [ad-click](/sdi/ad-click-requirements/) | revisit weak topics | mock behavioural |
+| 8 | 3 full mock coding interviews | 2 full mock system design + 1 LLD | [Scenarios](/scn/answering-scenario-questions/) for your target domain | company values research |
+
+## Daily routine (weekday, ~90 minutes)
+
+1. **One new problem** with all six steps out loud, timed (40 min).
+2. **One re-solve** from your "struggled" list (15 min).
+3. **Fundamentals or design reading** — one chapter (25 min).
+4. **One story** told out loud (10 min).
+
+Weekends: one longer design session (system or LLD) and one mock interview with a peer.
+
+## Adapting the plan
+
+- **Senior / staff roles**: shift time from coding to system design depth (at-scale chapters, failure modes), the project deep dive, and [senior signals](/beh/senior-and-staff-signals/).
+- **AI engineering roles**: add the [AI Engineering volume](/ai/what-an-ai-engineer-does/) — RAG, agents, evals, [AI features in production](/scn/ai-features-in-production/) — and ML system design.
+- **Data engineering roles**: add [Data Engineering](/de/what-is-data-engineering/) and the [ad-click aggregator](/sdi/ad-click-requirements/).
+- **Short on time (3 weeks)**: top 40 problems from the [pattern map](/dsa/pattern-map/), two system designs, one LLD, five stories.
+
+## Mock interviews
+
+Mocks are the highest-value activity in the last three weeks. Use peers, former colleagues, or paid platforms. Ask for rubric-style feedback: problem solving, coding, communication, verification. Record and review at least one.
+
+## The day before and the day of
+
+- Day before: light review only — your stories, the six-step method, the SD framework. Sleep.
+- Check logistics: time zone, links, ID, quiet room, charged laptop, water.
+- During: clarify first, think out loud, manage time, and **reset between rounds** — one bad round rarely sinks a loop.
+- After: note the questions and how you did; it improves the next loop.
+
+## Handling rejection
+
+Rejections are common even for strong engineers — interviews are noisy. Ask the recruiter for feedback (some share it), update your "struggled" list, and keep interviewing; companies typically allow re-applying after six to twelve months.
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Interview loop", "The full set of rounds for one company's process."],
+  ["Mock interview", "A practice interview under realistic conditions."],
+  ["Struggled list", "Problems or questions you couldn't answer, revisited on a schedule."],
+]} />

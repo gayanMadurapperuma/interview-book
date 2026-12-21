@@ -1,0 +1,150 @@
+---
+title: Designing for concurrency
+part: Design patterns
+order: 10
+level: advanced
+summary: Where concurrency bugs come from in single-threaded Node and in multi-instance services, check-then-act races, optimistic and pessimistic locking in your classes, async mutexes, producer-consumer queues, actor-style ownership, and how to discuss thread safety in an LLD interview.
+---
+
+LLD interviewers almost always ask "**what if two requests do this at the same time?**" — two people booking the last seat, two elevators answering one call, two withdrawals from one account. Node runs your JavaScript on one thread, but **async code still interleaves** and production runs many instances, so concurrency is a design concern everywhere.
+
+<Analogy>
+  Two people editing the same shared shopping list on paper. Both see "milk: 1", both decide to buy one, and you end up with two. The fix is either to take turns with the list (a lock) or to write "milk: 1 → bought by Sam" and cross out conflicting changes (optimistic concurrency).
+</Analogy>
+
+## Check-then-act races
+
+```ts
+// Race: two awaits can interleave between the check and the act.
+async function bookSeat(seatId: string, userId: string) {
+  const seat = await seats.findById(seatId);
+  if (seat.holder) throw new Error('taken');        // check
+  seat.holder = userId;
+  await seats.save(seat);                           // act — another request may have booked meanwhile
+}
+```
+
+<Diagram
+  sequence
+  caption="Two requests interleave at the awaits. Both see the seat as free and both 'succeed'."
+  chart={`sequenceDiagram
+    participant A as Request A
+    participant DB as Database
+    participant B as Request B
+    A->>DB: read seat 12A
+    DB-->>A: free
+    B->>DB: read seat 12A
+    DB-->>B: free
+    A->>DB: save holder = A
+    B->>DB: save holder = B
+    DB-->>B: ok (A silently overwritten)`}
+  notes={[
+    "Request A reads the seat.",
+    "It's free.",
+    "Before A writes, Request B reads the same seat — the event loop ran B while A awaited.",
+    "B also sees it free.",
+    "A saves itself as holder.",
+    "B saves too — a lost update.",
+    "Both users get a confirmation for one seat. The fix must make check and act atomic.",
+  ]}
+/>
+
+Same bug shapes: incrementing counters (`read → +1 → write`), "create if not exists", balance checks before withdrawal, rate-limit counters.
+
+## Making check-and-act atomic
+
+1. **Let the database do it** (best across instances):
+
+```ts
+// Conditional update: succeeds only if still free. Atomic in one statement.
+const res = await db.query('update seats set holder = $1 where id = $2 and holder is null', [userId, seatId]);
+if (res.rowCount === 0) throw new SeatTakenError();
+```
+
+Also: unique constraints (`insert … on conflict do nothing`), `select … for update` inside a transaction, Redis `SET key val NX PX 30000`, atomic `INCR`.
+
+2. **Optimistic concurrency**: store a `version`; update `where id = $1 and version = $2`; if no row changed, reload and retry or report a conflict. Great when conflicts are rare.
+
+3. **Pessimistic locking**: lock the row (`for update`) or a distributed lock before reading; others wait. Use when conflicts are common and retries are expensive — but always with timeouts and a fencing token for distributed locks.
+
+## In-process: async mutex and single ownership
+
+Inside one Node process (in-memory LLD designs, caches, local state), serialise critical sections with a promise-chain mutex:
+
+```ts
+class Mutex {
+  private tail = Promise.resolve();
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.tail;
+    let release!: () => void;
+    this.tail = new Promise<void>((r) => (release = r));
+    await prev;
+    try { return await fn(); } finally { release(); }
+  }
+}
+const accountLocks = new Map<string, Mutex>();          // one lock per account: fine-grained
+```
+
+Use **fine-grained** locks (per account, per seat) rather than one global lock, and always acquire multiple locks in a **consistent order** (sorted IDs) to avoid deadlock — transferring from A to B and B to A at once is the classic deadlock.
+
+In multithreaded languages (Java, Go), interviewers also expect `synchronized`/mutexes, concurrent maps, atomics and immutable objects — the ideas are the same. See [Concurrency primitives](/cs/locks-and-synchronization/) for the theory.
+
+## Producer-consumer
+
+Decouple producers from consumers with a bounded queue; consumers process at their own pace and **backpressure** slows producers when the queue is full.
+
+```ts
+class BoundedQueue<T> {
+  private items: T[] = []; private waiters: ((x: T) => void)[] = [];
+  constructor(private cap: number) {}
+  offer(x: T): boolean {
+    const w = this.waiters.shift();
+    if (w) { w(x); return true; }
+    if (this.items.length >= this.cap) return false;     // full: caller must back off
+    this.items.push(x); return true;
+  }
+  take(): Promise<T> {
+    return this.items.length ? Promise.resolve(this.items.shift()!) : new Promise((r) => this.waiters.push(r));
+  }
+}
+```
+
+At system scale this is a message queue with worker pools (see [Jobs, queues and workers](/scn/jobs-queues-and-workers/)).
+
+## Actor-style ownership
+
+Give each piece of mutable state **one owner** that processes messages sequentially — an actor. No locks needed: concurrency becomes message passing. Elevator controllers, game rooms, per-document collaboration servers and Kafka partitions (one consumer per partition) all use this idea.
+
+## Idempotency in the design
+
+If an operation may be retried (network timeouts, queue redelivery), design it to be **idempotent**: a request ID stored with the result, or operations that set state rather than increment it (`status = 'paid'` vs `balance -= 10`).
+
+## Discussing it in an LLD interview
+
+- Identify **shared mutable state** in your design (seat map, spot availability, account balance).
+- Say where you'd make operations atomic: "assigning a parking spot is a conditional update on the spot row" or "per-floor lock".
+- Mention granularity, deadlock avoidance (lock ordering), and what happens across multiple instances (move the lock into the database or Redis).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Two users try to book the last seat at the same moment. How does your design prevent double booking?">
+
+The danger is a check-then-act race: both requests read the seat as free, then both write. So the check and the write have to be one atomic operation. With a database, I'd do a conditional update — set the holder where the seat ID matches and the holder is null — and treat zero affected rows as "already taken". That's safe across any number of service instances because the database serialises the two updates. Alternatives are optimistic concurrency with a version column, or a unique constraint on seat and event. In an in-memory design inside one process, I'd guard each seat with its own lock rather than one global lock, so unrelated bookings don't wait on each other.
+
+<Fragment slot="deeper">
+
+- **Why isn't Node's single thread enough?** Awaits let other requests run between the read and the write, and production runs several instances.
+- **Locking two accounts?** Acquire locks in a consistent order to avoid deadlock.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Race condition", "Behaviour depends on the timing of concurrent operations."],
+  ["Check-then-act", "Reading state, deciding, then writing — racy unless atomic."],
+  ["Optimistic concurrency", "Detecting conflicts with a version at write time and retrying."],
+  ["Pessimistic locking", "Locking data before reading it so others must wait."],
+  ["Actor", "An owner of state that processes messages one at a time."],
+]} />

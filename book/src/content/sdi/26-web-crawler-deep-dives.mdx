@@ -1,0 +1,110 @@
+---
+title: "Web crawler: deep dives and scale"
+part: Web crawler
+order: 26
+level: advanced
+summary: Deep dives on the crawler — re-crawl scheduling and freshness, crawler traps, fault tolerance and checkpointing, JavaScript rendering, distributed coordination, storage layout, and how the pattern applies to price monitoring, link previews and data collection for AI.
+---
+
+Building on [Web crawler: requirements and design](/sdi/web-crawler-design/), these are the follow-ups that separate senior answers.
+
+## Deep dive 1: freshness and re-crawl scheduling
+
+Not every page deserves the same attention. Estimate each page's **change rate** from history (did the content hash change since last fetch?) and its **importance** (links, traffic), then schedule the next crawl accordingly:
+
+- Pages that changed on the last few visits → crawl sooner (halve the interval); unchanged → back off (double it), within bounds.
+- High-importance pages get a floor on frequency (news front pages every few minutes).
+- Use **conditional requests** (ETag, `If-Modified-Since`) so unchanged pages cost a 304, not a full download.
+- Sitemaps and RSS/Atom feeds give change hints for free; some sites push updates (IndexNow-style pings).
+
+## Deep dive 2: crawler traps and bad actors
+
+| Trap | Defence |
+|---|---|
+| Infinite calendars, session IDs and parameters generating endless URLs | normalise and strip parameters; cap URLs per host and per path pattern; max depth |
+| Very deep or very long URLs | limit URL length and directory depth |
+| Soft 404s (error pages returning 200) | detect by content similarity to known error pages |
+| Spam farms and link networks | per-host budgets tied to host importance |
+| Huge or never-ending responses | size limits and total time limits per fetch |
+| Malicious content | parse in sandboxed workers; never execute content outside the rendering sandbox |
+
+A **per-host crawl budget** — pages per day proportional to the host's importance — bounds the damage from any trap.
+
+## Deep dive 3: fault tolerance
+
+- Fetchers are stateless; a URL is **leased** to a fetcher and returned to the frontier if not acknowledged before the lease expires (visibility timeout pattern, [SQS and SNS](/sd/sqs-sns/)).
+- The frontier is persisted (disk-backed queues, or a durable log like Kafka partitioned by host hash) with periodic **checkpoints** of in-memory state.
+- Writes of content and metadata are idempotent (keyed by URL + fetch time), so re-fetching after a crash is harmless.
+- Monitor per-host error rates; back off hosts that return 429/503 and honour `Retry-After`.
+
+## Deep dive 4: JavaScript rendering
+
+Many modern sites render content client-side. Rendering with headless browsers is 10–100× more expensive than fetching HTML:
+
+- Detect pages needing rendering (little text, heavy JS, known frameworks) and send only those to a separate **rendering pool** (headless Chromium).
+- Cache static resources across pages of a site; set strict time and resource limits.
+- Treat it as a two-phase pipeline: fetch → (maybe) render → parse.
+
+## Deep dive 5: distributed architecture
+
+<Diagram
+  caption="Scaling out: the frontier is sharded by host; fetchers, parsers and storage scale independently."
+  chart={`flowchart LR
+    subgraph SHARDS["Frontier shards (by host hash)"]
+      S1["Shard 1"]
+      S2["Shard 2"]
+      S3["Shard N"]
+    end
+    S1 --> FP["Fetcher pool<br/>(async, many connections)"]
+    S2 --> FP
+    S3 --> FP
+    FP --> RAW[("Object storage<br/>WARC files")]
+    FP --> PQ["Parse queue"]
+    PQ --> PP["Parser pool"]
+    PP --> LINKS["Discovered links<br/>(routed by host hash)"]
+    LINKS --> S1
+    LINKS --> S2
+    LINKS --> S3
+    PP --> IQ["Indexer queue"]`}
+/>
+
+- Links discovered on one shard are routed to the shard that owns their host — a big, continuous shuffle; batch them.
+- Place fetchers in several regions to reduce latency to distant hosts.
+- Store content in **WARC** files (the web archive format) in object storage, with metadata in a wide-column store keyed by URL.
+
+## What interviewers expect
+
+- **Mid** — the crawl loop, a queue of URLs, workers, storing content, a seen-URL set, robots.txt.
+- **Senior** — frontier with priority and per-host politeness, host-sharded partitioning, Bloom filters and content fingerprints, DNS caching, traps, lease-based fault tolerance.
+- **Staff+** — re-crawl scheduling as an optimisation problem, crawl budgets and importance, JS rendering economics, cross-region fetching, legal and ethical constraints (robots, terms, rate limits, personal data), and the cost model.
+
+## Apply the pattern
+
+- **Price monitoring / competitor tracking** — a targeted crawler with site-specific extractors and high-frequency schedules for a small set of pages; politeness matters even more.
+- **Link previews (Slack, chat apps)** — fetch-on-demand with caching by URL, strict timeouts and SSRF protection (block internal IP ranges).
+- **Data collection for AI training or RAG** — crawl with robots and opt-out signals respected, dedupe aggressively, extract clean text, track licences and provenance ([Building a RAG pipeline](/ai/building-a-rag-pipeline/)).
+- **Distributed job processing generally** — the frontier is a priority queue with per-key concurrency limits, the same shape as [Job scheduler](/sdi/job-scheduler-design/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you keep a crawler fresh without wasting effort, and how do you avoid traps?">
+
+For freshness I'd schedule re-crawls per page based on its observed change rate and importance: if the content hash changed recently, crawl sooner; if it hasn't, back off, within floors and ceilings, with important pages like news front pages crawled every few minutes. Conditional requests with ETags turn unchanged pages into cheap 304 responses, and sitemaps and feeds give change hints. For traps — infinite calendars, session parameters, endless generated URLs — I'd normalise URLs and strip parameters, cap URL length and depth, detect soft 404s, and give each host a crawl budget proportional to its importance, so even an undetected trap can only waste a bounded amount. Fetches run with size and time limits in sandboxed workers.
+
+<Fragment slot="deeper">
+
+- **What happens when a fetcher dies mid-URL?** Its lease expires and the URL returns to the frontier.
+- **Why a separate rendering pool?** Headless rendering is far more expensive, so only pages that need it go there.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Crawler trap", "A site structure generating unlimited URLs that waste crawl capacity."],
+  ["Crawl budget", "The maximum pages a crawler will fetch from a host in a period."],
+  ["Conditional request", "A request that returns content only if it changed, using ETags or dates."],
+  ["Lease", "A time-limited claim on a work item, released if not acknowledged."],
+  ["WARC", "A standard archive format for stored web crawls."],
+]} />

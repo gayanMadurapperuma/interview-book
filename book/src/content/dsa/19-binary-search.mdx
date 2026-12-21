@@ -1,0 +1,114 @@
+---
+title: Binary search
+part: Techniques
+order: 19
+level: core
+summary: One reliable binary search template, lower and upper bounds, searching rotated arrays, finding peaks, and binary search on the answer — turning "minimise the maximum" problems into yes/no checks.
+---
+
+**Binary search** halves the search space on every step, finding an answer among n candidates in O(log n). It works on anything **monotonic**: a sorted array, or — the more powerful idea — a yes/no question whose answer flips from "no" to "yes" exactly once as a number grows.
+
+<Analogy>
+  Finding the right page in a phone book: open the middle, see whether your name comes before or after, and throw away the wrong half. A thousand pages take about ten looks.
+</Analogy>
+
+## One template to remember
+
+Off-by-one errors are the main risk. Use one template everywhere: find the **first index where a condition becomes true**.
+
+```ts
+// Smallest i in [lo, hi) with ok(i) true, assuming ok is false...false true...true.
+// Returns hi if ok is never true.
+function firstTrue(lo: number, hi: number, ok: (i: number) => boolean): number {
+  while (lo < hi) {
+    const mid = lo + ((hi - lo) >> 1);
+    if (ok(mid)) hi = mid;        // mid might be the answer; keep it
+    else lo = mid + 1;            // mid is definitely not the answer
+  }
+  return lo;
+}
+
+const lowerBound = (a: number[], x: number) => firstTrue(0, a.length, (i) => a[i] >= x);   // first ≥ x
+const upperBound = (a: number[], x: number) => firstTrue(0, a.length, (i) => a[i] > x);    // first > x
+// count of x = upperBound - lowerBound; exact search: check a[lowerBound] === x
+```
+
+<Diagram
+  caption="firstTrue on a[i] ≥ 7 for [1, 3, 5, 7, 7, 9]. The range [lo, hi) always contains the answer and halves each step."
+  chart={`flowchart LR
+    S1["lo=0, hi=6, mid=3<br/>a[3]=7 ≥ 7 → hi=3"] --> S2["lo=0, hi=3, mid=1<br/>a[1]=3 → lo=2"]
+    S2 --> S3["lo=2, hi=3, mid=2<br/>a[2]=5 → lo=3"]
+    S3 --> S4["lo=hi=3 → first 7 at index 3"]`}
+  steps={[
+    { nodes: ["S1"], text: "mid satisfies the condition, so the answer is mid or to its left. Keep mid by setting hi = mid." },
+    { nodes: ["S2", "S3"], text: "mid fails the condition, so the answer is strictly to the right: lo = mid + 1." },
+    { nodes: ["S4"], text: "When lo meets hi, it's the first index where the condition holds. No special cases, no infinite loops." },
+  ]}
+/>
+
+## Searching modified arrays
+
+- **Rotated sorted array** (`[4,5,6,7,0,1,2]`): at each step one half is sorted — check whether the target lies in that sorted half, otherwise go to the other.
+- **Minimum of a rotated array**: `firstTrue(0, n, i => a[i] <= a[n-1])`.
+- **Peak element**: if `a[mid] < a[mid+1]`, a peak exists to the right; otherwise at mid or left.
+- **2D matrix** sorted row by row: treat it as one array of length R·C (`r = i / C`, `c = i % C`). For row- and column-sorted matrices, start at the top-right and walk (O(R + C)).
+- **Median of Two Sorted Arrays**: binary search on how many elements to take from the smaller array — O(log min(m, n)).
+
+## Binary search on the answer
+
+When asked to **minimise the maximum** or **maximise the minimum**, guess an answer and ask "is it achievable?". If feasibility is monotonic (achievable at x means achievable at anything larger), binary search the smallest achievable x.
+
+```ts
+// Koko Eating Bananas: smallest speed that finishes all piles within h hours.
+function minEatingSpeed(piles: number[], h: number): number {
+  const hoursAt = (k: number) => piles.reduce((t, p) => t + Math.ceil(p / k), 0);
+  return firstTrue(1, Math.max(...piles) + 1, (k) => hoursAt(k) <= h);
+}
+```
+
+The cost is O(log(range) × cost of the check).
+
+| Problem | Answer searched | Check |
+|---|---|---|
+| Koko Eating Bananas | eating speed | hours needed ≤ h |
+| Capacity To Ship Packages Within D Days | ship capacity | greedy day count ≤ D |
+| Split Array Largest Sum | largest part sum | greedy number of parts ≤ k |
+| Minimum Days to Make m Bouquets | day | bouquets possible by that day ≥ m |
+| Magnetic Force Between Balls | minimum gap | can place m balls with this gap (maximise) |
+| Find the Smallest Divisor | divisor | sum of ceilings ≤ threshold |
+
+For "maximise the minimum", search for the **last true** (or flip the condition and subtract one).
+
+## Floating-point binary search
+
+For real-valued answers (square root, minimum time with precision), loop a fixed number of times (60–100 iterations) instead of comparing `lo < hi`.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- `mid = (lo + hi) / 2` without flooring in JS gives a fraction; use `>> 1` or `Math.floor`.
+- Mixing templates (`lo <= hi` with `hi = mid`) causes infinite loops.
+- Forgetting to check that feasibility really is monotonic before searching on the answer.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's the minimum ship capacity to deliver all packages, in order, within D days?">
+
+The answer lies between the heaviest package (anything smaller can't carry it) and the total weight (one day). Feasibility is monotonic: if a capacity works, any larger capacity also works. So I binary search on the capacity. For each candidate, I simulate greedily, filling each day until the next package would overflow and then starting a new day, and check whether the days needed are at most D. The first capacity that passes is the answer. That's O(n log(sum of weights)).
+
+<Fragment slot="deeper">
+
+- **Why is greedy right for the check?** Packing as much as possible into each day never uses more days than any other packing.
+- **How to spot this pattern?** "Minimise the maximum" or "maximise the minimum" with an easy yes/no check.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Monotonic predicate", "A condition that switches from false to true once as its input grows."],
+  ["Lower bound", "The first position with a value ≥ the target."],
+  ["Binary search on the answer", "Searching the value space with a feasibility check."],
+]} />

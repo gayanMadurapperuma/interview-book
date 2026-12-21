@@ -1,0 +1,104 @@
+---
+title: Communicating in technical rounds
+part: Seniority
+order: 9
+level: core
+summary: The communication skills scored in every technical round — thinking out loud, clarifying, structuring answers, taking hints, handling not knowing, disagreeing with an interviewer, the project deep dive, remote interviews, and the questions to ask at the end.
+---
+
+In coding, design and deep-dive rounds, **how you communicate** is scored alongside what you build. Interviewers can only credit reasoning they hear. Clear communication also makes them want to help you — and it's the clearest preview of what working with you would be like.
+
+## Thinking out loud — usefully
+
+- Narrate **decisions and reasons**, not keystrokes: "I'll use a min-heap of size k because we only need the top k and n is large."
+- Signal structure: "Three things to check: correctness, edge cases, complexity."
+- When stuck, say what you're exploring: "If the input were sorted, two pointers would work — can I sort without losing anything?"
+- Pause to think when needed: "Give me thirty seconds to consider the edge cases."
+
+## Clarifying before solving
+
+Ask questions that **change the solution**: input size, constraints, failure behaviour, users and scale. Then summarise: "So: up to a million events per second, at-least-once is fine, and counts can lag by a minute." It shows judgement and avoids solving the wrong problem.
+
+## Structuring answers
+
+<Diagram
+  caption="A reusable answer shape for explanation questions: headline first, then depth on demand."
+  chart={`flowchart LR
+    H["Headline<br/>one-sentence answer"] --> W["Why / how<br/>2–3 key points"]
+    W --> E["Example<br/>concrete case"]
+    E --> T["Trade-offs<br/>when it doesn't fit"]
+    T --> I["Invite depth<br/>'Want me to go deeper on X?'"]`}
+  steps={[
+    { nodes: ["H"], text: "Start with the answer in one sentence — interviewers often ask follow-ups based on it." },
+    { nodes: ["W", "E"], text: "Give the two or three key points and a concrete example." },
+    { nodes: ["T"], text: "Mention trade-offs or limits — it signals real experience." },
+    { nodes: ["I"], text: "Offer depth instead of monologuing; let the interviewer steer." },
+  ]}
+/>
+
+## Taking hints
+
+A hint is the interviewer trying to help you succeed. Acknowledge it, think about it out loud, and use it: "Good point — if I process from the right, I already know the next greater element… so a stack works." Ignoring hints is a common reason for "no hire".
+
+## Not knowing something
+
+- Say so honestly and reason from first principles: "I haven't used Cassandra's lightweight transactions, but I'd expect them to use Paxos, so they'd be slower — I'd use them only for the uniqueness check."
+- Don't bluff; interviewers probe and bluffing destroys trust.
+
+## Disagreeing with the interviewer
+
+Sometimes an interviewer challenges a correct choice to test conviction. Respond with reasoning, consider their point genuinely, and either adjust or explain respectfully: "I see the concern about hot partitions. With a random suffix on the key we'd spread writes, at the cost of scatter-gather reads; for this read-light workload I'd still keep it."
+
+## The project deep dive
+
+"Walk me through a project you're proud of" — common for senior roles. Prepare a 10-minute version:
+
+1. **Context and goal** (business problem, constraints, your role).
+2. **Architecture** — draw it.
+3. **Key decisions** — alternatives considered and why you chose.
+4. **Hardest problem** and how you solved it.
+5. **Results** — numbers.
+6. **What you'd do differently** now.
+
+Expect deep follow-ups on any box in the diagram. Only present work you know inside out.
+
+## Remote interviews
+
+- Test audio, camera and the coding/whiteboard tool beforehand; have a backup (phone hotspot).
+- Narrate more than in person — the interviewer can't see your notes or face as well.
+- Share your screen deliberately; zoom diagrams; type clearly named variables.
+
+## Questions to ask at the end
+
+Good questions show interest and help you decide:
+
+- "What does success look like in the first six months for this role?"
+- "What's the biggest technical challenge the team faces this year?"
+- "How are technical decisions made — design docs, reviews, RFCs?"
+- "How does on-call work, and how often are people paged?"
+- "How do engineers here use AI tools day to day?"
+- "What do you enjoy most and least about working here?"
+
+Avoid questions answered on the careers page, and save compensation for the recruiter.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Walk me through a project you're proud of.">
+
+I'd start with the business context and my role in a sentence or two, then draw the architecture and walk through how a request or data flows through it. Next I'd focus on two or three key decisions: what alternatives we considered, the trade-offs, and why we chose what we did. Then the hardest problem we hit — say, data consistency during a migration — and how I solved it. I'd give the measurable results, and finish with what I'd do differently today. Throughout, I'd make clear which parts I personally designed or drove, and invite questions on any component.
+
+<Fragment slot="deeper">
+
+- **How long?** About ten minutes, leaving time for follow-ups.
+- **Confidential details?** Anonymise names and numbers but keep the reasoning.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Thinking out loud", "Narrating reasoning so interviewers can evaluate and help."],
+  ["Project deep dive", "A round where you explain a past project's design and decisions in depth."],
+  ["Headline-first answer", "Giving the conclusion first, then supporting detail."],
+]} />

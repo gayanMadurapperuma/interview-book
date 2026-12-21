@@ -1,0 +1,100 @@
+---
+title: "ML system design: search ranking"
+part: ML system design
+order: 36
+level: advanced
+summary: Designing search for an e-commerce or content site — query understanding, hybrid lexical and semantic retrieval, learning-to-rank with pointwise, pairwise and listwise models, features and click-based labels, typeahead, evaluation with NDCG and A/B tests, and latency budgets.
+---
+
+Search differs from recommendations in one crucial way: the user **tells you what they want**. The system must understand the query, retrieve everything relevant, and rank the best first — in about 100–200 ms. It's asked as "design Amazon product search", "design search for Airbnb listings" or "improve search relevance".
+
+## 1. Clarify
+
+- Corpus size and type (100M products with titles, descriptions, attributes, images).
+- Query volume (say 20k QPS peak), latency budget (p99 under 200 ms).
+- Objective: relevance first, then business value (conversion, revenue) — with guardrails against ranking irrelevant but profitable items.
+- Personalisation? Filters and facets? Multiple languages?
+
+## 2. Architecture
+
+<Diagram
+  caption="A search request: understand the query, retrieve from lexical and vector indexes, rank in stages."
+  chart={`flowchart LR
+    Q["Query: 'red running shoes men'"] --> QU["Query understanding<br/>spelling, synonyms, intent,<br/>category, attribute extraction"]
+    QU --> LEX["Lexical retrieval<br/>BM25 inverted index"]
+    QU --> SEM["Semantic retrieval<br/>embedding ANN"]
+    LEX --> MERGE["Merge + dedupe<br/>~1,000 candidates"]
+    SEM --> MERGE
+    MERGE --> L1["Stage 1 ranker<br/>fast, ~1,000 → 200"]
+    L1 --> L2["Stage 2 ranker<br/>learning-to-rank, rich features"]
+    L2 --> BIZ["Business rules<br/>filters, boosts, diversity"]
+    BIZ --> RES["Results page"]`}
+  steps={[
+    { nodes: ["Q", "QU"], text: "Query understanding normalises and enriches: spelling correction, synonyms ('sneakers' → 'running shoes'), detected category, and attributes (colour = red, gender = men) used as filters." },
+    { nodes: ["LEX", "SEM"], text: "Hybrid retrieval: BM25 catches exact terms (brands, model numbers); embedding retrieval catches meaning ('shoes for marathon training')." },
+    { nodes: ["MERGE", "L1"], text: "Candidates are merged (e.g. reciprocal rank fusion) and a cheap first-stage ranker trims them." },
+    { nodes: ["L2"], text: "A learning-to-rank model scores the top few hundred with rich query, document and user features." },
+    { nodes: ["BIZ", "RES"], text: "Business logic applies hard filters (availability), boosts, diversity and sponsored slots, then the page is returned." },
+  ]}
+/>
+
+Retrieval engines: OpenSearch/Elasticsearch (with vector support), Vespa, or a separate vector store — see [Search engines](/sd/search-engines/) and [Advanced RAG](/ai/advanced-rag/) for hybrid retrieval.
+
+## 3. Learning to rank
+
+| Approach | Trains on | Example |
+|---|---|---|
+| Pointwise | each (query, doc) → relevance score | regression/classification on clicks |
+| Pairwise | which of two docs is better for a query | RankNet, LambdaMART (GBDT) |
+| Listwise | optimise the whole list's metric | LambdaMART with NDCG, listwise neural losses |
+
+**LambdaMART** (gradient-boosted trees with a ranking objective) is a strong, common default; neural cross-encoders (query and document encoded together) are more accurate but costlier — used on the top few dozen.
+
+**Features**: text match (BM25 per field, exact phrase match), semantic similarity, document quality (ratings, reviews, return rate), popularity and freshness, query–document behavioural signals (historical CTR for this query and product), personalisation (user's brand affinity, size), price relative to the query's typical range.
+
+## 4. Labels
+
+- **Implicit feedback**: clicks, add-to-cart, purchases — weighted (purchase > cart > click). Correct for **position bias** (clicks favour top results) with click models or randomisation.
+- **Human relevance judgements**: raters label (query, result) pairs on a scale — expensive but unbiased; essential for evaluation sets and tail queries.
+- **LLM-assisted judgements** can scale labelling for evaluation, validated against human labels (see [Grading and LLM judges](/ai/grading-and-llm-judges/)).
+
+## 5. Typeahead (autocomplete)
+
+Suggest queries as the user types, within ~50 ms: a prefix index (trie or sorted prefix → top completions precomputed from query logs), ranked by popularity, freshness and personalisation, with spelling tolerance and filtering of offensive suggestions. Cache aggressively at the edge. See [Tries](/dsa/tries/).
+
+## 6. Evaluation
+
+- **Offline**: NDCG@10, MRR, precision@k on judged query sets — sliced by head, torso and tail queries.
+- **Online**: A/B tests on search conversion, click-through, zero-result rate, query reformulation rate (users rephrasing = failure), time to first click.
+- **Interleaving**: mix results from two rankers in one list; more sensitive than A/B for ranking comparisons.
+
+## 7. Latency and scale
+
+- Shard the index by document; replicate shards for QPS; scatter-gather with per-shard timeouts.
+- Budget: query understanding ~10 ms, retrieval ~40 ms, ranking ~50 ms, overhead ~20 ms.
+- Cache popular queries' results (short TTL); precompute document features; batch ranking inference.
+- Index updates: near-real-time for price and stock (separate fast-updating fields), batch for heavy features.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you improve search relevance for an e-commerce site?">
+
+I'd start by measuring: build a judged evaluation set across head and tail queries and track NDCG offline, plus online metrics like search conversion, zero-result rate and reformulations. Architecturally, I'd make sure query understanding handles spelling, synonyms and attribute extraction, and use hybrid retrieval — BM25 for exact matches like brands and model numbers, embeddings for meaning — merged into a candidate set. Then a learning-to-rank model, such as LambdaMART, trained on purchase- and click-weighted labels corrected for position bias, with features for text match, semantic similarity, product quality, popularity and personalisation; a cross-encoder can re-score the top results. Every change ships behind an A/B test or interleaving experiment, and I'd watch tail queries separately since they're where relevance usually breaks.
+
+<Fragment slot="deeper">
+
+- **Why hybrid retrieval?** Lexical handles exact terms; semantic handles paraphrase; together they cover each other's gaps.
+- **What's position bias?** Top results get clicked more regardless of relevance, so raw clicks overstate them.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Learning to rank", "Training models to order documents by relevance for a query."],
+  ["LambdaMART", "A gradient-boosted tree ranking algorithm optimising list metrics."],
+  ["NDCG", "Normalised discounted cumulative gain: rewards relevant results near the top."],
+  ["Hybrid retrieval", "Combining lexical and semantic retrieval."],
+  ["Interleaving", "Comparing rankers by mixing their results in one list."],
+]} />

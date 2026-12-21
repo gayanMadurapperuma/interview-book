@@ -1,0 +1,108 @@
+---
+title: HTTP/1.1, HTTP/2 and HTTP/3
+part: Networking
+order: 16
+level: core
+summary: How HTTP evolved and why — HTTP/1.1 keep-alive and its head-of-line blocking, HTTP/2 binary framing, multiplexed streams and header compression, HTTP/3 over QUIC with independent streams, faster handshakes and connection migration — plus what each means for APIs, gRPC and load balancers.
+---
+
+HTTP's semantics — methods, status codes, headers — have stayed stable for decades. What changed is how messages travel on the wire. Each version fixed the previous one's performance bottleneck, and knowing them explains why gRPC needs HTTP/2, why load balancers care which version you speak, and what HTTP/3 actually improves.
+
+## HTTP/1.1
+
+Text-based request and response, one at a time per connection.
+
+```text
+GET /orders/42 HTTP/1.1
+Host: api.example.com
+Accept: application/json
+
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 52
+```
+
+- **Keep-alive** (default in 1.1) reuses a connection for sequential requests.
+- **Head-of-line blocking at the HTTP layer**: a slow response blocks the next request on that connection. Pipelining tried to fix it but was never usable in practice.
+- Browsers open ~6 connections per host to parallelise; sites resorted to domain sharding, sprites and bundling.
+- Headers are repeated uncompressed with every request (cookies can be kilobytes).
+
+## HTTP/2
+
+<Diagram
+  caption="HTTP/2 splits messages into frames on numbered streams and interleaves them over one TCP connection."
+  chart={`flowchart LR
+    R1["Request A<br/>stream 1"] --> MUX["Binary framing layer<br/>HEADERS + DATA frames,<br/>interleaved"]
+    R2["Request B<br/>stream 3"] --> MUX
+    R3["Request C<br/>stream 5"] --> MUX
+    MUX --> TCP["One TCP + TLS connection"]
+    TCP --> LOSS["One lost packet<br/>stalls ALL streams<br/>(TCP head-of-line blocking)"]`}
+  steps={[
+    { nodes: ["R1", "R2", "R3"], text: "Each request/response pair is a stream with an ID. Many streams are in flight at once." },
+    { nodes: ["MUX"], text: "Messages are split into binary frames that can be interleaved, so a slow response doesn't block others. Headers are compressed with HPACK." },
+    { nodes: ["TCP"], text: "Everything shares one connection: one handshake, one congestion window, fewer sockets." },
+    { nodes: ["LOSS"], text: "But TCP delivers bytes in order, so a lost packet stalls every stream until it's retransmitted — worse than HTTP/1.1's six connections on lossy mobile networks." },
+  ]}
+/>
+
+- Binary framing, multiplexing, HPACK header compression, stream priorities, flow control per stream.
+- Server push existed but was dropped by browsers — preload hints and 103 Early Hints replaced it.
+- Negotiated via TLS ALPN (`h2`); cleartext `h2c` is used internally (gRPC between services).
+- **gRPC** requires HTTP/2: it uses long-lived streams, trailers for status, and bidirectional streaming ([gRPC and protobuf](/api/grpc/)).
+
+## HTTP/3 and QUIC
+
+HTTP/3 runs over **QUIC**, a transport built on UDP:
+
+| Improvement | How |
+|---|---|
+| No transport head-of-line blocking | each stream is independently reliable; loss on one doesn't stall others |
+| Faster setup | transport and TLS 1.3 handshakes combined — 1 round trip, 0-RTT on resumption |
+| Connection migration | connections identified by connection IDs, not IP/port — survive switching Wi-Fi to mobile |
+| Always encrypted | TLS 1.3 built in; even most transport headers encrypted |
+| Evolves faster | implemented in user space, not the kernel |
+
+Costs: UDP is sometimes blocked or rate-limited by networks (clients fall back to HTTP/2), QUIC uses more CPU than kernel TCP, and observability tools see less. Browsers discover HTTP/3 via the `Alt-Svc` header or HTTPS DNS records.
+
+## Comparison
+
+| | HTTP/1.1 | HTTP/2 | HTTP/3 |
+|---|---|---|---|
+| Transport | TCP | TCP | QUIC (UDP) |
+| Format | text | binary frames | binary frames |
+| Concurrency per connection | one at a time | multiplexed streams | multiplexed independent streams |
+| Header compression | none | HPACK | QPACK |
+| Handshake (with TLS 1.3) | TCP + TLS: 2 RTT | 2 RTT | 1 RTT (0-RTT resumption) |
+| HOL blocking | HTTP and TCP level | TCP level | none at transport |
+
+## What it means for backend engineers
+
+- **Edge**: enable HTTP/2 and HTTP/3 on the CDN or load balancer — users on mobile benefit most. Backends behind it can keep speaking HTTP/1.1 or HTTP/2.
+- **Service to service**: HTTP/1.1 with keep-alive pools is fine for most REST; HTTP/2 for gRPC and high-concurrency clients.
+- **Load balancing long-lived HTTP/2 connections**: an L4 balancer pins all of a client's requests to one backend for the connection's life — load becomes uneven. Use L7 (request-level) balancing for gRPC, or client-side balancing ([Load balancing](/sd/load-balancing/)).
+- **Streaming**: SSE works over all versions and multiplexes well on HTTP/2+; WebSockets are an HTTP/1.1 upgrade (with a separate HTTP/2 extension) ([Real-time APIs](/api/realtime-and-choosing/)).
+- **Node**: `http` (1.1), `http2` module, undici for clients; HTTP/3 support is still emerging — usually terminated at the edge.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What problems do HTTP/2 and HTTP/3 solve?">
+
+HTTP/1.1 handles one request at a time per connection, so a slow response blocks the next, and clients open several connections to parallelise; headers are also sent uncompressed every time. HTTP/2 introduced binary framing over a single connection, with many concurrent streams interleaved and compressed headers, which removed HTTP-level head-of-line blocking and reduced connection overhead — and made things like gRPC streaming possible. But it still runs on TCP, which delivers bytes in order, so one lost packet stalls every stream. HTTP/3 runs on QUIC over UDP, where streams are independently reliable, the transport and TLS handshakes are combined into one round trip, and connections can migrate between networks — which mostly helps mobile and lossy connections. For backends, it's typically enabled at the edge, while being careful to load-balance long-lived HTTP/2 connections at the request level.
+
+<Fragment slot="deeper">
+
+- **Why does gRPC need HTTP/2?** It relies on multiplexed streams, trailers and bidirectional streaming.
+- **Why can HTTP/2 be worse on bad networks?** TCP head-of-line blocking stalls all streams on one connection.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Multiplexing", "Many concurrent request streams over one connection."],
+  ["HPACK / QPACK", "Header compression schemes for HTTP/2 / HTTP/3."],
+  ["QUIC", "A UDP-based, encrypted, multiplexed transport underlying HTTP/3."],
+  ["ALPN", "TLS extension negotiating the application protocol, such as h2."],
+  ["Connection migration", "Keeping a QUIC connection alive across network changes."],
+]} />

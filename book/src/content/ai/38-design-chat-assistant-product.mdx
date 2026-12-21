@@ -1,0 +1,114 @@
+---
+title: "ML system design: a ChatGPT-style assistant"
+part: ML system design
+order: 38
+level: advanced
+summary: Designing a consumer chat assistant end to end — requirements and estimates, conversation storage, streaming over SSE, context assembly with memory and retrieval, tool use, model routing, safety layers, rate limits and cost control, scaling, and evaluation.
+---
+
+"Design ChatGPT" (or Claude, or an in-app assistant) is now a standard system design question. It combines classic concerns — storage, streaming, scaling, rate limits — with LLM-specific ones: context assembly, tools, safety, cost per token and evaluation.
+
+## 1. Requirements
+
+**Functional**: multi-turn conversations with streaming responses; conversation history and titles; file and image uploads; web search and other tools; per-user memory (opt-in); sharing a conversation.
+
+**Non-functional**: TTFT under ~1–2 s; reliable streaming on mobile networks; high availability; per-user and per-plan limits; privacy (data retention, deletion, training opt-out); safety.
+
+**Estimates** (illustrative): 50M daily users × 10 messages = 500M messages/day ≈ 6k/s average, ~20k/s peak. With ~2k input tokens (history + context) and ~500 output tokens per message, that's ~1T input and ~250B output tokens/day — **model cost dominates**, so caching, routing and limits are first-class design concerns.
+
+## 2. High-level design
+
+<Diagram
+  caption="A chat assistant: the chat service orchestrates context, the model call and tools, streaming tokens back over SSE."
+  chart={`flowchart LR
+    C["Client<br/>web / mobile"] -- "POST message,<br/>SSE stream" --> GW["API gateway<br/>auth, rate limits"]
+    GW --> CS["Chat service<br/>orchestrator"]
+    CS --> CONV[("Conversation store<br/>messages, metadata")]
+    CS --> CTX["Context builder<br/>history, memory, files"]
+    CTX --> MEM[("User memory")]
+    CTX --> VEC[("Vector index<br/>uploaded files")]
+    CS --> SAFE["Safety checks<br/>input + output"]
+    CS --> RT["Model router"]
+    RT --> LLM["LLM providers /<br/>inference platform"]
+    CS --> TOOLS["Tool executors<br/>search, code, connectors"]
+    CS --> Q["Events → analytics,<br/>title generation, evals"]`}
+  steps={[
+    { nodes: ["C", "GW"], text: "The client posts a message and opens a streaming response (SSE). The gateway authenticates and applies per-user and per-plan limits." },
+    { nodes: ["CS", "CONV"], text: "The chat service stores the user message, then orchestrates the turn. Conversations are stored per user, partitioned by conversation ID." },
+    { nodes: ["CTX", "MEM", "VEC"], text: "The context builder assembles the prompt: system instructions, recent turns (summarised when long), relevant memories and retrieved chunks from uploaded files." },
+    { nodes: ["SAFE", "RT", "LLM"], text: "Input checks run, the router picks a model (by plan, task and load), and the model streams tokens back." },
+    { nodes: ["TOOLS"], text: "If the model requests a tool, the service executes it (sandboxed), appends the result and continues the loop." },
+    { nodes: ["Q"], text: "After the turn, events feed analytics, async title generation, memory extraction and evaluation sampling." },
+  ]}
+/>
+
+## 3. Conversation storage
+
+- Tables: `conversations (id, user_id, title, created_at, updated_at)`, `messages (conversation_id, seq, role, content blocks, model, token counts, created_at)`.
+- Access pattern: list a user's conversations by recency; load one conversation's messages in order. A wide-column or key-value store (DynamoDB, Cassandra) partitioned by conversation ID with a sort key on `seq` fits well; Postgres works at smaller scale.
+- Large attachments in object storage; messages reference them.
+- **Branching** (edit and regenerate) — store a parent message ID so a conversation is a tree, with the active path tracked.
+- Deletion and retention policies enforced across messages, attachments, memories and vector indexes.
+
+## 4. Streaming
+
+Server-Sent Events over HTTP/2: the server forwards model deltas immediately. Persist the assistant message incrementally or at the end with its final status; send event IDs so a client that reconnects can resume or refetch the finished message. Handle client disconnects by cancelling the upstream model call (saves cost) unless background completion is a feature. See [Streaming responses](/ai/streaming-responses/).
+
+## 5. Context assembly
+
+The prompt has a token budget; the context builder fills it by priority:
+
+1. System instructions and tool definitions (stable — ideal for **prompt caching**).
+2. Recent turns verbatim; older turns replaced by a running **summary**.
+3. Relevant **memories** (facts the user allowed the assistant to remember), retrieved by similarity.
+4. Retrieved chunks from uploaded files ([RAG pipeline](/ai/building-a-rag-pipeline/)).
+
+Keeping the stable prefix first maximises cache hits across turns. See [Context engineering](/ai/context-engineering/).
+
+## 6. Tools and agents
+
+Web search, code execution in a sandbox, image generation and third-party connectors (often via [MCP](/ai/mcp/)) run through the [agent loop](/ai/the-agent-loop/): call the model, execute requested tools with timeouts and permission checks, append results, repeat with a step limit. Treat tool outputs as untrusted ([prompt injection](/ai/prompt-injection/)); require user confirmation for side-effecting actions.
+
+## 7. Model routing and cost control
+
+- Route by plan (free → smaller model), task (simple Q&A vs complex reasoning), and load (overflow to alternatives).
+- **Prompt caching** for system prompts and long conversations; summarisation to cap context growth.
+- Per-user token budgets and message limits by plan; graceful messaging when limits are hit.
+- Fallback providers/models on errors or refusals with appropriate handling ([Reliability and fallbacks](/ai/reliability-and-fallbacks/)).
+
+## 8. Safety layers
+
+Input classification (abuse, self-harm, policy categories), model-level safety, output checks, and rate limits on abuse patterns. Specific handling for sensitive categories, age-appropriate policies, and audit logging. See [Guardrails and privacy](/ai/guardrails-and-privacy/).
+
+## 9. Scaling and reliability
+
+- Chat service is stateless; scale horizontally. Long-lived streaming connections need load balancers with long idle timeouts and connection draining on deploy.
+- Model capacity is the bottleneck: queue with priorities, shed free-tier load first, show "high demand" states rather than failing everything.
+- Multi-region with conversation data in the user's home region; provider capacity across regions.
+
+## 10. Evaluation and feedback
+
+Thumbs up/down and regenerate signals, sampled conversations graded by LLM judges and humans against rubrics, regression eval suites for every prompt or model change, and A/B tests on engagement and satisfaction. See [Why evals](/ai/why-evals/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a ChatGPT-style assistant. Where are the hardest parts?">
+
+The skeleton is familiar — a gateway with auth and rate limits, a stateless chat service, a conversation store partitioned by conversation ID, and SSE streaming of model output. The hard parts are LLM-specific. First, context assembly within a token budget: system instructions and tools first for prompt caching, then recent turns, a running summary of older ones, relevant user memories and retrieved file chunks. Second, cost: at hundreds of millions of messages a day, model tokens dominate, so routing by plan and task, caching, summarisation and per-user budgets are core design. Third, tools: an agent loop with sandboxed execution, timeouts, confirmation for side effects, and treating tool output as untrusted. Fourth, safety and privacy: input and output checks, retention and deletion across every store. And reliability under scarce model capacity — priority queues, load shedding and fallback models — plus continuous evaluation for every prompt or model change.
+
+<Fragment slot="deeper">
+
+- **Client disconnects mid-stream?** Cancel the upstream call, or finish in the background and let the client refetch.
+- **Long conversations?** Summarise older turns and retrieve relevant earlier messages on demand.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Context builder", "Component that assembles the prompt from instructions, history, memory and retrieval."],
+  ["Prompt caching", "Reusing processed prompt prefixes to cut latency and cost."],
+  ["Model routing", "Choosing a model per request based on plan, task and load."],
+  ["Conversation branching", "Storing edits and regenerations as a tree of messages."],
+]} />

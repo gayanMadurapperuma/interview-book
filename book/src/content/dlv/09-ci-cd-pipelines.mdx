@@ -1,0 +1,129 @@
+---
+title: CI/CD pipelines
+part: Delivery
+order: 9
+level: core
+summary: Continuous integration, continuous delivery and continuous deployment, the stages of a pipeline for a Node.js service, a GitHub Actions example, build once and promote artifacts, caching and speed, pipeline security and supply chain, and measuring delivery with the DORA metrics.
+---
+
+A delivery pipeline turns a merged change into running software, automatically and repeatably. The goal is **small changes, shipped often, with fast feedback and low risk** — which the DORA research consistently links to both speed and stability.
+
+## CI, CD and CD
+
+- **Continuous integration**: every change is merged to main frequently and verified automatically (build, lint, tests).
+- **Continuous delivery**: every change that passes the pipeline is **releasable**; deployment to production is a button press.
+- **Continuous deployment**: every passing change is deployed to production automatically, usually with progressive rollout and automated checks.
+
+## Pipeline stages
+
+<Diagram
+  caption="A typical pipeline: fast checks first, build one immutable artifact, then promote it through environments."
+  chart={`flowchart LR
+    PR["Pull request"] --> FAST["Fast checks<br/>lint, types, unit tests"]
+    FAST --> INT["Integration tests<br/>containers"]
+    INT --> SEC["Security<br/>deps, secrets, SAST, image scan"]
+    SEC --> MERGE["Merge to main"]
+    MERGE --> BUILD["Build artifact once<br/>image tagged with commit SHA"]
+    BUILD --> STG["Deploy to staging<br/>smoke + E2E"]
+    STG --> PROD["Deploy to production<br/>canary → full"]
+    PROD --> VER["Verify<br/>SLO metrics, auto-rollback"]`}
+  steps={[
+    { nodes: ["PR", "FAST"], text: "On every PR, run the fastest checks first so authors get feedback in minutes: formatting, lint, type checks, unit tests." },
+    { nodes: ["INT", "SEC"], text: "Then integration tests with real dependencies in containers, plus dependency audit, secret scanning, static analysis and container image scanning." },
+    { nodes: ["MERGE", "BUILD"], text: "After merge, build one immutable artifact — a container image tagged with the commit SHA, with an SBOM and signature." },
+    { nodes: ["STG"], text: "Deploy that exact artifact to staging; run smoke and critical E2E tests." },
+    { nodes: ["PROD", "VER"], text: "Promote the same artifact to production progressively, watching error rates and latency, and roll back automatically on regression." },
+  ]}
+/>
+
+## Example: GitHub Actions for a Node service
+
+```yaml
+name: ci
+on:
+  pull_request:
+  push: { branches: [main] }
+
+permissions: { contents: read }            # least privilege by default
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run lint && npm run typecheck
+      - run: npm test -- --coverage          # unit + integration (Testcontainers uses the runner's Docker)
+
+  build-and-deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions: { contents: read, id-token: write }   # OIDC to the cloud, no long-lived keys
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: arn:aws:iam::123456789012:role/deploy, aws-region: eu-west-1 }
+      - run: ./scripts/build-and-push.sh "$GITHUB_SHA"
+      - run: ./scripts/deploy.sh staging "$GITHUB_SHA"
+      - run: ./scripts/smoke.sh staging
+      - run: ./scripts/deploy.sh production "$GITHUB_SHA"   # protected environment with required reviewers or checks
+```
+
+## Principles
+
+- **Build once, promote the artifact**: never rebuild per environment; configuration comes from the environment ([Config and storage](/k8s/config-and-storage/)).
+- **Everything as code**: pipeline definitions, infrastructure, dashboards and alerts live in the repo.
+- **Fast feedback**: target under ~10 minutes for PR checks. Cache dependencies and Docker layers, parallelise tests, run only affected projects in monorepos.
+- **Main stays green**: a broken main is everyone's top priority; use merge queues to test changes against the latest main before merging.
+- **Deploy small and often**: smaller batches are easier to review, test, roll back and debug.
+- **Separate deploy from release**: ship code dark, enable with flags ([Feature flags](/dlv/feature-flags/)).
+
+## Pipeline security and supply chain
+
+Pipelines hold the keys to production, making them prime targets:
+
+- Use **OIDC federation** to cloud providers instead of long-lived secrets in CI.
+- Least-privilege tokens (`permissions:` blocks); separate deploy roles per environment.
+- **Pin third-party actions** to commit SHAs; review what they do.
+- Protect branches and environments; require reviews for pipeline changes.
+- Generate an **SBOM**, sign images (cosign/Sigstore), record **provenance** (SLSA), and verify signatures at deploy time ([Supply chain security](/sec/supply-chain-security/)).
+- Never run untrusted PR code with secrets available (`pull_request_target` pitfalls).
+
+## Measuring delivery: DORA metrics
+
+| Metric | Measures | Elite teams (indicative) |
+|---|---|---|
+| Deployment frequency | how often you deploy to production | on demand, many per day |
+| Lead time for changes | commit to running in production | under a day |
+| Change failure rate | deployments causing incidents or rollbacks | low (roughly 0–15%) |
+| Time to restore service | recovery time after a failure | under an hour |
+
+The research's key finding: speed and stability **go together** — teams that deploy small changes often also fail less and recover faster. Use the metrics to improve your own system, not to compare teams.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Describe a CI/CD pipeline you'd set up for a Node.js service.">
+
+On every pull request, fast checks run first — lint, type checks and unit tests — then integration tests against real Postgres and Redis in containers, plus dependency audit, secret scanning and static analysis, with a target of under ten minutes. After merge, the pipeline builds one immutable container image tagged with the commit SHA, with an SBOM and signature, and promotes that same artifact through environments: deploy to staging, run smoke and critical end-to-end tests, then deploy to production progressively with a canary, watching error rate and latency and rolling back automatically on regressions. The pipeline authenticates to the cloud with OIDC instead of stored keys, third-party actions are pinned, and production deploys are a protected environment. I'd track the DORA metrics — deployment frequency, lead time, change failure rate and time to restore — to see whether changes to the process help.
+
+<Fragment slot="deeper">
+
+- **Why build once?** So what you tested is exactly what you deploy.
+- **Continuous delivery vs deployment?** Always releasable versus automatically released.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Continuous integration", "Merging frequently and verifying each change automatically."],
+  ["Continuous delivery", "Keeping every change in a releasable state."],
+  ["Continuous deployment", "Automatically deploying every change that passes the pipeline."],
+  ["Artifact promotion", "Deploying the same built artifact through successive environments."],
+  ["DORA metrics", "Deployment frequency, lead time, change failure rate and time to restore."],
+  ["OIDC federation", "CI obtaining short-lived cloud credentials without stored secrets."],
+]} />

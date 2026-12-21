@@ -1,0 +1,145 @@
+---
+title: Heaps and priority queues
+part: Trees & heaps
+order: 13
+level: core
+summary: The binary heap as an array, sift-up and sift-down, building a heap in O(n), a typed MinHeap in TypeScript, and the heap patterns — top-K, k-way merge, two heaps for a running median, and scheduling.
+---
+
+A **heap** keeps the smallest (min-heap) or largest (max-heap) element at the top, with O(log n) insert and remove-top and O(1) peek. It's the implementation behind a **priority queue** — "always process the most urgent item next" — and the core of top-K, merging and scheduling problems.
+
+<Analogy>
+  A hospital emergency room. Patients don't leave in arrival order; the most critical is always seen next. When a new patient arrives, they're slotted in by urgency — not sorted against everyone, just placed correctly relative to a few others.
+</Analogy>
+
+## The array layout
+
+A binary heap is a **complete** binary tree stored in an array: node `i` has children `2i + 1` and `2i + 2`, and parent `(i − 1) >> 1`. The only rule: every parent ≤ its children (min-heap). Siblings are unordered — a heap is not sorted.
+
+<Diagram
+  caption="Inserting 1 into a min-heap: append at the end, then sift up while smaller than the parent."
+  chart={`flowchart TB
+    A((2)) --> B((4))
+    A --> C((3))
+    B --> D((7))
+    B --> E((5))
+    C --> F((1))`}
+  steps={[
+    { nodes: ["F"], text: "The new value 1 is appended in the next free slot (index 5), keeping the tree complete." },
+    { nodes: ["F", "C"], text: "1 is smaller than its parent 3, so they swap. The heap rule is restored below." },
+    { nodes: ["C", "A"], text: "1 is now compared with 2 at the root, smaller again, so swap. 1 is the new minimum. At most log n swaps." },
+    { nodes: ["A"], text: "Removing the min works the other way: move the last element to the root and **sift down**, swapping with the smaller child." },
+  ]}
+/>
+
+## A MinHeap in TypeScript
+
+JavaScript has no built-in heap, so interviewers expect you to write one (or ask whether you may assume one).
+
+```ts
+class MinHeap<T> {
+  private a: T[] = [];
+  constructor(private less: (x: T, y: T) => boolean) {}
+  get size() { return this.a.length; }
+  peek(): T | undefined { return this.a[0]; }
+  push(x: T): void {
+    const a = this.a; a.push(x);
+    let i = a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!this.less(a[i], a[p])) break;
+      [a[i], a[p]] = [a[p], a[i]]; i = p;
+    }
+  }
+  pop(): T | undefined {
+    const a = this.a; if (!a.length) return undefined;
+    const top = a[0], last = a.pop()!;
+    if (a.length) {
+      a[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1; let m = i;
+        if (l < a.length && this.less(a[l], a[m])) m = l;
+        if (r < a.length && this.less(a[r], a[m])) m = r;
+        if (m === i) break;
+        [a[i], a[m]] = [a[m], a[i]]; i = m;
+      }
+    }
+    return top;
+  }
+}
+// const h = new MinHeap<[number, string]>((x, y) => x[0] < y[0]);
+```
+
+A max-heap is the same with the comparison flipped. **Building** a heap from n items by sifting down from the middle is O(n), not O(n log n).
+
+## Pattern 1: top-K
+
+To keep the **k largest**, use a **min-heap of size k**: push each item, and pop when the size exceeds k. The heap's top is the k-th largest. O(n log k) time, O(k) space.
+
+```ts
+function findKthLargest(nums: number[], k: number): number {
+  const h = new MinHeap<number>((x, y) => x < y);
+  for (const x of nums) { h.push(x); if (h.size > k) h.pop(); }
+  return h.peek()!;
+}
+```
+
+Alternatives: **quickselect** (average O(n)) for a single k-th element; **bucket sort** by frequency for Top K Frequent (O(n)).
+
+## Pattern 2: k-way merge
+
+Merge k sorted lists by keeping the current head of each in a min-heap: pop the smallest, push its successor. O(N log k). Also: Kth Smallest in a Sorted Matrix, Find K Pairs with Smallest Sums, Smallest Range Covering K Lists.
+
+## Pattern 3: two heaps (running median)
+
+Keep the smaller half in a **max-heap** and the larger half in a **min-heap**, balanced so their sizes differ by at most one. The median is the top of the bigger heap, or the average of both tops.
+
+```ts
+class MedianFinder {
+  private lo = new MinHeap<number>((x, y) => x > y);   // max-heap
+  private hi = new MinHeap<number>((x, y) => x < y);   // min-heap
+  addNum(x: number) {
+    this.lo.push(x);
+    this.hi.push(this.lo.pop()!);                       // keep every lo ≤ every hi
+    if (this.hi.size > this.lo.size) this.lo.push(this.hi.pop()!);
+  }
+  findMedian(): number {
+    return this.lo.size > this.hi.size ? this.lo.peek()! : (this.lo.peek()! + this.hi.peek()!) / 2;
+  }
+}
+```
+
+## Pattern 4: scheduling and simulation
+
+- **Meeting Rooms II**: sort by start; a min-heap of end times; reuse a room if the earliest end ≤ the new start. Heap size = rooms needed.
+- **Task Scheduler**, **Reorganize String**: max-heap by remaining count, with a cooldown queue.
+- **IPO**, **Course Schedule III**: greedy choices with a heap of candidates.
+- **Dijkstra's algorithm** uses a min-heap of tentative distances (see [Shortest paths](/dsa/shortest-paths/)).
+
+## Recognising it
+
+"k largest/smallest/most frequent/closest", "merge k sorted", "median of a stream", "always pick the cheapest/earliest next", scheduling with deadlines.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Find the k most frequent elements in an array.">
+
+First I count frequencies with a hash map in O(n). Then I keep a min-heap of size k ordered by frequency: I push each distinct element and pop whenever the heap exceeds k, which always discards the least frequent candidate. At the end the heap holds the k most frequent. That's O(n log k) time and O(n) space for the counts. If we need better, frequencies are bounded by n, so I can bucket elements by frequency and read buckets from highest to lowest, which is O(n).
+
+<Fragment slot="deeper">
+
+- **Why a min-heap for the largest?** Its top is the weakest of the current top k, so it's the one to evict.
+- **Why is building a heap O(n)?** Most nodes are near the bottom and sift down only a short distance.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Heap", "A complete binary tree where each parent is ≤ (min-heap) or ≥ (max-heap) its children."],
+  ["Priority queue", "An abstract type that returns the highest-priority item; usually a heap."],
+  ["Sift up / sift down", "Swapping a node with its parent or child to restore the heap rule."],
+  ["Quickselect", "Partition-based selection of the k-th element in average O(n)."],
+]} />

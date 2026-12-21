@@ -1,10 +1,11 @@
-export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi';
+export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi' | 'dsa' | 'lld' | 'beh' | 'cs' | 'dlv';
 
-export type ShelfKey = 'lang' | 'backend' | 'infra' | 'data-ai' | 'practice';
+export type ShelfKey = 'lang' | 'cs' | 'backend' | 'infra' | 'data-ai' | 'practice';
 
 /** Shelves group volumes in the Library menu and on the home page. A new volume only declares its shelf. */
 export const SHELVES: { key: ShelfKey; name: string }[] = [
   { key: 'lang', name: 'Languages' },
+  { key: 'cs', name: 'Computer Science' },
   { key: 'backend', name: 'Backend' },
   { key: 'infra', name: 'Infrastructure' },
   { key: 'data-ai', name: 'Data & AI' },
@@ -46,7 +47,7 @@ export const SUBJECTS: Subject[] = [
     key: 'db', name: 'Databases', short: 'DB', volume: 'IV', shelf: 'backend',
     tagline: 'SQL, transactions, indexes and scaling data.',
     blurb: 'Relational fundamentals, transactions and isolation, indexes and query plans, and how data stores scale.',
-    parts: ['Fundamentals', 'Transactions', 'Performance', 'Scale', 'Data platform'],
+    parts: ['Fundamentals', 'Transactions', 'Performance', 'Scale', 'Data platform', 'Specialised databases'],
   },
   {
     key: 'sd', name: 'System Design', short: 'SD', volume: 'V', shelf: 'backend',
@@ -58,19 +59,19 @@ export const SUBJECTS: Subject[] = [
     key: 'api', name: 'APIs', short: 'API', volume: 'VI', shelf: 'backend',
     tagline: 'HTTP, REST, GraphQL, gRPC and real-time.',
     blurb: 'HTTP from the ground up, REST and GraphQL done properly, and when gRPC, WebSockets or server-sent events fit better.',
-    parts: ['HTTP', 'REST', 'GraphQL', 'Beyond request–response'],
+    parts: ['HTTP', 'REST', 'GraphQL', 'Beyond request–response', 'API operations'],
   },
   {
     key: 'sec', name: 'Security', short: 'Sec', volume: 'VII', shelf: 'infra',
     tagline: 'Auth, OAuth, web vulnerabilities and secrets.',
     blurb: 'Authentication, OAuth and tokens, authorisation, the classic web vulnerabilities, and keeping secrets and infrastructure safe.',
-    parts: ['Foundations', 'Identity', 'Web security', 'Infrastructure security'],
+    parts: ['Foundations', 'Identity', 'Web security', 'Infrastructure security', 'Secure engineering'],
   },
   {
     key: 'k8s', name: 'Kubernetes', short: 'K8s', volume: 'VIII', shelf: 'infra',
     tagline: 'Containers, Kubernetes and running in production.',
     blurb: 'Containers and Docker, how Kubernetes schedules and connects them, and running a production Node service on a cluster.',
-    parts: ['Containers', 'Kubernetes core', 'Running in production'],
+    parts: ['Containers', 'Kubernetes core', 'Running in production', 'Platform engineering'],
   },
   {
     key: 'aws', name: 'AWS', short: 'AWS', volume: 'IX', shelf: 'infra',
@@ -94,13 +95,43 @@ export const SUBJECTS: Subject[] = [
     key: 'ai', name: 'AI Engineering', short: 'AI', volume: 'XII', shelf: 'data-ai',
     tagline: 'Building products on LLMs: RAG, agents, evals.',
     blurb: 'Shipping features on top of large language models as a backend engineer: how models work, calling them well, prompt and context engineering, retrieval, tools and agents, MCP, evals, cost and reliability in production, security, and three systems built end to end.',
-    parts: ['Foundations', 'Talking to models', 'Prompts & context', 'Retrieval', 'Tools & agents', 'Evals', 'Production', 'Safety & security', 'Case studies'],
+    parts: ['Foundations', 'Talking to models', 'Prompts & context', 'Retrieval', 'Tools & agents', 'Evals', 'Production', 'Safety & security', 'Case studies', 'Engineering with AI', 'ML foundations', 'ML system design'],
   },
   {
     key: 'sdi', name: 'System Design Interviews', short: 'SDI', volume: 'XIII', shelf: 'backend',
     tagline: 'Five full interview designs, one per pattern family.',
     blurb: 'What top companies ask in the system design round, grouped into pattern families, and five designs worked end to end the way you would in the interview: requirements, estimates, APIs and data, the high-level design, algorithm deep dives, failure handling, and how to adapt each pattern to related questions.',
-    parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator'],
+    parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator', 'Payment system', 'Web crawler', 'Job scheduler', 'Typeahead', 'Live comments'],
+  },
+  {
+    key: 'dsa', name: 'Algorithms & Data Structures', short: 'DSA', volume: 'XIV', shelf: 'cs',
+    tagline: 'The coding round: patterns, proofs and TypeScript.',
+    blurb: 'Everything the coding round tests, in TypeScript: complexity, the core data structures, graph and tree algorithms, the problem-solving patterns that cover most interview questions, dynamic programming, and how to work through a problem out loud.',
+    parts: ['Foundations', 'Linear structures', 'Trees & heaps', 'Graphs', 'Techniques', 'Dynamic programming', 'Interview practice'],
+  },
+  {
+    key: 'lld', name: 'Low-Level Design & Architecture', short: 'LLD', volume: 'XV', shelf: 'backend',
+    tagline: 'SOLID, patterns, clean architecture, LLD rounds.',
+    blurb: 'Designing code that lasts: SOLID and the design patterns backends actually use, clean and hexagonal architecture, domain-driven design, refactoring, and the low-level design interview worked end to end on six classic problems.',
+    parts: ['Principles', 'Design patterns', 'Architecture', 'LLD interviews'],
+  },
+  {
+    key: 'beh', name: 'Behavioural & Career', short: 'Beh', volume: 'XVI', shelf: 'practice',
+    tagline: 'Stories, seniority signals, offers and growth.',
+    blurb: 'The rounds that decide the level: building STAR stories, leadership-principle questions, conflict and failure, what senior and staff signals look like, the resume, negotiating an offer, a prep plan, and staying relevant as AI changes the job.',
+    parts: ['The behavioural round', 'Stories', 'Seniority', 'Career'],
+  },
+  {
+    key: 'cs', name: 'Computer Science Foundations', short: 'CS', volume: 'XVII', shelf: 'cs',
+    tagline: 'OS, concurrency, networking and how code runs.',
+    blurb: 'The theory under every backend: processes, threads, memory and file systems; concurrency, locks and memory models; how networks deliver a request from DNS to TCP, TLS and HTTP/3; and how code is compiled, run and encoded.',
+    parts: ['Operating systems', 'Concurrency', 'Networking', 'Runtimes & data'],
+  },
+  {
+    key: 'dlv', name: 'Testing & Delivery', short: 'Dlv', volume: 'XVIII', shelf: 'infra',
+    tagline: 'Tests, CI/CD, IaC, releases and on-call.',
+    blurb: 'Getting changes to production safely: the testing strategy from unit to contract and property-based tests, TDD, Git workflows, CI/CD pipelines, infrastructure as code with Terraform and CDK, release strategies, SRE practice and incident management.',
+    parts: ['Testing', 'Delivery', 'Infrastructure as code', 'Reliability'],
   },
 ];
 

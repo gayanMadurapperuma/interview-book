@@ -15,11 +15,12 @@ const vols = SUBJECTS.map((s) => {
     <section class="cover">
       <p class="caps cover-kicker">A reference for software interviews</p>
       <h1><span class="the">The</span> Interview Book</h1>
-      <p class="cover-sub">JavaScript, Node.js, TypeScript, databases, system design, APIs, security, Kubernetes, AWS, data engineering and AI engineering — explained from first principles, in plain words, with a diagram for every idea.</p>
+      <p class="cover-sub">Everything a backend engineer needs for interviews and for the years after — JavaScript, Node.js and TypeScript; algorithms and design; databases, distributed systems and real interview cases; CS foundations, security, cloud, delivery, data and AI engineering. Explained from first principles, in plain words, with a diagram for every idea.</p>
       <p class="cover-meta">
         <span><b>{vols.length}</b> volumes</span>
         <span><b>{all.length}</b> chapters</span>
         <span><b>{SCENARIOS.length}</b> step-through demos</span>
+        <span id="homeRead" hidden></span>
       </p>
     </section>
 
@@ -46,13 +47,25 @@ const vols = SUBJECTS.map((s) => {
               <p class="vol-parts">{v.parts.join(' · ')}</p>
             </div>
             <div class="vol-side">
-              <span class="vol-count">{v.count} chapters</span>
+              <span class="vol-count" data-vol-count={v.key} data-total={v.count}>{v.count} chapters</span>
+              <span class="vol-prog" aria-hidden="true"><span data-vol-bar={v.key}></span></span>
               {v.first && <a class="vol-begin" href={withBase(`/${v.key}/${slugOf(v.first)}/`)}>Begin reading →</a>}
             </div>
           </li>
         ))}
       </ol>
       ))}
+    </section>
+
+    <section class="practice-band" aria-labelledby="practice-h">
+      <h2 id="practice-h" class="caps">Practise and plan</h2>
+      <div class="practice-grid">
+        <a href={withBase('/paths/')}><b>Learning paths</b><span>Week-by-week plans for mid, senior and staff backend, AI and data engineering roles.</span></a>
+        <a href={withBase('/practice/')}><b>Flashcards</b><span>Key terms, interview questions and scenarios with spaced repetition.</span></a>
+        <a href={withBase('/practice/mock/')}><b>Mock interview timer</b><span>Time-boxed system design, LLD, coding and behavioural rounds with a rubric.</span></a>
+        <a href={withBase('/glossary/')}><b>Glossary</b><span>Every key term in the book, A to Z, linked to its chapter.</span></a>
+        <a href={withBase('/cheatsheets/')}><b>Cheat sheets</b><span>Printable revision sheets, one per volume.</span></a>
+      </div>
     </section>
 
     <section class="lab-band" aria-labelledby="lab-h">
@@ -65,6 +78,26 @@ const vols = SUBJECTS.map((s) => {
     </section>
   </main>
 </Base>
+
+<script>
+  try {
+    const read = JSON.parse(localStorage.getItem('book:read') || '{}');
+    const ids = Object.keys(read);
+    let total = 0;
+    document.querySelectorAll<HTMLElement>('[data-vol-count]').forEach((el) => {
+      const key = el.dataset.volCount!;
+      const n = Number(el.dataset.total);
+      const done = ids.filter((id) => id.startsWith(`${key}/`)).length;
+      total += done;
+      if (!done) return;
+      el.textContent = `${done} of ${n} read`;
+      const bar = document.querySelector<HTMLElement>(`[data-vol-bar="${key}"]`);
+      if (bar) { bar.style.width = `${Math.min(100, Math.round((done / n) * 100))}%`; bar.parentElement!.classList.add('on'); }
+    });
+    const hr = document.getElementById('homeRead');
+    if (hr && total) { hr.innerHTML = `<b>${total}</b> read by you`; hr.hidden = false; }
+  } catch {}
+</script>
 
 <style>
   .home-wrap { max-width: 1040px; margin: 0 auto; padding: 0 32px 40px; }
@@ -102,6 +135,16 @@ const vols = SUBJECTS.map((s) => {
   .vol-parts { margin: 0; font-size: 12.5px; color: var(--muted); letter-spacing: 0.01em; }
   .vol-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding-top: 6px; }
   .vol-count { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .vol-prog { display: block; width: 120px; height: 3px; border-radius: 2px; background: var(--rule); overflow: hidden; visibility: hidden; }
+  .vol-prog.on { visibility: visible; }
+  .vol-prog span { display: block; height: 100%; width: 0; background: var(--subj); }
+  .practice-band { padding: 36px 0 8px; border-top: 1px solid var(--rule); }
+  .practice-band h2 { margin: 0 0 16px; }
+  .practice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .practice-grid a { display: flex; flex-direction: column; gap: 6px; padding: 16px; border: 1px solid var(--rule); border-radius: 10px; text-decoration: none; }
+  .practice-grid a:hover { border-color: var(--ink); }
+  .practice-grid b { color: var(--ink); font-weight: 650; }
+  .practice-grid span { font-size: 13.5px; line-height: 1.5; color: var(--muted); }
   .vol-begin { font-size: 13.5px; font-weight: 600; color: var(--subj); text-decoration: none; }
   .vol-begin:hover { text-decoration: underline; }
 

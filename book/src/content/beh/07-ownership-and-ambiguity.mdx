@@ -1,0 +1,98 @@
+---
+title: Ownership, impact and ambiguity
+part: Stories
+order: 7
+level: core
+summary: Stories that show ownership beyond your remit, delivering impact and measuring it, making progress when requirements are unclear, prioritising and saying no, and handling tight deadlines — with the questions each produces and how to frame them.
+---
+
+These questions separate people who **complete tasks** from people who **own outcomes**: "Tell me about a time you took ownership of something outside your role", "a time you worked with unclear requirements", "your most impactful project". They weigh heavily in levelling — the bigger and fuzzier the problem you owned, the higher the signal.
+
+## Ownership
+
+Ownership means acting like the outcome is yours, even when it isn't formally assigned: noticing a problem, taking responsibility, and following through to the end — including the unglamorous parts (docs, monitoring, handover).
+
+Strong ownership stories have:
+
+- A problem **nobody owned** or that fell between teams.
+- **You noticed** and chose to act — and got buy-in where needed.
+- Follow-through **past the fix**: prevention, communication, documentation.
+
+Example themes: a flaky deployment pipeline everyone complained about; alert noise draining on-call; a customer-impacting bug in another team's service; an undocumented system only one person understood.
+
+## Impact
+
+"What's the most impactful thing you've done?" — choose by **business or user outcome**, not technical difficulty alone.
+
+- Connect the work to a goal: revenue, cost, reliability, speed of delivery, user experience.
+- Quantify: "cut deploy time from 45 to 8 minutes, so teams deployed three times more often."
+- Explain **why you chose** that work over alternatives — prioritisation is part of impact.
+
+## Ambiguity
+
+<Diagram
+  caption="A pattern for ambiguous problems: frame the problem, reduce uncertainty cheaply, then commit and adjust."
+  chart={`flowchart LR
+    V["Vague ask<br/>'make onboarding better'"] --> F["Frame it<br/>goal, users, success metric"]
+    F --> A["List assumptions<br/>and unknowns"]
+    A --> S["Reduce uncertainty<br/>data, interviews, spike"]
+    S --> P["Plan in small steps<br/>with checkpoints"]
+    P --> D["Deliver + measure<br/>adjust course"]
+    D -. "learned something" .-> A`}
+  steps={[
+    { nodes: ["V", "F"], text: "Turn the vague ask into a problem statement: who is affected, what outcome matters, how we'll know it worked." },
+    { nodes: ["A", "S"], text: "Write down assumptions and test the riskiest cheaply — look at data, talk to users, build a spike." },
+    { nodes: ["P"], text: "Commit to a plan in small, reversible steps, and tell stakeholders what you're assuming." },
+    { nodes: ["D"], text: "Ship, measure against the metric, and adjust. Interviewers want to see progress without waiting for perfect clarity." },
+  ]}
+/>
+
+Example: "My manager asked me to 'reduce our AWS bill'. I first broke the bill down by service and team with cost allocation tags, which showed 60% was in three areas. I shared a one-page plan with assumptions and quick wins, got agreement on targets, and started with the lowest-risk change — rightsizing over-provisioned instances — before tackling storage lifecycle rules. We cut monthly spend by about 28% over a quarter, and the cost dashboard I built became part of the monthly review."
+
+## Prioritisation and saying no
+
+"Tell me about a time you had too many priorities" or "a time you said no":
+
+- Make the trade-off explicit: impact vs effort vs urgency vs risk.
+- Involve stakeholders: "Here's what I can do by Friday; which matters most?"
+- Offer alternatives rather than a flat no (a smaller scope, a later date, docs so they can self-serve).
+
+## Tight deadlines
+
+- **Cut scope, not quality** where it matters (security, data correctness).
+- Make risks visible early; feature flags and staged rollouts to ship safely.
+- Show how you protected the team (no heroics as the default) and what you'd plan differently.
+
+## Questions in this family
+
+| Question | What to show |
+|---|---|
+| Took on something outside your role | noticing, initiative, follow-through |
+| Most impactful project | business link, numbers, your choices |
+| Unclear requirements | framing, assumptions, iteration |
+| Went above and beyond for a customer | customer empathy, judgement on effort |
+| Delivered with limited resources | prioritisation, creativity, frugality |
+| Made a decision with incomplete data | reasoning, reversibility, monitoring the outcome |
+| Simplified something complex | identifying root complexity, removing rather than adding |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Tell me about a time you had to work on a project with very unclear requirements.">
+
+I'd describe how I turned the vague ask into a concrete problem: who was affected, what outcome mattered, and a success metric I agreed with the stakeholder. Then I'd explain how I listed my assumptions and tested the riskiest ones cheaply — pulling data, talking to a few users, or building a quick spike — instead of waiting for a perfect spec. I'd show that I planned in small, reversible steps and shared those assumptions openly so people could correct me early. The result should be measurable, and the reflection could be about being explicit about assumptions from day one.
+
+<Fragment slot="deeper">
+
+- **How do you avoid analysis paralysis?** Time-box discovery and start with reversible steps.
+- **What if the stakeholder keeps changing their mind?** Make trade-offs visible and agree checkpoints.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Ownership", "Taking responsibility for an outcome through to completion."],
+  ["Success metric", "A measurable signal that a piece of work achieved its goal."],
+  ["Reversible decision", "A choice that can be undone cheaply, so it can be made quickly."],
+]} />

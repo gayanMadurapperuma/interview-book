@@ -1,0 +1,139 @@
+---
+title: Locks and synchronization primitives
+part: Concurrency
+order: 8
+level: core
+summary: Mutexes, spinlocks, read-write locks, semaphores, condition variables and barriers — what each guarantees, the producer-consumer problem, lock granularity and contention, and the equivalents in Node.js and distributed systems.
+---
+
+Synchronization primitives let concurrent threads coordinate access to shared state. Each answers a different question: "only one at a time" (mutex), "at most N at a time" (semaphore), "many readers or one writer" (read-write lock), "wait until something is true" (condition variable).
+
+<Analogy>
+  A single-occupancy bathroom with a key on a hook (mutex), a car park with N spaces and a counter at the gate (semaphore), a library reading room where many can read but the room closes for re-shelving (read-write lock), and a "your table is ready" buzzer at a restaurant (condition variable).
+</Analogy>
+
+## Mutex
+
+A **mutual exclusion lock**: one thread holds it; others block until it's released.
+
+```text
+lock(m)
+  balance = balance - amount     // critical section
+unlock(m)
+```
+
+Rules: hold locks briefly, never do slow I/O while holding one if avoidable, always release (use `try/finally` or language constructs like `synchronized`, `defer mu.Unlock()`, RAII guards).
+
+**Spinlocks** busy-wait instead of sleeping — good only for extremely short critical sections on multi-core machines (inside kernels). Most mutexes spin briefly, then sleep.
+
+## Read-write lock
+
+Many readers **or** one writer. Useful for read-mostly data (configuration, caches). Watch for **writer starvation** if readers keep arriving; good implementations queue writers fairly.
+
+## Semaphore
+
+A counter: `acquire` decrements (blocking at zero), `release` increments. A semaphore of N limits concurrency to N — connection pools, rate limiting concurrent calls to a dependency, bulkheads.
+
+```ts
+// A semaphore in Node: limit concurrent outbound calls.
+class Semaphore {
+  private waiters: (() => void)[] = [];
+  constructor(private permits: number) {}
+  async acquire() {
+    if (this.permits > 0) { this.permits--; return; }
+    await new Promise<void>((r) => this.waiters.push(r));
+  }
+  release() {
+    const next = this.waiters.shift();
+    if (next) next(); else this.permits++;
+  }
+  async with<T>(fn: () => Promise<T>) { await this.acquire(); try { return await fn(); } finally { this.release(); } }
+}
+const limit = new Semaphore(10);
+await Promise.all(urls.map((u) => limit.with(() => fetch(u))));
+```
+
+## Condition variables
+
+Let a thread **wait until a condition holds**, releasing the lock while waiting, and be woken by another thread that changes the state:
+
+```text
+lock(m)
+while queue is empty:        // always re-check in a loop (spurious wakeups)
+    wait(notEmpty, m)        // atomically releases m and sleeps
+item = queue.pop()
+signal(notFull)
+unlock(m)
+```
+
+## The producer–consumer problem
+
+<Diagram
+  caption="A bounded buffer: producers wait when full, consumers wait when empty. A mutex protects the buffer; two conditions signal changes."
+  chart={`flowchart LR
+    P1["Producer"] --> CHK1{"buffer full?"}
+    CHK1 -- "yes: wait(notFull)" --> P1
+    CHK1 -- "no" --> PUT["put item<br/>signal(notEmpty)"]
+    PUT --> BUF[("Bounded buffer<br/>guarded by mutex")]
+    BUF --> CHK2{"buffer empty?"}
+    CHK2 -- "yes: wait(notEmpty)" --> C1["Consumer"]
+    CHK2 -- "no" --> TAKE["take item<br/>signal(notFull)"]
+    TAKE --> C1`}
+  steps={[
+    { nodes: ["P1", "CHK1", "PUT"], text: "A producer takes the mutex; if the buffer is full it waits on 'not full' (releasing the mutex). Otherwise it adds an item and signals 'not empty'." },
+    { nodes: ["BUF"], text: "The mutex guarantees only one thread modifies the buffer at a time." },
+    { nodes: ["CHK2", "TAKE", "C1"], text: "A consumer waits on 'not empty' when there's nothing to take, and signals 'not full' after taking. The bound provides backpressure." },
+  ]}
+/>
+
+It's the same shape as a job queue with workers at system scale ([Jobs, queues and workers](/scn/jobs-queues-and-workers/)), and Go channels and Java's `BlockingQueue` package it up.
+
+## Barriers, latches, once
+
+- **Barrier**: N threads wait until all arrive (parallel phases).
+- **Countdown latch**: wait until N events have happened (`Promise.all` is the async cousin).
+- **Once**: run initialisation exactly once even if many threads call it (lazy singletons; in Node, cache the promise: `init ??= doInit()`).
+
+## Granularity and contention
+
+- **Coarse-grained** (one lock for everything): simple, but threads queue up — throughput collapses under contention.
+- **Fine-grained** (lock per account, per bucket): more parallelism, more complexity and deadlock risk.
+- **Lock striping**: N locks for N shards of a map (Java's old `ConcurrentHashMap`).
+- Measure contention: time spent waiting for locks shows in profiles as blocked threads.
+
+## In Node.js and distributed systems
+
+| Need | In Node | Across services |
+|---|---|---|
+| Mutual exclusion | promise-chain mutex per key | DB row lock (`for update`), Redis lock with lease + fencing token, advisory locks |
+| Limit concurrency | semaphore / `p-limit` | connection pool sizes, queue consumer counts, rate limiters |
+| Wait for condition | promises, events | message queues, notifications, polling |
+| Once | memoised promise | leader election, idempotency keys |
+| Shared memory between worker threads | `SharedArrayBuffer` + `Atomics.wait/notify` | — |
+
+Distributed locks are harder: the holder may pause (GC, network) after its lease expires; use **fencing tokens** checked by the resource. See [Consensus and quorums](/sd/consensus-quorums/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's the difference between a mutex and a semaphore?">
+
+A mutex provides mutual exclusion: only one thread can hold it, and it's meant to be released by the thread that acquired it, so it protects a critical section like updating a shared balance. A semaphore is a counter of permits: acquire takes one and blocks when none are left, release returns one, so it allows up to N concurrent holders — useful for limiting concurrency, like ten simultaneous calls to a dependency or a pool of database connections. A semaphore with one permit behaves like a mutex but without ownership. For waiting on a condition, like "queue not empty", you'd combine a mutex with condition variables, which is the classic producer–consumer pattern.
+
+<Fragment slot="deeper">
+
+- **Why re-check the condition in a loop after waking?** Spurious wakeups and other threads may have changed the state.
+- **Read-write lock risk?** Writer starvation under constant reads.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Mutex", "A lock allowing one holder at a time."],
+  ["Semaphore", "A counter of permits limiting concurrent access to N."],
+  ["Read-write lock", "Allows many readers or one writer."],
+  ["Condition variable", "Lets threads wait for a condition and be signalled when it changes."],
+  ["Contention", "Threads waiting for the same lock."],
+  ["Fencing token", "A monotonically increasing number that rejects stale lock holders."],
+]} />

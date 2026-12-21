@@ -1,0 +1,114 @@
+---
+title: Memory and virtual memory
+part: Operating systems
+order: 3
+level: core
+summary: The memory hierarchy and latency numbers, a process's address space, virtual memory with pages, page tables and the TLB, page faults and swapping, stack versus heap, memory-mapped files, the page cache, out-of-memory kills, and what RSS and heap metrics really mean.
+---
+
+Memory is where performance and many production incidents live: cache misses, page faults, a process OOM-killed by its container limit, a heap that grows forever. Virtual memory is the abstraction that makes all of it work — and understanding it makes memory metrics readable.
+
+## The memory hierarchy
+
+| Level | Typical latency | Size |
+|---|---|---|
+| CPU register | under 1 ns | bytes |
+| L1 cache | ~1 ns | tens of KB per core |
+| L2 cache | ~4 ns | ~1 MB per core |
+| L3 cache | ~10–40 ns | tens of MB shared |
+| Main memory (RAM) | ~100 ns | GB |
+| NVMe SSD read | ~20–100 µs | TB |
+| Network round trip in a data centre | ~0.5 ms | — |
+| Disk seek (HDD) | ~5–10 ms | TB |
+
+Each step down is roughly 10–1000× slower. **Locality** — accessing memory that's close together (arrays over linked lists) or recently used — keeps work in the fast levels. Treat the numbers as orders of magnitude; they vary by hardware.
+
+## A process's address space
+
+<Diagram
+  caption="A process's virtual address space. Each process sees the same layout; the kernel maps it to different physical memory."
+  chart={`flowchart TB
+    K["Kernel space<br/>(not accessible from user mode)"] --- ST["Stack ↓<br/>function frames, locals<br/>one per thread"]
+    ST --- MM["Memory-mapped region<br/>shared libraries, mmap'd files"]
+    MM --- HP["Heap ↑<br/>dynamic allocations<br/>(malloc, JS objects)"]
+    HP --- DT["Data / BSS<br/>globals"]
+    DT --- TX["Text<br/>program code (read-only)"]`}
+  steps={[
+    { nodes: ["TX", "DT"], text: "Code and global data are loaded from the executable." },
+    { nodes: ["HP"], text: "The heap grows as the program allocates. In Node, V8 manages its own heap inside this region (see [Stack and heap](/js/stack-and-heap/))." },
+    { nodes: ["MM"], text: "Shared libraries and memory-mapped files appear here, shared between processes where possible." },
+    { nodes: ["ST"], text: "Each thread has a stack for function calls; deep recursion overflows it." },
+    { nodes: ["K"], text: "The kernel's memory is mapped into every process but protected from user code." },
+  ]}
+/>
+
+## Virtual memory, pages and page tables
+
+Programs use **virtual addresses**. The CPU's memory management unit (MMU) translates them to physical addresses using **page tables** maintained by the kernel, in units of **pages** (usually 4 KB; "huge pages" of 2 MB or 1 GB reduce translation overhead).
+
+- **Isolation**: each process has its own page tables, so it can't see others' memory.
+- **Overcommit and lazy allocation**: memory is reserved virtually but physical pages are assigned only when first touched.
+- **Sharing**: the same physical page (a shared library, a forked child's unchanged memory) can appear in many processes.
+- The **TLB** (translation lookaside buffer) caches recent translations; TLB misses are part of the cost of random memory access and context switches.
+
+## Page faults
+
+Touching a virtual page with no physical page behind it triggers a **page fault**:
+
+- **Minor fault**: the page just needs to be mapped (first touch, copy-on-write, or already in the page cache) — microseconds.
+- **Major fault**: the data must be read from disk (swapped out, or a memory-mapped file not yet cached) — much slower.
+
+**Swapping** moves rarely used pages to disk when RAM is short. For latency-sensitive servers, swapping is usually disabled or minimised (Kubernetes nodes traditionally run without swap) — better to fail fast than to crawl.
+
+## The page cache
+
+The kernel uses free RAM to cache file contents (the **page cache**). Reads of recently used files come from memory; writes go to the cache and are flushed to disk later (unless you `fsync`). "Free memory is low" on a Linux box often just means the page cache is doing its job — look at **available** memory instead. See [File systems and storage](/cs/file-systems-and-storage/).
+
+## Memory-mapped files
+
+`mmap` maps a file into the address space; reading memory reads the file, with the page cache doing the I/O. Databases (LMDB, older MongoDB engines), search engines (Lucene) and Kafka's index files use it for efficient random access.
+
+## Running out: OOM
+
+When a container exceeds its memory **limit** (a cgroup limit), or the machine runs out of memory entirely, the kernel's **OOM killer** terminates a process — `SIGKILL`, no chance to clean up. In Kubernetes this shows as `OOMKilled` with exit code 137.
+
+For Node: V8's heap has its own limit (`--max-old-space-size`); set it below the container limit so V8 garbage-collects harder (or fails with a clear heap error) before the kernel kills the process — leaving room for buffers, native memory and the thread pool. See [Garbage collection](/js/garbage-collection/) and [Profiling and diagnostics](/node/profiling-and-diagnostics/).
+
+## Reading memory metrics
+
+| Metric | Meaning |
+|---|---|
+| VSZ / virtual | all reserved virtual memory — often huge and mostly irrelevant |
+| RSS (resident set size) | physical memory currently mapped, including shared pages |
+| PSS | RSS with shared pages divided among sharers |
+| Container working set | what Kubernetes uses for eviction and OOM decisions (excludes inactive file cache) |
+| `heapUsed` / `heapTotal` (Node) | V8 JavaScript heap only |
+| `external`, `arrayBuffers` (Node) | memory outside the V8 heap (Buffers) |
+
+A growing RSS with a stable `heapUsed` points at native memory or Buffers; a growing `heapUsed` after GCs points at a JavaScript leak.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is virtual memory and why do operating systems use it?">
+
+Virtual memory gives each process its own private address space that the hardware translates to physical memory through page tables managed by the kernel, in fixed-size pages. That provides isolation — one process can't read or corrupt another's memory — and flexibility: physical pages are allocated lazily when first touched, the same physical page can be shared between processes, like shared libraries or a forked child's memory with copy-on-write, files can be mapped directly into memory, and rarely used pages can be swapped to disk. The costs are translation overhead, reduced by the TLB and huge pages, and page faults when a page isn't resident. In practice it's why RSS rather than virtual size is the meaningful metric, and why containers are killed when their working set exceeds the cgroup limit.
+
+<Fragment slot="deeper">
+
+- **Minor vs major page fault?** Mapping an available page versus reading it from disk.
+- **Why set Node's max heap below the container limit?** So V8 collects or fails clearly before the OOM killer sends SIGKILL.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Virtual address", "An address a program uses, translated by hardware to a physical address."],
+  ["Page", "A fixed-size unit of memory (often 4 KB) managed by the OS."],
+  ["TLB", "A CPU cache of recent virtual-to-physical translations."],
+  ["Page fault", "An exception when accessing a page not currently mapped."],
+  ["Page cache", "Kernel memory caching file contents."],
+  ["OOM killer", "The kernel mechanism that kills processes when memory runs out."],
+  ["RSS", "Resident set size: physical memory a process currently uses."],
+]} />

@@ -1,0 +1,101 @@
+---
+title: Networking fundamentals — layers, IP and routing
+part: Networking
+order: 12
+level: foundation
+summary: The layered model of networking (OSI and TCP/IP), encapsulation, IP addresses and subnets with CIDR, private ranges and NAT, routing and the internet's autonomous systems, ports and sockets, MTU, and the network concepts behind VPCs and Kubernetes networking.
+---
+
+Every API call crosses a stack of protocols, each solving one problem: getting bits across a wire, getting packets across networks, getting bytes reliably between programs, and giving them meaning. Knowing the layers lets you place any problem — "is it DNS, TLS, the load balancer or the app?" — and reason about VPCs, security groups and Kubernetes networking.
+
+<Analogy>
+  Posting a letter abroad. You write the letter (application data), put it in an envelope with a name and apartment number (port), the post office adds a street address (IP address) and routes it through sorting centres (routers), and lorries and planes carry it hop by hop (links). Each layer only reads its own label.
+</Analogy>
+
+## The layers
+
+| TCP/IP layer | OSI layers | Unit | Examples | Addresses |
+|---|---|---|---|---|
+| Application | 7 application, 6 presentation, 5 session | message | HTTP, DNS, gRPC, TLS (sits between 4 and 7) | URLs, hostnames |
+| Transport | 4 | segment / datagram | TCP, UDP, QUIC | ports |
+| Internet | 3 | packet | IP (v4, v6), ICMP | IP addresses |
+| Link | 2, 1 | frame | Ethernet, Wi-Fi, ARP | MAC addresses |
+
+"Layer 4 load balancer" (routes by IP and port, e.g. AWS NLB) vs "layer 7 load balancer" (understands HTTP: paths, headers, cookies — e.g. ALB, Nginx, Envoy) comes from this model. See [Load balancing](/sd/load-balancing/).
+
+## Encapsulation
+
+<Diagram
+  caption="Each layer wraps the one above with its own header. Routers read only the IP header; your app sees only the HTTP message."
+  chart={`flowchart LR
+    HTTP["HTTP request<br/>GET /orders"] --> TCP["TCP header<br/>src port 51334, dst port 443<br/>+ HTTP data"]
+    TCP --> IP["IP header<br/>src 10.0.1.5, dst 52.1.2.3<br/>+ TCP segment"]
+    IP --> ETH["Ethernet header<br/>MAC addresses<br/>+ IP packet"]
+    ETH --> WIRE["Bits on the wire"]`}
+  steps={[
+    { nodes: ["HTTP"], text: "The application produces a message (with TLS, it's encrypted first)." },
+    { nodes: ["TCP"], text: "TCP adds ports — which program on each host — plus sequence numbers for reliability." },
+    { nodes: ["IP"], text: "IP adds source and destination addresses so routers can forward it across networks." },
+    { nodes: ["ETH", "WIRE"], text: "The link layer adds MAC addresses for the next hop only; it's replaced at every router." },
+  ]}
+/>
+
+## IP addresses, subnets and CIDR
+
+- **IPv4**: 32 bits, written `10.0.1.5`. **IPv6**: 128 bits, written `2001:db8::1` — vastly more addresses, no NAT needed, increasingly default in clouds and mobile networks.
+- **CIDR** notation `10.0.0.0/16` means the first 16 bits are the network: 65,536 addresses (`10.0.0.0`–`10.0.255.255`). `/24` = 256 addresses; `/32` = one host.
+- **Private ranges** (not routed on the internet): `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`. VPCs and home networks use them.
+- Plan VPC and pod CIDRs so they don't **overlap** with other VPCs or on-premise networks you'll peer with — overlapping ranges are painful to fix later.
+
+## NAT
+
+**Network Address Translation** rewrites private source addresses to a public one on the way out and tracks connections to route replies back. Home routers and cloud **NAT gateways** do this so private instances can reach the internet without being reachable from it. NAT has limits: a finite number of ports per public IP (~64k concurrent connections per destination), which high-traffic services can exhaust.
+
+## Routing
+
+Each host and router has a **routing table**: destination CIDR → next hop. Packets are forwarded hop by hop; the most specific matching route wins; `0.0.0.0/0` is the default route.
+
+The internet is a network of **autonomous systems** (ISPs, clouds, large companies) that exchange routes with **BGP**. BGP misconfigurations have caused major outages (for example Facebook's 2021 outage, where withdrawn routes made its DNS unreachable). **Anycast** announces the same IP from many locations so users reach the nearest one — used by CDNs and public DNS resolvers.
+
+## Ports and sockets
+
+A connection is identified by the **5-tuple**: protocol, source IP, source port, destination IP, destination port. Servers listen on well-known ports (443 HTTPS, 5432 Postgres); clients use **ephemeral ports** (often 32768–60999 on Linux). A socket is the OS object for one end of a connection — a file descriptor in the process ([Processes, threads and the kernel](/cs/processes-and-threads/)).
+
+## MTU and fragmentation
+
+The **MTU** (maximum transmission unit) is the largest frame a link carries — 1500 bytes on standard Ethernet, often 9001 inside cloud VPCs ("jumbo frames"). Tunnels and overlays (VPNs, some Kubernetes CNIs) add headers, reducing the effective MTU; mismatches cause mysterious hangs where small requests work and large ones stall. Path MTU discovery depends on ICMP — blocking all ICMP breaks it.
+
+## Tools
+
+`ping` (ICMP reachability, latency), `traceroute`/`mtr` (hops), `dig`/`nslookup` (DNS), `curl -v` (HTTP and TLS), `ss`/`netstat` (sockets on a host), `tcpdump`/Wireshark (packet capture), `nc` (raw TCP).
+
+## In the cloud and Kubernetes
+
+- **VPC**: your private network with subnets per availability zone; public subnets route to an internet gateway, private subnets via NAT.
+- **Security groups**: stateful firewalls on instances/interfaces; **network ACLs**: stateless, per subnet.
+- **Kubernetes**: every pod gets an IP; Services give stable virtual IPs; the CNI plugin implements pod networking; NetworkPolicies are firewalls between pods. See [Kubernetes networking](/k8s/networking/).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's the difference between a layer 4 and a layer 7 load balancer?">
+
+They refer to the layers of the networking model. A layer 4 load balancer works at the transport layer: it sees IP addresses and TCP or UDP ports and forwards connections without understanding their contents, so it's very fast, handles any protocol, and can preserve client IPs — AWS's Network Load Balancer is an example. A layer 7 load balancer understands the application protocol, usually HTTP: it terminates TLS, reads paths, headers and cookies, and can route by URL, do retries, rewrite headers, rate-limit and add observability — like an Application Load Balancer, Nginx or Envoy. The trade-off is more features and per-request intelligence at layer 7, versus lower overhead and protocol independence at layer 4.
+
+<Fragment slot="deeper">
+
+- **What's CIDR /20?** A network with 2 to the power of 12, or 4,096, addresses.
+- **Why NAT gateways?** Let private instances make outbound connections without being publicly reachable.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Encapsulation", "Each layer wrapping data from the layer above with its own header."],
+  ["CIDR", "Notation for IP ranges giving the number of network bits, like /16."],
+  ["NAT", "Rewriting private addresses to public ones for outbound traffic."],
+  ["BGP", "The protocol networks use to exchange internet routes."],
+  ["Anycast", "Announcing one IP from many locations so traffic reaches the nearest."],
+  ["MTU", "The largest packet a link can carry without fragmentation."],
+]} />

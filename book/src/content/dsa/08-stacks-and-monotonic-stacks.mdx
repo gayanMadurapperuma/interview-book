@@ -1,0 +1,135 @@
+---
+title: Stacks and monotonic stacks
+part: Linear structures
+order: 8
+level: core
+summary: Last-in-first-out stacks for matching and undo, expression evaluation, simulating recursion, and the monotonic stack that finds the next greater or smaller element in O(n) — the key to daily temperatures, histograms and stock spans.
+---
+
+A **stack** is last-in, first-out: push and pop at the same end, both O(1). In JavaScript an array with `push`/`pop` is a perfectly good stack. Stacks solve anything with **nesting** (brackets, function calls, undo) and — as a **monotonic stack** — "next greater element" problems.
+
+<Analogy>
+  A stack of plates. You add to the top and take from the top. To reach the third plate, you remove the two above it first.
+</Analogy>
+
+## Matching and nesting
+
+```ts
+function isValid(s: string): boolean {
+  const pairs: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+  const st: string[] = [];
+  for (const c of s) {
+    if (c in pairs) { if (st.pop() !== pairs[c]) return false; }
+    else st.push(c);
+  }
+  return st.length === 0;
+}
+```
+
+Same idea: **Simplify Path** (push directory names, pop on `..`), **Decode String** (`3[a2[c]]` — push the current string and repeat count on `[`, pop and combine on `]`), **Min Stack** (store the minimum alongside each value).
+
+## Expression evaluation
+
+- **Reverse Polish notation**: push numbers; on an operator, pop two, apply, push the result.
+- **Basic Calculator** with `+ − ( )`: keep a running result and sign; on `(` push the result and sign, on `)` pop and combine.
+- With `* /` precedence: push signed numbers; for `*` or `/` pop the last and push the product; sum the stack at the end.
+
+## Monotonic stack: next greater element
+
+Keep the stack **in decreasing order** of value (store indices). When a new element is larger than the top, the top has found its **next greater element** — pop it and record the answer.
+
+```ts
+// For each day, how many days until a warmer temperature?
+function dailyTemperatures(t: number[]): number[] {
+  const ans = new Array(t.length).fill(0);
+  const st: number[] = [];                        // indices, temperatures decreasing
+  for (let i = 0; i < t.length; i++) {
+    while (st.length && t[i] > t[st[st.length - 1]]) {
+      const j = st.pop()!;
+      ans[j] = i - j;
+    }
+    st.push(i);
+  }
+  return ans;
+}
+```
+
+<Diagram
+  caption="Daily temperatures [73, 74, 75, 71, 69, 72, 76]. Each warmer day pops every cooler day waiting on the stack."
+  chart={`flowchart LR
+    A["73 pushed"] --> B["74 pops 73 (1 day)"]
+    B --> C["75 pops 74 (1 day)"]
+    C --> D["71, 69 pushed<br/>stack: 75, 71, 69"]
+    D --> E["72 pops 69 (1), 71 (2)"]
+    E --> F["76 pops 72 (1), 75 (4)"]`}
+  steps={[
+    { nodes: ["A", "B", "C"], text: "Each warmer day immediately answers the previous day, which is popped." },
+    { nodes: ["D"], text: "Cooler days wait on the stack, which stays in decreasing order: 75, 71, 69." },
+    { nodes: ["E"], text: "72 is warmer than 69 and 71, so both get their answers. 75 stays — it's warmer." },
+    { nodes: ["F"], text: "76 resolves everything left. Each index is pushed and popped once: O(n) total." },
+  ]}
+/>
+
+Variations come from two choices: **greater or smaller**, and **next or previous** (scan right-to-left, or read the answer from the element below on the stack when pushing).
+
+## Largest Rectangle in Histogram
+
+For each bar, the widest rectangle using its height extends to the **previous smaller** and **next smaller** bars. An increasing monotonic stack finds both in one pass:
+
+```ts
+function largestRectangleArea(h: number[]): number {
+  const st: number[] = [];
+  let best = 0;
+  for (let i = 0; i <= h.length; i++) {
+    const cur = i === h.length ? 0 : h[i];             // sentinel flushes the stack
+    while (st.length && cur < h[st[st.length - 1]]) {
+      const height = h[st.pop()!];
+      const left = st.length ? st[st.length - 1] + 1 : 0;
+      best = Math.max(best, height * (i - left));
+    }
+    st.push(i);
+  }
+  return best;
+}
+```
+
+**Maximal Rectangle** in a binary matrix runs this on each row's column heights.
+
+## Recognising it
+
+- Brackets, nesting, undo, "process inner first" → stack.
+- "Next/previous greater/smaller", "how many days until", "span", "visible", "remove k digits to make the smallest number" → monotonic stack.
+- Iterative DFS or tree traversal without recursion → explicit stack.
+
+| Problem | Technique |
+|---|---|
+| Valid Parentheses, Decode String | stack |
+| Evaluate RPN, Basic Calculator I/II | stack |
+| Min Stack | stack of (value, min) |
+| Next Greater Element I/II (circular: loop 2n) | decreasing stack |
+| Daily Temperatures, Online Stock Span | decreasing stack |
+| Largest Rectangle in Histogram | increasing stack |
+| Remove K Digits, Remove Duplicate Letters | increasing stack (greedy) |
+| Asteroid Collision | stack simulation |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you find the next greater element for every item in an array efficiently?">
+
+I'd use a monotonic stack of indices whose values are decreasing from bottom to top. I scan left to right; for each element, while it's greater than the value at the top of the stack, the top has found its next greater element, so I pop it and record the current value as its answer. Then I push the current index. Anything left on the stack at the end has no greater element. Each index is pushed and popped at most once, so it's O(n) time and O(n) space, compared with O(n²) for checking every later element.
+
+<Fragment slot="deeper">
+
+- **Circular array?** Loop over 2n indices using `i % n`, pushing only in the first pass.
+- **Previous smaller?** Use an increasing stack; the element below on the stack is the answer.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Stack", "Last-in, first-out collection with O(1) push and pop."],
+  ["Monotonic stack", "A stack kept in sorted order, used to find next or previous greater/smaller elements."],
+  ["Sentinel", "An extra value at the end (like height 0) that forces remaining items to be processed."],
+]} />

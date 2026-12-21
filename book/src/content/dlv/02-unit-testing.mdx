@@ -1,0 +1,151 @@
+---
+title: Unit testing in TypeScript
+part: Testing
+order: 2
+level: core
+summary: Writing effective unit tests with Vitest or Jest — structure and naming, testing pure logic, parameterised tests, controlling time and randomness, testing async code and errors, stubbing dependencies through injection, snapshot testing trade-offs, and designing code to be testable.
+---
+
+Unit tests verify small units of logic — a function, a class, a module — in isolation, in milliseconds. They're the best tool for **domain logic with many cases**: pricing, validation, parsing, state transitions. The skill is less about the framework and more about designing code so its logic is easy to test.
+
+## Structure
+
+```ts
+import { describe, it, expect } from 'vitest';
+import { applyDiscount } from './pricing';
+
+describe('applyDiscount', () => {
+  it('applies a percentage discount to the subtotal', () => {
+    // Arrange
+    const cart = { subtotalCents: 10_000, coupon: { kind: 'percent', value: 15 } } as const;
+    // Act
+    const total = applyDiscount(cart);
+    // Assert
+    expect(total).toBe(8_500);
+  });
+
+  it('never discounts below zero', () => {
+    expect(applyDiscount({ subtotalCents: 500, coupon: { kind: 'fixed', value: 1_000 } })).toBe(0);
+  });
+});
+```
+
+- **Arrange–Act–Assert** (or Given–When–Then).
+- Name tests as **behaviour** sentences: "rejects expired coupons", not "test2".
+- One behaviour per test; several asserts are fine if they describe one outcome.
+
+## Parameterised tests
+
+Edge cases are cheap to enumerate:
+
+```ts
+it.each([
+  { input: '', valid: false },
+  { input: 'a@b.co', valid: true },
+  { input: 'a@b', valid: false },
+  { input: ' a@b.co ', valid: true },   // trimmed
+])('isEmail($input) → $valid', ({ input, valid }) => {
+  expect(isEmail(input)).toBe(valid);
+});
+```
+
+Think in categories: empty, one, many; boundaries (0, −1, max); invalid types; unicode; duplicates; ordering.
+
+## Controlling time and randomness
+
+Code that calls `Date.now()` or `Math.random()` directly is hard to test. Either **inject** a clock/random source, or use fake timers:
+
+```ts
+import { vi } from 'vitest';
+
+it('expires sessions after 30 minutes', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-01-01T10:00:00Z'));
+  const s = createSession();
+  vi.setSystemTime(new Date('2026-01-01T10:31:00Z'));
+  expect(isExpired(s)).toBe(true);
+  vi.useRealTimers();
+});
+```
+
+Injecting a `Clock` interface is cleaner for domain code and avoids global state.
+
+## Async code and errors
+
+```ts
+it('retries once then fails with the last error', async () => {
+  const call = vi.fn()
+    .mockRejectedValueOnce(new Error('timeout'))
+    .mockRejectedValueOnce(new Error('503'));
+  await expect(withRetry(call, { retries: 1 })).rejects.toThrow('503');
+  expect(call).toHaveBeenCalledTimes(2);
+});
+```
+
+- Always `await` (or return) promises — an unawaited assertion passes silently.
+- Assert on error **type and message**, not just "throws".
+- Use fake timers to test backoff without real waiting (`vi.advanceTimersByTimeAsync`).
+
+## Dependencies: inject, don't import
+
+```ts
+// Hard to test: hidden dependency
+export async function signUp(email: string) {
+  const user = await db.users.insert({ email });
+  await sendgrid.send(welcome(email));
+  return user;
+}
+
+// Testable: dependencies are parameters (ports)
+export function makeSignUp(deps: { users: UserRepo; mailer: Mailer; clock: Clock }) {
+  return async (email: string) => {
+    const user = await deps.users.insert({ email, createdAt: deps.clock.now() });
+    await deps.mailer.send(welcome(email));
+    return user;
+  };
+}
+
+// Test with fakes
+const sent: Email[] = [];
+const signUp = makeSignUp({ users: new InMemoryUserRepo(), mailer: { send: async (m) => { sent.push(m); } }, clock: fixedClock });
+```
+
+Module mocking (`vi.mock('./sendgrid')`) works but couples tests to file structure; prefer injection for your own code. See [SOLID principles](/lld/solid-principles/).
+
+## Functional core, imperative shell
+
+Push logic into **pure functions** (input → output, no I/O) and keep I/O at the edges. Pure functions need no doubles at all, and the thin shell is covered by integration tests. Most "hard to unit test" code is logic tangled with I/O.
+
+## Snapshot tests
+
+Snapshots record output and fail when it changes. Useful for large, stable outputs (generated SQL, serialized config, error message catalogues); harmful when they're huge and get blindly updated. Keep them small and review snapshot diffs like code.
+
+## What not to unit test
+
+- Framework wiring and trivial getters.
+- Private methods directly — test through the public API.
+- Database queries with mocked drivers — use integration tests instead ([Integration testing](/dlv/integration-testing/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you make code easy to unit test?">
+
+Mostly by separating logic from side effects. I keep domain rules — calculations, validation, state transitions — in pure functions or classes that take inputs and return outputs, so tests need no mocks. Side effects like the database, email, clocks and randomness are passed in as dependencies behind small interfaces, so tests can supply fakes or a fixed clock instead of patching modules. Then tests follow Arrange–Act–Assert, are named after behaviours, and use parameterised cases for edge conditions like empty input, boundaries and invalid data. I always await async assertions and check specific error types. The thin I/O layer is covered by integration tests against real infrastructure rather than mocked drivers.
+
+<Fragment slot="deeper">
+
+- **Fake timers vs injected clock?** Both work; injection avoids global state and is clearer for domain code.
+- **Snapshot tests?** Fine for small, stable outputs; dangerous when updated without review.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Unit test", "A fast, isolated test of a small piece of logic."],
+  ["Arrange–Act–Assert", "A test structure: set up, perform the action, check the result."],
+  ["Parameterised test", "One test body run against many input cases."],
+  ["Dependency injection", "Passing dependencies in rather than creating or importing them inside."],
+  ["Functional core, imperative shell", "Pure logic in the middle, side effects at the edges."],
+]} />

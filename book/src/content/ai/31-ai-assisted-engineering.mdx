@@ -1,0 +1,126 @@
+---
+title: AI-assisted engineering
+part: Engineering with AI
+order: 31
+level: core
+summary: Working effectively with AI coding assistants and agents — choosing the right mode for a task, spec-driven development, giving context through repository instructions, the plan-implement-verify loop, delegating larger tasks to agents, and team practices that keep quality high.
+---
+
+AI coding tools range from inline completion to autonomous agents that read a repository, run commands and open pull requests. Used well, they remove toil and speed up exploration; used carelessly, they produce plausible code nobody understands. This chapter is a working method for the former.
+
+<Callout type="note" title="Check before you quote">
+
+Tool names, features and pricing change quickly. The workflow here is tool-agnostic; check your tool's current documentation for specifics.
+
+</Callout>
+
+## Modes of assistance
+
+| Mode | Good for | Watch out for |
+|---|---|---|
+| Inline completion | boilerplate, repetitive edits, test cases following a pattern | accepting suggestions without reading them |
+| Chat / ask | explaining code, exploring APIs, drafting designs, debugging hypotheses | confident wrong answers about library APIs |
+| Edit / refactor in place | renames, mechanical refactors across files | changes beyond the requested scope |
+| Agent (plans, edits, runs commands) | multi-file features, migrations, test writing, investigations | large unreviewable diffs; acting on stale assumptions |
+
+Pick the smallest mode that does the job, the same way you'd pick the simplest design.
+
+## Spec-driven development
+
+The most reliable pattern is to **write the specification first**, then let the tool implement against it:
+
+1. **Problem statement** — what and why, in a few sentences.
+2. **Interface** — types, function signatures, API shape.
+3. **Constraints** — performance, security, compatibility, libraries to use or avoid.
+4. **Acceptance criteria / tests** — examples, edge cases, failure behaviour; ideally as failing tests.
+5. **Out of scope** — what must not change.
+
+```text
+Task: add idempotency to POST /payments.
+Interface: header Idempotency-Key (uuid). Same key + same body → return stored response (status + body).
+Same key + different body → 422. Keys expire after 24h.
+Constraints: Postgres table idempotency_keys(key pk, request_hash, response jsonb, created_at);
+use the existing withTransaction helper; no new dependencies.
+Tests: tests/payments/idempotency.test.ts (written, currently failing).
+Out of scope: refunds endpoint, client SDK.
+```
+
+A precise spec turns review into checking against criteria rather than guessing intent.
+
+## Giving context
+
+- **Repository instruction files** (for example a `CLAUDE.md` or similar) describing build/test commands, architecture, conventions, and things to avoid. The tool reads them on every task.
+- Point to **examples**: "follow the pattern in `orders/repository.ts`".
+- Provide **logs, stack traces and failing tests** rather than descriptions of them.
+- Keep tasks **scoped**: one concern per request; large tasks split into a plan of steps.
+
+See [Context engineering](/ai/context-engineering/) — the same principles apply to coding agents.
+
+## The plan–implement–verify loop
+
+<Diagram
+  caption="A loop that keeps AI-written changes small, understood and verified."
+  chart={`flowchart LR
+    S["Spec + context"] --> P["Plan<br/>agent proposes steps"]
+    P --> RV["Review plan<br/>correct assumptions"]
+    RV --> I["Implement one step"]
+    I --> V["Verify<br/>tests, types, lint, run it"]
+    V --> RD["Read the diff<br/>like a code review"]
+    RD -- "next step" --> I
+    RD -- "wrong direction" --> RV`}
+  steps={[
+    { nodes: ["S", "P"], text: "Start with the spec and relevant context; ask for a plan before code. A plan is cheap to correct." },
+    { nodes: ["RV"], text: "Review the plan: wrong assumptions about the codebase show up here, before they become 30 changed files." },
+    { nodes: ["I", "V"], text: "Implement one step at a time and verify mechanically — tests, type checks, linters, running the feature." },
+    { nodes: ["RD"], text: "Read the diff as you would a colleague's PR. If it drifted, go back to the plan rather than patching forward." },
+  ]}
+/>
+
+## Delegating larger tasks to agents
+
+Agents work best on tasks that are **well-specified and verifiable**:
+
+- Migrations with a clear before/after (framework upgrades, API renames) plus a test suite.
+- Writing tests for existing code (verify by mutation: break the code, do tests fail?).
+- Investigations: "find why this test is flaky" — with the agent reporting evidence, not just a fix.
+- Boilerplate-heavy features following an existing pattern.
+
+Set **boundaries**: which directories it may change, commands it may run, no pushing or deploying, and a checkpoint (plan or partial diff) before large changes. Treat its output as a pull request from a fast junior colleague: helpful, often right, occasionally confidently wrong.
+
+## Team practices
+
+- The **author owns** AI-written code exactly as if they'd typed it — including understanding it.
+- Keep PRs small; disclose significant AI use where your team agrees it's helpful for reviewers.
+- Invest in **verification infrastructure**: fast tests, type checking, linters, preview environments — they multiply the value of AI tools.
+- Don't paste secrets or customer data into tools that aren't approved for it; follow your organisation's data policy.
+- Measure outcomes (lead time, change failure rate, incidents), not lines generated.
+
+## Where AI helps less
+
+- Novel algorithms or subtle concurrency, where plausible-looking code hides bugs.
+- Security-critical paths without strong tests and expert review.
+- Unfamiliar domains where you can't evaluate the output.
+- Large-scale architecture decisions that depend on organisational context.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you use AI coding agents on a real codebase without lowering quality?">
+
+I treat them like a fast collaborator whose work I review, not an oracle. I start with a spec: the goal, the interface, constraints and acceptance tests — ideally failing tests already written — plus the relevant context, which our repo keeps in an instructions file with commands and conventions. I ask for a plan first and correct wrong assumptions there, then let it implement in small steps, verifying each with tests, type checks and linters, and reading every diff like a code review. For bigger delegated tasks like migrations, I scope which files it may touch and require checkpoints. I stay accountable for every line, and the biggest multiplier is good verification infrastructure — fast tests make AI output cheap to trust or reject.
+
+<Fragment slot="deeper">
+
+- **What do you never delegate?** Security-critical logic without strong verification, and decisions needing organisational context.
+- **How to check AI-written tests?** Mutate the code and confirm the tests fail.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Coding agent", "An AI system that plans, edits files and runs commands to complete a task."],
+  ["Spec-driven development", "Writing interfaces, constraints and tests before asking for implementation."],
+  ["Repository instructions", "A file in the repo that gives AI tools commands, conventions and context."],
+  ["Plan–implement–verify", "Iterating in small steps with a reviewed plan and mechanical verification."],
+]} />

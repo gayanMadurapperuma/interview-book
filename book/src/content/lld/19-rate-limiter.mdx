@@ -1,0 +1,187 @@
+---
+title: "LLD: Rate limiter library"
+part: LLD interviews
+order: 19
+level: core
+summary: Designing a reusable rate-limiting library — the interface, token bucket, fixed window, sliding window log and sliding window counter as strategies, per-key state with cleanup, configuration by rule, middleware integration, testing with a fake clock, and moving state to Redis.
+---
+
+**Design a rate limiter** that a service can use to cap requests per client — say, 100 requests per minute per API key — with different algorithms selectable by configuration. Unlike the [system design version](/sd/rate-limiter/), the LLD round focuses on the class design and the algorithms' code.
+
+## 1. Requirements
+
+- `tryAcquire(key)` returns allowed or denied, plus metadata for headers (remaining, retry-after).
+- Algorithms: **token bucket**, **fixed window**, **sliding window log**, **sliding window counter** — pluggable.
+- Rules by key pattern or tier (free: 60/min, pro: 600/min).
+- Memory doesn't grow forever with unique keys.
+- Testable without waiting real time.
+
+## 2. Design
+
+<Diagram
+  caption="Rate limiter classes: a facade looks up the rule for a key and delegates to an algorithm strategy holding per-key state."
+  chart={`classDiagram
+    class RateLimiter {
+      -rules: RuleResolver
+      -limiters: Map
+      +tryAcquire(key, cost) Decision
+    }
+    class Decision {
+      +allowed: bool
+      +remaining: number
+      +retryAfterMs: number
+    }
+    class LimiterAlgorithm {
+      <<interface>>
+      +tryAcquire(key, cost, now) Decision
+    }
+    class TokenBucket
+    class FixedWindow
+    class SlidingWindowLog
+    class SlidingWindowCounter
+    class RuleResolver {
+      +ruleFor(key) Rule
+    }
+    class Clock {
+      <<interface>>
+      +now() number
+    }
+    RateLimiter ..> RuleResolver
+    RateLimiter ..> LimiterAlgorithm
+    RateLimiter ..> Clock
+    TokenBucket ..|> LimiterAlgorithm
+    FixedWindow ..|> LimiterAlgorithm
+    SlidingWindowLog ..|> LimiterAlgorithm
+    SlidingWindowCounter ..|> LimiterAlgorithm`}
+/>
+
+## 3. The algorithms
+
+```ts
+interface Decision { allowed: boolean; remaining: number; retryAfterMs: number }
+interface LimiterAlgorithm { tryAcquire(key: string, cost: number, now: number): Decision }
+
+/** Token bucket: capacity tokens, refilled continuously at ratePerSec. Allows bursts up to capacity. */
+class TokenBucket implements LimiterAlgorithm {
+  private state = new Map<string, { tokens: number; last: number }>();
+  constructor(private capacity: number, private ratePerSec: number) {}
+  tryAcquire(key: string, cost: number, now: number): Decision {
+    const s = this.state.get(key) ?? { tokens: this.capacity, last: now };
+    s.tokens = Math.min(this.capacity, s.tokens + ((now - s.last) / 1000) * this.ratePerSec);   // lazy refill
+    s.last = now;
+    const allowed = s.tokens >= cost;
+    if (allowed) s.tokens -= cost;
+    this.state.set(key, s);
+    const retryAfterMs = allowed ? 0 : Math.ceil(((cost - s.tokens) / this.ratePerSec) * 1000);
+    return { allowed, remaining: Math.floor(s.tokens), retryAfterMs };
+  }
+}
+
+/** Fixed window: count per aligned window. Simple, but allows 2× bursts at window edges. */
+class FixedWindow implements LimiterAlgorithm {
+  private state = new Map<string, { window: number; count: number }>();
+  constructor(private limit: number, private windowMs: number) {}
+  tryAcquire(key: string, cost: number, now: number): Decision {
+    const window = Math.floor(now / this.windowMs);
+    const s = this.state.get(key);
+    const count = s && s.window === window ? s.count : 0;
+    const allowed = count + cost <= this.limit;
+    this.state.set(key, { window, count: allowed ? count + cost : count });
+    return { allowed, remaining: Math.max(0, this.limit - count - (allowed ? cost : 0)), retryAfterMs: allowed ? 0 : (window + 1) * this.windowMs - now };
+  }
+}
+
+/** Sliding window counter: weight the previous window by its overlap. Accurate enough, O(1) memory. */
+class SlidingWindowCounter implements LimiterAlgorithm {
+  private state = new Map<string, { window: number; curr: number; prev: number }>();
+  constructor(private limit: number, private windowMs: number) {}
+  tryAcquire(key: string, cost: number, now: number): Decision {
+    const window = Math.floor(now / this.windowMs);
+    let s = this.state.get(key) ?? { window, curr: 0, prev: 0 };
+    if (s.window !== window) s = { window, prev: s.window === window - 1 ? s.curr : 0, curr: 0 };
+    const elapsed = (now % this.windowMs) / this.windowMs;
+    const estimate = s.prev * (1 - elapsed) + s.curr;
+    const allowed = estimate + cost <= this.limit;
+    if (allowed) s.curr += cost;
+    this.state.set(key, s);
+    return { allowed, remaining: Math.max(0, Math.floor(this.limit - estimate - (allowed ? cost : 0))), retryAfterMs: allowed ? 0 : Math.ceil(this.windowMs * (1 - elapsed)) };
+  }
+}
+```
+
+The **sliding window log** stores each request's timestamp (in a deque) and counts those within the last window — exact, but O(limit) memory per key.
+
+| Algorithm | Burst behaviour | Memory per key | Accuracy |
+|---|---|---|---|
+| Token bucket | allows bursts up to capacity, smooth average | O(1) | exact for its model |
+| Fixed window | up to 2× limit across a boundary | O(1) | coarse |
+| Sliding window log | none | O(limit) | exact |
+| Sliding window counter | small error | O(1) | approximate (good) |
+
+<Diagram
+  caption="Why fixed windows allow bursts: 100 requests at 0:59 and 100 more at 1:00 are both 'within limits', yet 200 arrive within two seconds."
+  chart={`flowchart LR
+    W1["Window 0:00–1:00<br/>100 requests at 0:59 ✓"] --> B["Boundary"]
+    B --> W2["Window 1:00–2:00<br/>100 requests at 1:00 ✓"]
+    W2 --> R["200 requests in ~2 s"]
+    R --> F["Fix: sliding window or token bucket"]`}
+/>
+
+## 4. The facade and rules
+
+```ts
+interface Rule { name: string; algorithm: () => LimiterAlgorithm }
+class RateLimiter {
+  private limiters = new Map<string, LimiterAlgorithm>();      // one algorithm instance per rule
+  constructor(private ruleFor: (key: string) => Rule, private clock: Clock = systemClock) {}
+  tryAcquire(key: string, cost = 1): Decision {
+    const rule = this.ruleFor(key);
+    let alg = this.limiters.get(rule.name);
+    if (!alg) { alg = rule.algorithm(); this.limiters.set(rule.name, alg); }
+    return alg.tryAcquire(key, cost, this.clock.now());
+  }
+}
+
+// Express middleware
+const limit = (rl: RateLimiter, keyOf: (req: Request) => string) => (req: Request, res: Response, next: NextFunction) => {
+  const d = rl.tryAcquire(keyOf(req));
+  res.setHeader('RateLimit-Remaining', d.remaining);
+  if (!d.allowed) { res.setHeader('Retry-After', Math.ceil(d.retryAfterMs / 1000)); return res.status(429).end(); }
+  next();
+};
+```
+
+## 5. Memory cleanup
+
+Per-key maps grow with every unique key (IPs!). Options: evict idle keys with a periodic sweep (entries untouched for 2 windows), cap the map with an LRU, or store state in Redis with TTLs.
+
+## 6. Across many instances
+
+In-process state limits per instance, not globally. For a global limit, keep state in **Redis** and make each check atomic with a Lua script (token bucket: read tokens and timestamp, refill, decrement, write back, set TTL — one round trip). The strategy interface stays the same; a `RedisTokenBucket` implements it asynchronously. Trade-offs: an extra network hop per request, and a decision for when Redis is down (fail open for availability, or fail closed for protection).
+
+## 7. Testing
+
+Inject a fake clock and assert exact behaviour: capacity 10 at 1 token/s → 10 allowed, the 11th denied with `retryAfterMs ≈ 1000`; advance 1 s → one more allowed.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a rate limiter library. Which algorithm would you choose?">
+
+I'd define a small LimiterAlgorithm interface — tryAcquire for a key, a cost and the current time, returning a decision with remaining quota and retry-after — and implement token bucket, fixed window and sliding window variants as strategies. A RateLimiter facade resolves the rule for each key, such as the client's tier, and delegates to the right algorithm, with the clock injected for testing. My default is the token bucket: O(1) memory per key, it allows short bursts up to the bucket size while enforcing an average rate, and refill is computed lazily from elapsed time. If the product needs strict per-window limits, a sliding window counter is a good approximation without storing every timestamp. For a limit shared across many instances, I'd implement the same interface on Redis with an atomic Lua script.
+
+<Fragment slot="deeper">
+
+- **Fail open or closed when Redis is down?** Usually open for user-facing APIs, closed for abuse-sensitive endpoints.
+- **Different costs?** Pass a cost per request, such as tokens used by an LLM call.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Token bucket", "Tokens refill at a fixed rate; each request spends tokens."],
+  ["Fixed window", "Counting requests per aligned time window."],
+  ["Sliding window counter", "Estimating the rolling count by weighting the previous window."],
+  ["Retry-After", "HTTP header telling clients when to try again."],
+]} />

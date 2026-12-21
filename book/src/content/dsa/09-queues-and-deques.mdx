@@ -1,0 +1,122 @@
+---
+title: Queues and deques
+part: Linear structures
+order: 9
+level: core
+summary: First-in-first-out queues done efficiently in JavaScript, circular buffers, double-ended queues, and the monotonic deque that gives the sliding-window maximum in O(n).
+---
+
+A **queue** is first-in, first-out: add at the back, remove from the front. It drives breadth-first search, task scheduling and buffering. A **deque** (double-ended queue) allows both ends, and as a **monotonic deque** it answers "maximum in every window" in linear time.
+
+<Analogy>
+  A queue at a bank counter: first come, first served. A deque is a queue where VIPs can also join at the front and impatient people can leave from the back.
+</Analogy>
+
+## Queues in JavaScript
+
+`Array.shift()` is O(n) because every element moves. In a loop over n items that's O(n²). Two simple fixes:
+
+```ts
+// 1. Head index: never shift; just advance.
+const q: number[] = [start];
+for (let head = 0; head < q.length; head++) {
+  const node = q[head];
+  for (const next of graph[node]) q.push(next);
+}
+
+// 2. Circular buffer: fixed capacity, O(1) both ends, no garbage.
+class Ring<T> {
+  private buf: (T | undefined)[]; private head = 0; size = 0;
+  constructor(private cap: number) { this.buf = new Array(cap); }
+  push(x: T) { if (this.size === this.cap) throw new Error('full'); this.buf[(this.head + this.size++) % this.cap] = x; }
+  shift(): T | undefined {
+    if (!this.size) return undefined;
+    const x = this.buf[this.head]; this.buf[this.head] = undefined;
+    this.head = (this.head + 1) % this.cap; this.size--; return x;
+  }
+}
+```
+
+The head-index approach keeps processed items in memory; for long-running queues, compact occasionally or use a ring buffer or linked list.
+
+## Deques
+
+A deque supports `pushFront`, `pushBack`, `popFront`, `popBack` in O(1). Implement with a ring buffer that grows, or a doubly linked list. In interviews, an array plus a head index (only popping from the back otherwise) is usually enough.
+
+## Monotonic deque: sliding window maximum
+
+Keep indices in the deque with **values decreasing** from front to back. The front is always the window's maximum.
+
+```ts
+function maxSlidingWindow(a: number[], k: number): number[] {
+  const dq: number[] = []; let head = 0;            // dq[head..] is the live deque
+  const out: number[] = [];
+  for (let i = 0; i < a.length; i++) {
+    if (head < dq.length && dq[head] <= i - k) head++;           // front left the window
+    while (dq.length > head && a[dq[dq.length - 1]] <= a[i]) dq.pop(); // smaller can never be max
+    dq.push(i);
+    if (i >= k - 1) out.push(a[dq[head]]);
+  }
+  return out;
+}
+```
+
+<Diagram
+  caption="Window size 3 on [1, 3, -1, -3, 5, 3, 6, 7]. Smaller elements behind a bigger one are useless and get removed from the back."
+  chart={`flowchart LR
+    A["1, then 3 removes 1<br/>deque: 3"] --> B["-1 → 3, -1<br/>max 3"]
+    B --> C["-3 → 3, -1, -3<br/>max 3"]
+    C --> D["3 leaves front; 5 clears all<br/>deque: 5, max 5"]
+    D --> E["3 → 5, 3; 6 clears → 6<br/>max 5, then 6"]
+    E --> F["7 clears → 7, max 7"]`}
+  steps={[
+    { nodes: ["A"], text: "When 3 arrives, 1 can never be a maximum again (3 is bigger and stays longer), so it's removed from the back." },
+    { nodes: ["B", "C"], text: "Smaller values are kept: they might become the maximum after 3 leaves the window. The front is the current max." },
+    { nodes: ["D"], text: "3 falls out of the window from the front, and 5 removes everything smaller from the back." },
+    { nodes: ["E", "F"], text: "Each index enters and leaves the deque once, so the whole scan is O(n) — versus O(n·k) recomputing each window." },
+  ]}
+/>
+
+The same deque solves **Shortest Subarray with Sum at Least K** (with negatives: monotonic deque over prefix sums) and **Constrained Subsequence Sum** (DP where each state takes the max of the previous k states).
+
+## Priority queues are not queues
+
+"Process the most urgent first" needs a **heap**, not a FIFO queue — see [Heaps and priority queues](/dsa/heaps-and-priority-queues/).
+
+## Recognising it
+
+- Level-by-level or shortest steps in an unweighted graph → queue (BFS).
+- "Recent N", rate limiting, rolling buffers → circular buffer.
+- "Max/min in every window of size k", DP over the last k states → monotonic deque.
+
+| Problem | Technique |
+|---|---|
+| Implement Queue using Stacks | two stacks (amortised O(1)) |
+| Design Circular Queue / Deque | ring buffer |
+| Number of Recent Calls, Moving Average | queue / ring buffer |
+| Sliding Window Maximum | monotonic deque |
+| Shortest Subarray with Sum at Least K | monotonic deque over prefix sums |
+| Rotting Oranges, Walls and Gates | multi-source BFS queue |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Find the maximum in every window of size k. Can you do better than O(n·k)?">
+
+Yes, O(n) with a monotonic deque of indices whose values decrease from front to back. For each new element, I first drop the front if it has slid out of the window. Then I pop from the back every index whose value is less than or equal to the new value, because those elements are older and smaller, so they can never be a window maximum again. I push the new index, and once the first window is complete, the front of the deque is the maximum. Each index is added and removed at most once, so the total work is linear.
+
+<Fragment slot="deeper">
+
+- **Why indices, not values?** To know when the front has left the window.
+- **Queue from two stacks?** Push to an in-stack; pop from an out-stack, refilling it from the in-stack only when empty — amortised O(1).
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Queue", "First-in, first-out collection."],
+  ["Deque", "Double-ended queue with O(1) operations at both ends."],
+  ["Circular buffer", "Fixed-size array used as a queue by wrapping indices."],
+  ["Monotonic deque", "A deque kept sorted so its front is the window's max or min."],
+]} />

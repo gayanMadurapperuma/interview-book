@@ -1,0 +1,134 @@
+---
+title: Hash maps and hash sets
+part: Foundations
+order: 4
+level: foundation
+summary: How hash tables work, collisions and resizing, Map versus object in JavaScript, and the hashing patterns — complement lookup, counting, grouping by key, and seen-sets — that turn O(n²) into O(n).
+---
+
+A **hash table** gives average O(1) insert, lookup and delete by key. It is the single most useful tool for optimising brute-force solutions: whenever the slow part is "search for something I've already seen", a hash map usually removes it.
+
+<Analogy>
+  A coat check. You hand over your coat and get ticket 47; to retrieve it, the attendant walks straight to hook 47 instead of searching every hook. The hash function is the ticket machine; collisions are two coats that got the same number and share a hook.
+</Analogy>
+
+## How it works
+
+<Diagram
+  caption="A key is hashed to a bucket index. Colliding keys share a bucket (chaining) or probe to the next free slot (open addressing)."
+  chart={`flowchart LR
+    K1["key 'apple'"] --> H["hash(key) mod capacity"]
+    K2["key 'grape'"] --> H
+    H --> B2["bucket 2: apple → 5"]
+    H --> B5["bucket 5: grape → 3 → (melon → 9)"]
+    B5 -. "load factor > 0.75" .-> RS["resize ×2, rehash all keys"]`}
+  steps={[
+    { nodes: ["K1", "H", "B2"], text: "The key is hashed to an integer and reduced to a bucket index. Lookup goes straight to that bucket." },
+    { nodes: ["K2", "B5"], text: "Two keys can land in the same bucket — a **collision**. Chaining keeps a small list per bucket; open addressing probes nearby slots." },
+    { nodes: ["RS"], text: "When the table gets too full, it **resizes** (usually doubling) and rehashes everything. Rare and O(n), so inserts stay amortised O(1)." },
+  ]}
+/>
+
+Worst case is O(n) per operation if many keys collide (bad hash function or adversarial input), which is why languages randomise hash seeds.
+
+## Map, Set and objects in JavaScript
+
+- Use **`Map`** and **`Set`** for algorithm work: any key type, insertion-ordered iteration, `size`, and no prototype keys like `constructor` to trip over.
+- Objects only take string/symbol keys — `obj[1]` and `obj['1']` are the same key.
+- Keys compare by **reference** for objects and arrays: `new Set([[1,2]]).has([1,2])` is `false`. Encode composite keys as strings: `` `${r},${c}` ``.
+
+## The four hashing patterns
+
+**1. Complement lookup** — "find two things that combine to a target":
+
+```ts
+function twoSum(nums: number[], target: number): [number, number] | null {
+  const seen = new Map<number, number>();            // value → index
+  for (let i = 0; i < nums.length; i++) {
+    const j = seen.get(target - nums[i]);
+    if (j !== undefined) return [j, i];
+    seen.set(nums[i], i);
+  }
+  return null;
+}
+```
+
+**2. Counting / frequency** — anagrams, majority element, top-K frequent:
+
+```ts
+const count = new Map<string, number>();
+for (const w of words) count.set(w, (count.get(w) ?? 0) + 1);
+```
+
+**3. Grouping by a canonical key** — group anagrams by their sorted letters or letter counts:
+
+```ts
+function groupAnagrams(words: string[]): string[][] {
+  const groups = new Map<string, string[]>();
+  for (const w of words) {
+    const key = [...w].sort().join('');
+    (groups.get(key) ?? groups.set(key, []).get(key)!).push(w);
+  }
+  return [...groups.values()];
+}
+```
+
+**4. Seen-set / prefix-sum map** — detect duplicates or cycles; count subarrays with sum k by storing how often each prefix sum appeared (see [Prefix sums](/dsa/prefix-sums/)).
+
+```ts
+function longestConsecutive(nums: number[]): number {
+  const s = new Set(nums);
+  let best = 0;
+  for (const x of s) {
+    if (s.has(x - 1)) continue;          // only start at the beginning of a run
+    let len = 1;
+    while (s.has(x + len)) len++;
+    best = Math.max(best, len);
+  }
+  return best;                            // O(n): each number is visited at most twice
+}
+```
+
+## Classic problems
+
+| Problem | Pattern |
+|---|---|
+| Two Sum | complement lookup |
+| Contains Duplicate | seen-set |
+| Group Anagrams | canonical key |
+| Top K Frequent Elements | counting + bucket sort or heap |
+| Longest Consecutive Sequence | set + start-of-run check |
+| Subarray Sum Equals K | prefix-sum counts |
+| Isomorphic Strings / Word Pattern | two maps (both directions) |
+| LRU Cache | map + doubly linked list (see [Linked lists](/dsa/linked-lists/)) |
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Using arrays or objects as `Map` keys and expecting value equality.
+- `if (map.get(k))` fails when the stored value is `0` — use `has` or compare with `undefined`.
+- Forgetting the O(n) extra space a hash map costs when the interviewer asks for O(1) space.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does a hash map get O(1) lookups, and when isn't it O(1)?">
+
+A hash map runs the key through a hash function to get an integer, reduces it to a bucket index, and stores the entry there, so a lookup computes the same index and goes straight to the right bucket instead of scanning. Different keys can collide in one bucket; they're kept in a short list or placed in a nearby slot. When the table fills past a load factor, it doubles and rehashes, which is occasional O(n) work but amortised O(1) per insert. It degrades to O(n) when many keys collide — a poor hash function or adversarial keys — which is why runtimes randomise hash seeds and some use balanced trees in heavily loaded buckets.
+
+<Fragment slot="deeper">
+
+- **Map vs object in JS?** Map takes any key type, keeps insertion order, and avoids prototype keys.
+- **Ordered alternative?** A balanced BST or skip list gives sorted keys with O(log n) operations.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Hash function", "Maps a key to an integer used to pick a bucket."],
+  ["Collision", "Two keys mapping to the same bucket."],
+  ["Load factor", "Entries divided by buckets; triggers resizing when too high."],
+  ["Canonical key", "A normalised form (sorted letters, counts) so equivalent items share a key."],
+]} />

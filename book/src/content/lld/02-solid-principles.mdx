@@ -1,0 +1,157 @@
+---
+title: SOLID in depth
+part: Principles
+order: 2
+level: core
+summary: The five SOLID principles explained with TypeScript backend examples — what each prevents, how to spot violations, how they fit together around dependency inversion, and where applying them blindly makes code worse.
+---
+
+**SOLID** is five principles for object-oriented design, collected by Robert C. Martin. They're less rules than lenses: each names a kind of coupling or confusion that makes code hard to change, and a way to avoid it. Interviewers ask you to explain them — and, more tellingly, to spot violations in code.
+
+## S — Single Responsibility Principle
+
+> A module should have one reason to change — it should answer to one actor.
+
+```ts
+// Violation: three actors (finance, ops, design) change this class.
+class ReportService {
+  calculateRevenue(orders: Order[]) { /* finance rules */ }
+  saveToS3(report: Report) { /* storage details */ }
+  renderHtml(report: Report) { /* presentation */ }
+}
+
+// Split by reason to change.
+class RevenueCalculator { calculate(orders: Order[]): Report { /* … */ } }
+class ReportStore { constructor(private s3: S3Client) {} save(r: Report) { /* … */ } }
+class ReportRenderer { html(r: Report): string { /* … */ } }
+```
+
+Smell: a class whose description needs "and", or a file where unrelated changes keep colliding in reviews.
+
+## O — Open/Closed Principle
+
+> Open for extension, closed for modification: add behaviour by adding code, not editing working code.
+
+```ts
+// Violation: every new discount edits this function.
+function price(order: Order) {
+  if (order.coupon === 'BLACKFRIDAY') return order.total * 0.7;
+  if (order.coupon === 'STUDENT') return order.total * 0.9;
+  return order.total;
+}
+
+// Extension point: new discounts are new classes.
+interface Discount { applies(o: Order): boolean; apply(total: number): number }
+class PriceCalculator {
+  constructor(private discounts: Discount[]) {}
+  price(o: Order) { return this.discounts.filter((d) => d.applies(o)).reduce((t, d) => d.apply(t), o.total); }
+}
+```
+
+Apply OCP where change is **frequent and expected**. A two-branch `if` that never changes doesn't need a strategy hierarchy.
+
+## L — Liskov Substitution Principle
+
+> Subtypes must be usable anywhere their base type is, without surprising the caller.
+
+The classic violation: `Square extends Rectangle` — setting the width of a square also changes its height, breaking code that assumed independent sides. Backend version:
+
+```ts
+interface FileStore { save(path: string, data: Buffer): Promise<void> }
+class ReadOnlyStore implements FileStore {
+  async save() { throw new Error('read only'); }      // violates LSP: callers can't rely on save
+}
+```
+
+Signs: subclasses that throw "not supported", strengthen preconditions (accept less), weaken postconditions (promise less), or need `instanceof` checks in callers. Fix by splitting the interface (`ReadableStore`, `WritableStore`).
+
+## I — Interface Segregation Principle
+
+> Clients shouldn't depend on methods they don't use.
+
+```ts
+// Fat interface forces every implementation to stub unrelated methods.
+interface UserRepo { findById(id: string): Promise<User>; search(q: string): Promise<User[]>; exportCsv(): Promise<string>; }
+
+// Role interfaces: depend only on what you need.
+interface UserReader { findById(id: string): Promise<User> }
+interface UserSearch { search(q: string): Promise<User[]> }
+class ProfileHandler { constructor(private users: UserReader) {} }
+```
+
+Small interfaces also make test doubles trivial.
+
+## D — Dependency Inversion Principle
+
+> High-level policy shouldn't depend on low-level details; both should depend on abstractions — and the abstraction belongs to the high-level side.
+
+<Diagram
+  caption="Dependency inversion: the business logic owns the interface; the database adapter depends on it, not the other way round."
+  chart={`flowchart LR
+    subgraph BEFORE["Before"]
+      direction LR
+      S1["OrderService"] --> PG1["PostgresOrderRepo"]
+    end
+    subgraph AFTER["After"]
+      direction LR
+      S2["OrderService"] --> I(["OrderRepository<br/>(owned by the domain)"])
+      PG2["PostgresOrderRepo"] -. "implements" .-> I
+      MEM["InMemoryOrderRepo<br/>(tests)"] -. "implements" .-> I
+    end
+    BEFORE ~~~ AFTER`}
+  steps={[
+    { nodes: ["S1", "PG1"], text: "Before: the business logic imports the Postgres class directly. Changing databases — or testing without one — means editing the business logic." },
+    { nodes: ["S2", "I"], text: "After: OrderService depends on an interface that it defines, phrased in domain terms (save, findById)." },
+    { nodes: ["PG2", "MEM"], text: "Infrastructure implements the interface. The arrow of source-code dependency now points from details to policy — it's inverted." },
+  ]}
+/>
+
+```ts
+export interface OrderRepository { findById(id: string): Promise<Order | null>; save(o: Order): Promise<void>; }
+
+export class PlaceOrder {
+  constructor(private orders: OrderRepository, private payments: PaymentGateway, private clock: () => Date) {}
+  async execute(cmd: PlaceOrderCommand) { /* pure business rules; no SQL, no HTTP */ }
+}
+// composition root (main.ts) wires real implementations:
+// new PlaceOrder(new PgOrderRepository(pool), new StripeGateway(key), () => new Date())
+```
+
+DIP is the foundation of [clean and hexagonal architecture](/lld/layered-clean-hexagonal/).
+
+## How they fit together
+
+SRP and ISP keep modules and interfaces small; DIP points dependencies at abstractions owned by the core; OCP falls out naturally (new behaviour = new implementation); LSP keeps those implementations trustworthy.
+
+## When SOLID goes wrong
+
+- An interface for every class "for testability", each with exactly one implementation forever.
+- Classes split so finely that following one feature means opening twelve files.
+- Strategy hierarchies for logic that never varies.
+
+Use the principles to remove **actual** pain: frequent merge conflicts, hard-to-test code, ripple effects.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Explain dependency inversion and why it matters.">
+
+Dependency inversion says high-level business logic shouldn't depend on low-level details like a specific database or HTTP client; both should depend on an abstraction, and that abstraction is defined by the business side in its own terms. For example, an order service depends on an OrderRepository interface with methods like save and findById, and a Postgres repository implements it. The source-code dependency then points from infrastructure towards the domain. The payoff is that business rules can be tested with an in-memory implementation, infrastructure can be swapped or upgraded without touching the rules, and teams can work on each side independently. Dependencies are wired together in one composition root at startup.
+
+<Fragment slot="deeper">
+
+- **DIP vs dependency injection?** DIP is the design principle; injection is the technique of passing dependencies in.
+- **When not to bother?** Small scripts, or a dependency that will never vary and is easy to test anyway.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["SRP", "One reason to change: a module answers to one actor."],
+  ["OCP", "Extend behaviour by adding code rather than modifying existing code."],
+  ["LSP", "Subtypes must honour the contract of their base type."],
+  ["ISP", "Clients depend only on the methods they use."],
+  ["DIP", "Policy and details both depend on abstractions owned by the policy."],
+  ["Composition root", "The one place where concrete implementations are wired together."],
+]} />

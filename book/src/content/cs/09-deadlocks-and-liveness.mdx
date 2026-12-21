@@ -1,0 +1,112 @@
+---
+title: Deadlocks, livelocks and starvation
+part: Concurrency
+order: 9
+level: core
+summary: The four Coffman conditions for deadlock, prevention by lock ordering and timeouts, detection with wait-for graphs, database deadlocks, async deadlocks in Node.js, livelock, starvation and priority inversion, and how to debug each.
+---
+
+Locks fix races but create **liveness** problems: threads that wait forever (deadlock), keep busy without progress (livelock), or never get a turn (starvation). Interviewers love the dining philosophers and "transfer money between two accounts" because they expose whether you think about lock ordering.
+
+## Deadlock
+
+Two or more threads each hold a resource and wait for another held by the next — forever.
+
+<Diagram
+  caption="Transfers A→B and B→A at the same time. Each holds one account's lock and waits for the other's: a cycle in the wait-for graph."
+  chart={`flowchart LR
+    T1["Transfer 1<br/>holds lock A"] -- "waits for B" --> LB["Lock B"]
+    LB -- "held by" --> T2["Transfer 2<br/>holds lock B"]
+    T2 -- "waits for A" --> LA["Lock A"]
+    LA -- "held by" --> T1`}
+  steps={[
+    { nodes: ["T1", "LB"], text: "Transfer 1 (A → B) locks account A, then tries to lock B." },
+    { nodes: ["T2", "LA"], text: "Meanwhile Transfer 2 (B → A) has locked B and tries to lock A." },
+    { nodes: ["T1", "T2", "LA", "LB"], text: "Each waits for the other: a cycle. Neither can proceed. Locking both accounts in a fixed order (lower ID first) makes the cycle impossible." },
+  ]}
+/>
+
+### The four Coffman conditions
+
+All four must hold for deadlock:
+
+1. **Mutual exclusion** — resources can't be shared.
+2. **Hold and wait** — a thread holds one resource while waiting for another.
+3. **No preemption** — resources can't be forcibly taken.
+4. **Circular wait** — a cycle of threads each waiting on the next.
+
+Break any one to prevent deadlock.
+
+### Prevention and avoidance
+
+- **Lock ordering** (breaks circular wait): always acquire locks in a global order — by account ID, by address, by name.
+
+```ts
+async function transfer(from: Account, to: Account, amount: number) {
+  const [first, second] = from.id < to.id ? [from, to] : [to, from];
+  await locks.get(first.id).run(() => locks.get(second.id).run(async () => {
+    from.withdraw(amount); to.deposit(amount);
+  }));
+}
+```
+
+- **Acquire all at once** or not at all (breaks hold-and-wait): `tryLock` both; if either fails, release and retry with backoff.
+- **Timeouts** (a form of preemption): give up after a deadline and retry; turns deadlock into a recoverable error.
+- **Avoid nested locks**: restructure so each operation needs one lock; or use a single owner (actor) for related state.
+- **Banker's algorithm** avoids unsafe states with known maximum needs — textbook, rarely used in practice.
+
+### Detection
+
+Build a **wait-for graph** and look for cycles. Databases do exactly this: Postgres and MySQL detect deadlocks between transactions and abort one (`deadlock detected`), which the application should **retry**. Reduce them by touching rows in a consistent order and keeping transactions short ([MVCC, locks and deadlocks](/db/mvcc-locks-deadlocks/)).
+
+## Deadlocks in async Node.js
+
+No threads, but the same logic applies:
+
+- Two async mutexes acquired in opposite orders by two request handlers.
+- A promise that awaits something that can only happen after it resolves (awaiting a lock you already hold — mutexes in JS are usually not re-entrant).
+- **Pool exhaustion**: every database connection is held by a request that's waiting for *another* connection (e.g. a nested query outside the transaction's client) — the pool deadlocks under load. Pass the transaction client down; never acquire a second connection while holding one.
+- `Atomics.wait` on the main thread is disallowed in browsers for this reason.
+
+## Livelock
+
+Threads keep changing state in response to each other without progress — two people stepping aside in a corridor in the same direction, again and again. Example: both transfers `tryLock`, fail, release and retry at the same instant forever. Fix with **randomised backoff (jitter)**.
+
+## Starvation
+
+A thread never gets the resource because others keep winning: low-priority jobs behind a constant stream of high-priority ones, writers behind readers on a read-write lock, a hot partition's consumers never catching up. Fix with fairness (FIFO queues), **aging** (raise priority over time), and quotas.
+
+## Priority inversion
+
+A high-priority task waits for a lock held by a low-priority task, which is preempted by medium-priority tasks — so the high-priority task waits indefinitely. Famous in the Mars Pathfinder mission (1997). Fix: **priority inheritance** — the lock holder temporarily inherits the waiter's priority.
+
+## Debugging
+
+- Thread dumps / stack traces of all threads (`jstack`, `py-spy dump`, Go's `SIGQUIT`) show who holds and waits for what.
+- Database: `pg_locks` and `pg_stat_activity`, deadlock logs.
+- Node: a stuck process with idle CPU and pending requests — check pool stats (`totalCount`, `idleCount`, `waitingCount`) and async hooks / `--inspect` to see pending promises.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Two threads transfer money between the same two accounts in opposite directions and the system hangs. What happened and how do you fix it?">
+
+That's a deadlock. Each transfer locks the source account first, so one holds A and waits for B while the other holds B and waits for A — a circular wait. Deadlock needs four conditions: mutual exclusion, hold and wait, no preemption, and circular wait, so breaking any one fixes it. The standard fix is global lock ordering: always lock the account with the lower ID first, regardless of transfer direction, which makes a cycle impossible. Alternatives are acquiring both locks with try-lock and backing off with random jitter if either fails, or using timeouts. In a database, the engine detects the cycle and aborts one transaction, so the application should retry, and accessing rows in a consistent order prevents it.
+
+<Fragment slot="deeper">
+
+- **Livelock?** Threads keep reacting to each other without progress; random backoff breaks the symmetry.
+- **Deadlock in Node?** Yes — async locks in opposite orders, or connection pool exhaustion from nested acquisitions.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Deadlock", "A cycle of tasks each waiting for a resource held by the next."],
+  ["Coffman conditions", "Mutual exclusion, hold and wait, no preemption, circular wait."],
+  ["Lock ordering", "Acquiring locks in a fixed global order to prevent cycles."],
+  ["Livelock", "Tasks keep changing state without making progress."],
+  ["Starvation", "A task never gets the resources it needs."],
+  ["Priority inversion", "A high-priority task blocked behind a lower-priority lock holder."],
+]} />

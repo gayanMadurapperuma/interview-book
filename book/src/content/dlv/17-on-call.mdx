@@ -1,0 +1,106 @@
+---
+title: On-call and alerting
+part: Reliability
+order: 17
+level: core
+summary: Running a sustainable on-call rotation — what deserves a page, symptom-based versus cause-based alerts, alert quality and fatigue, runbooks, escalation, handoffs, rotation design and compensation, and the habits of an effective on-call engineer.
+---
+
+On-call means being responsible for responding when production needs a human. Done well, it's a manageable part of owning your services and a fast feedback loop for reliability work. Done badly — noisy pages, no runbooks, one overloaded person — it burns people out.
+
+## What deserves a page
+
+A page interrupts someone's sleep or dinner. It should be:
+
+- **Urgent**: needs action now, not tomorrow morning.
+- **Actionable**: there's something the responder can do.
+- **User-impacting**: real or imminent harm to users or data.
+
+Everything else becomes a ticket, a dashboard, or nothing.
+
+## Symptoms over causes
+
+<Diagram
+  caption="Page on symptoms users feel; route causes to tickets and dashboards that help diagnose."
+  chart={`flowchart TB
+    SYM["Symptom alerts (page)<br/>SLO burn rate, error rate,<br/>latency, synthetics failing"] --> ONC["On-call responds"]
+    CAUSE["Cause signals (ticket / dashboard)<br/>CPU high, disk 80%, pod restart,<br/>queue depth growing"] --> DIAG["Used to diagnose<br/>and for capacity work"]
+    ONC --> DIAG`}
+  steps={[
+    { nodes: ["SYM", "ONC"], text: "Symptom-based alerts fire when users are affected, regardless of why — a few of them cover many possible causes." },
+    { nodes: ["CAUSE", "DIAG"], text: "Cause-based signals like high CPU or a restarting pod may not hurt users at all. They belong on dashboards or in low-urgency tickets, used during diagnosis." },
+  ]}
+/>
+
+Exceptions: page on causes that predictably lead to imminent outages with no symptom yet — a disk that will be full in two hours, a certificate expiring tomorrow, a dead-letter queue filling with payments.
+
+## Alert quality
+
+- Every alert links to a **runbook** and a dashboard.
+- Use **burn-rate alerts** on SLOs instead of static thresholds where possible ([SRE fundamentals](/dlv/sre-fundamentals/)).
+- Require conditions to hold for a period to avoid flapping; group related alerts.
+- **Review every page** weekly: was it actionable? If not, fix or delete the alert. Track pages per shift and the share that were actionable.
+- Alert fatigue is dangerous: people start ignoring pages, and the real one gets missed.
+
+## Runbooks
+
+```text
+# Alert: CheckoutErrorBudgetBurnFast
+
+What it means: checkout success-rate SLO is burning >14x budget (1h and 5m windows).
+Impact: customers can't complete purchases.
+
+First steps:
+1. Check the deploy log and flag changes in the last 2 hours → roll back / disable if correlated.
+2. Dashboard: Checkout overview — errors by endpoint, region, dependency.
+3. If payment-provider errors dominate: enable fallback provider (flag payments.fallback).
+4. If DB connection errors: check pool saturation panel; scale API replicas down if DB is overloaded.
+
+Escalate: payments team secondary (PagerDuty schedule "payments-l2") after 15 minutes without mitigation.
+Declare SEV2 if >5% of checkouts fail for more than 10 minutes.
+```
+
+Runbooks should be short, current and linked from the alert; automate steps that are always the same.
+
+## Rotations and escalation
+
+- A **primary** and **secondary** responder per rotation; escalate automatically if the primary doesn't acknowledge within minutes.
+- Rotation length of about a week; at least 5–8 people for a sustainable rotation (fewer means too frequent shifts). Follow-the-sun rotations across time zones avoid night pages.
+- **Handoff** at shift change: open incidents, ongoing risks, noisy alerts, pending follow-ups.
+- Compensate on-call (time off or pay) and protect the next day after a bad night.
+- During the shift, on-call engineers often do operational work (toil reduction, alert tuning) rather than feature work.
+
+## The effective on-call engineer
+
+- Acknowledge quickly; assess impact; declare an incident if needed ([Incident management](/dlv/incident-management/)).
+- Mitigate first; escalate early — asking for help is expected, not a failure.
+- Write down what you see and do as you go.
+- After the shift, file tickets for every alert that was noisy or confusing, and update runbooks with what you learned.
+
+## You build it, you run it
+
+Teams that are on-call for their own services feel the cost of unreliable code directly — a strong incentive for good tests, observability and safe deployments. Pair it with support: reasonable page volumes, platform-provided observability, and an organisational commitment to fix the top sources of pages.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you make on-call sustainable?">
+
+Mostly by being strict about what pages. A page should be urgent, actionable and tied to user impact, so I prefer symptom-based alerts — SLO burn rates, error rates and failing synthetic checks — over cause-based ones like high CPU, which go to dashboards or tickets unless they predict an imminent outage, like a disk filling. Every alert links to a short runbook and dashboard, and we review all pages weekly, deleting or fixing anything that wasn't actionable. The rotation needs enough people, a primary and secondary with automatic escalation, clean handoffs, compensation and recovery time after bad nights. And the team that builds the service is on-call for it, with time reserved to fix the top causes of pages — that feedback loop is what improves reliability over time.
+
+<Fragment slot="deeper">
+
+- **Symptom vs cause alert?** Users affected versus something that might affect them.
+- **What's alert fatigue?** Too many low-value pages causing responders to ignore alerts.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Page", "An urgent alert that notifies an on-call responder immediately."],
+  ["Symptom-based alert", "An alert on user-visible impact rather than internal causes."],
+  ["Runbook", "Step-by-step guidance for responding to a specific alert."],
+  ["Escalation policy", "Who gets notified next if an alert isn't acknowledged."],
+  ["Alert fatigue", "Desensitisation caused by frequent low-value alerts."],
+]} />

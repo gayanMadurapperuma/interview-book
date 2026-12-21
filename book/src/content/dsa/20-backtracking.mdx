@@ -1,0 +1,152 @@
+---
+title: Recursion and backtracking
+part: Techniques
+order: 20
+level: core
+summary: Thinking recursively, the choose-explore-unchoose template, generating subsets, permutations and combinations, handling duplicates, pruning, and constraint problems like N-Queens, Sudoku and word search.
+---
+
+**Backtracking** builds candidates one choice at a time and **undoes** each choice after exploring it. It systematically walks a tree of decisions, pruning branches that can't succeed. It's the tool for "generate all…", "find any arrangement that satisfies…" and puzzles — usually with exponential output, so the goal is clean code and good pruning.
+
+<Analogy>
+  Solving a maze by hand: at every fork you pick a path, and when you hit a dead end you walk back to the last fork and try the next path. You never wander back past a fork you haven't finished exploring.
+</Analogy>
+
+## Thinking recursively
+
+Every recursive function needs a **base case** (smallest input, answered directly) and a **recursive case** that reduces the problem. Trust the recursion: assume the call on the smaller input works, and only think about combining.
+
+## The template
+
+```ts
+function backtrack(path: number[], choices: number[], out: number[][]): void {
+  if (/* path is a complete answer */ false) { out.push([...path]); return; }
+  for (const c of choices) {
+    if (/* c is not allowed */ false) continue;
+    path.push(c);              // choose
+    backtrack(path, choices, out);   // explore
+    path.pop();                // unchoose
+  }
+}
+```
+
+Copy `path` when recording it (`[...path]`) — otherwise every result points at the same array, which ends up empty.
+
+## Subsets, combinations, permutations
+
+```ts
+function subsets(nums: number[]): number[][] {
+  const out: number[][] = [], path: number[] = [];
+  const go = (start: number) => {
+    out.push([...path]);                      // every node of the tree is a subset
+    for (let i = start; i < nums.length; i++) { path.push(nums[i]); go(i + 1); path.pop(); }
+  };
+  go(0);
+  return out;
+}
+
+function permute(nums: number[]): number[][] {
+  const out: number[][] = [], path: number[] = [], used = new Array(nums.length).fill(false);
+  const go = () => {
+    if (path.length === nums.length) { out.push([...path]); return; }
+    for (let i = 0; i < nums.length; i++) {
+      if (used[i]) continue;
+      used[i] = true; path.push(nums[i]); go(); path.pop(); used[i] = false;
+    }
+  };
+  go();
+  return out;
+}
+```
+
+<Diagram
+  caption="The decision tree for subsets of [1, 2, 3]. Each node is a subset; starting each loop at i + 1 avoids generating {2, 1} after {1, 2}."
+  chart={`flowchart TB
+    R["[ ]"] --> A["[1]"]
+    R --> B["[2]"]
+    R --> C["[3]"]
+    A --> AB["[1,2]"]
+    A --> AC["[1,3]"]
+    AB --> ABC["[1,2,3]"]
+    B --> BC["[2,3]"]`}
+  steps={[
+    { nodes: ["R"], text: "Start with the empty subset. The loop can pick 1, 2 or 3 as the first element." },
+    { nodes: ["A", "AB", "ABC"], text: "Choose 1, then 2, then 3 — recording each partial path. Then undo 3, undo 2…" },
+    { nodes: ["AC"], text: "…and try 3 after 1. Each element can only be followed by later elements." },
+    { nodes: ["B", "BC", "C"], text: "Starting from 2 only considers 3 afterwards, so no subset is generated twice. 2ⁿ subsets in total, O(n · 2ⁿ) time." },
+  ]}
+/>
+
+| Generate | Loop starts at | Stop when | Count |
+|---|---|---|---|
+| Subsets | `start` (then `i + 1`) | every node is an answer | 2ⁿ |
+| Combinations of size k | `start` | `path.length === k` | C(n, k) |
+| Combination Sum (reuse allowed) | `start` (recurse with `i`, not `i + 1`) | sum reaches target | — |
+| Permutations | 0, skip used | `path.length === n` | n! |
+
+## Duplicates in the input
+
+Sort first, then skip an element equal to the previous one **at the same depth**:
+
+```ts
+// inside the loop of Subsets II / Combination Sum II
+if (i > start && nums[i] === nums[i - 1]) continue;
+// for Permutations II: if (i > 0 && nums[i] === nums[i-1] && !used[i-1]) continue;
+```
+
+## Pruning
+
+Pruning is what makes backtracking pass time limits:
+
+- Sort candidates and **break** when the remaining sum goes negative (Combination Sum).
+- Check constraints when placing, not at the end (N-Queens: track used columns and both diagonals in sets).
+- Order choices so failures happen early (Sudoku: fill the cell with the fewest options first).
+
+```ts
+function solveNQueens(n: number): number {
+  const cols = new Set<number>(), d1 = new Set<number>(), d2 = new Set<number>();
+  let count = 0;
+  const place = (r: number) => {
+    if (r === n) { count++; return; }
+    for (let c = 0; c < n; c++) {
+      if (cols.has(c) || d1.has(r - c) || d2.has(r + c)) continue;
+      cols.add(c); d1.add(r - c); d2.add(r + c);
+      place(r + 1);
+      cols.delete(c); d1.delete(r - c); d2.delete(r + c);
+    }
+  };
+  place(0);
+  return count;
+}
+```
+
+## Classic problems
+
+Subsets I/II, Permutations I/II, Combinations, Combination Sum I/II/III, Letter Combinations of a Phone Number, Generate Parentheses (add an open bracket while fewer than n are used, a close bracket while closes trail opens), Palindrome Partitioning, Word Search, N-Queens, Sudoku Solver, Restore IP Addresses.
+
+## Backtracking or DP?
+
+If the question asks for **all** solutions, it's backtracking (output is exponential anyway). If it asks for the **count** or the **best** solution and subproblems repeat, add memoisation — that's dynamic programming (see [DP fundamentals](/dsa/dp-fundamentals/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Generate all valid combinations of n pairs of parentheses.">
+
+I'd build the string one character at a time with backtracking, keeping counts of open and close parentheses used. I can add an opening parenthesis while fewer than n are used, and a closing one only while fewer closes than opens are used — that rule guarantees every prefix is valid, so I never generate invalid strings to filter later. When the string reaches length 2n, I record it. The number of results is the n-th Catalan number, and the time is proportional to that times n for building each string.
+
+<Fragment slot="deeper">
+
+- **Why undo the choice?** The same path array is reused across branches; undoing restores it for the next choice.
+- **How to avoid duplicates with repeated inputs?** Sort and skip equal values at the same depth.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Backtracking", "Building candidates incrementally and undoing choices to explore alternatives."],
+  ["Decision tree", "The tree of choices a backtracking search explores."],
+  ["Pruning", "Skipping branches that cannot lead to a valid or better solution."],
+  ["Base case", "The input a recursive function answers without recursing."],
+]} />

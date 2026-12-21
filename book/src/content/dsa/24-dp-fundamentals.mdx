@@ -1,0 +1,144 @@
+---
+title: Dynamic programming fundamentals
+part: Dynamic programming
+order: 24
+level: core
+summary: What makes a problem a DP problem, a five-step recipe — state, recurrence, base cases, order, answer — memoisation versus tabulation, space optimisation, and the one-dimensional classics from climbing stairs to house robber, coin change and longest increasing subsequence.
+---
+
+**Dynamic programming (DP)** solves a problem by combining answers to **overlapping subproblems**, computing each one only once. It turns exponential recursion into polynomial time. DP feels hard because it's taught as a bag of tricks; it's easier as a recipe you apply the same way every time.
+
+<Analogy>
+  Counting the ways to climb a staircase. To know the ways to reach step 10, you only need the ways to reach steps 9 and 8 — and you write each answer on the wall as you go so you never have to work it out twice.
+</Analogy>
+
+## When is it DP?
+
+1. **Optimal substructure**: the best answer is built from best answers to smaller versions.
+2. **Overlapping subproblems**: plain recursion would solve the same subproblem many times.
+
+Signals: "number of ways", "minimum/maximum cost", "is it possible", "longest/shortest", with choices at each step — and constraints too large for backtracking.
+
+## The five-step recipe
+
+1. **State** — what does `dp[i]` (or `dp[i][j]`) mean, in one sentence?
+2. **Recurrence** — how does a state follow from smaller states? (Enumerate the last choice.)
+3. **Base cases** — the smallest states, answered directly.
+4. **Order** — compute states so dependencies are ready (or memoise and let recursion decide).
+5. **Answer** — which state (or max over states) is the answer?
+
+## Memoisation vs tabulation
+
+```ts
+// Top-down: recursion + cache. Natural to write from the recurrence.
+function climbStairsMemo(n: number, memo = new Map<number, number>()): number {
+  if (n <= 1) return 1;
+  if (memo.has(n)) return memo.get(n)!;
+  const r = climbStairsMemo(n - 1, memo) + climbStairsMemo(n - 2, memo);
+  memo.set(n, r);
+  return r;
+}
+
+// Bottom-up: fill a table in dependency order. No recursion depth issues.
+function climbStairs(n: number): number {
+  let prev2 = 1, prev1 = 1;                    // dp[i-2], dp[i-1]
+  for (let i = 2; i <= n; i++) [prev2, prev1] = [prev1, prev1 + prev2];
+  return prev1;
+}
+```
+
+Top-down only computes the states it needs; bottom-up avoids recursion overhead and allows **space optimisation** — when `dp[i]` depends only on the last few states, keep only those.
+
+<Diagram
+  caption="Why memoisation matters: naive recursion for fib(5) recomputes fib(3) twice and fib(2) three times. Caching collapses the tree to a line."
+  chart={`flowchart TB
+    F5["fib 5"] --> F4["fib 4"]
+    F5 --> F3a["fib 3"]
+    F4 --> F3b["fib 3 (repeat)"]
+    F4 --> F2a["fib 2"]
+    F3a --> F2b["fib 2 (repeat)"]
+    F3a --> F1a["fib 1"]
+    F3b --> F2c["fib 2 (repeat)"]`}
+  steps={[
+    { nodes: ["F5", "F4", "F3a"], text: "Plain recursion branches twice per call: O(2ⁿ) calls." },
+    { nodes: ["F3b", "F2b", "F2c"], text: "The same subproblems are solved again and again — overlapping subproblems." },
+    { nodes: ["F5", "F4", "F3a", "F2a", "F1a"], text: "With a cache, each fib(k) is computed once and later calls return instantly: O(n) time." },
+  ]}
+/>
+
+## One-dimensional classics
+
+**House Robber** — state: `dp[i]` = best total from the first i houses. Last choice: rob house i (then skip i − 1) or don't.
+
+```ts
+function rob(nums: number[]): number {
+  let skip = 0, take = 0;                      // best without / with the previous house
+  for (const x of nums) [skip, take] = [Math.max(skip, take), skip + x];
+  return Math.max(skip, take);
+}
+```
+
+**Coin Change** (minimum coins for amount) — state: `dp[a]` = fewest coins to make a. Last choice: which coin was used last.
+
+```ts
+function coinChange(coins: number[], amount: number): number {
+  const dp = new Array(amount + 1).fill(Infinity); dp[0] = 0;
+  for (let a = 1; a <= amount; a++)
+    for (const c of coins) if (c <= a) dp[a] = Math.min(dp[a], dp[a - c] + 1);
+  return dp[amount] === Infinity ? -1 : dp[amount];
+}
+```
+
+**Longest Increasing Subsequence** — `dp[i]` = length of the LIS ending at i: O(n²). The O(n log n) version keeps `tails[k]` = smallest tail of an increasing subsequence of length k + 1, updated by binary search:
+
+```ts
+function lengthOfLIS(nums: number[]): number {
+  const tails: number[] = [];
+  for (const x of nums) {
+    let lo = 0, hi = tails.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (tails[m] < x) lo = m + 1; else hi = m; }
+    tails[lo] = x;
+  }
+  return tails.length;
+}
+```
+
+**Word Break** — `dp[i]` = can the first i characters be segmented? `dp[i] = some j with dp[j] && dict.has(s.slice(j, i))`.
+
+**Decode Ways** — `dp[i]` = ways to decode the first i digits: add `dp[i-1]` if the last digit is 1–9, and `dp[i-2]` if the last two form 10–26.
+
+**Maximum Product Subarray** — track both max and min ending here (a negative flips them).
+
+| Problem | State | Recurrence (last choice) |
+|---|---|---|
+| Climbing Stairs | ways to reach step i | `dp[i-1] + dp[i-2]` |
+| Min Cost Climbing Stairs | min cost to reach i | `min(dp[i-1] + c[i-1], dp[i-2] + c[i-2])` |
+| House Robber (II: circular → run twice) | best up to i | `max(dp[i-1], dp[i-2] + x)` |
+| Coin Change | fewest coins for a | `min over coins of dp[a-c] + 1` |
+| Coin Change II (number of ways) | ways for a | coins in the **outer** loop to count combinations |
+| Word Break | prefix segmentable | any dictionary word ending at i |
+| LIS | LIS ending at i | `1 + max dp[j]` for smaller earlier j |
+| Decode Ways | ways for prefix | one-digit and two-digit cases |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you approach a dynamic programming problem like Coin Change?">
+
+I start by defining the state in a sentence: dp of a is the fewest coins needed to make amount a. Then the recurrence comes from the last choice: the last coin used was some coin c, so dp of a is one plus the minimum of dp of a minus c over all coins that fit. The base case is dp of 0 equals 0, and unreachable amounts stay infinite. Since each amount depends only on smaller amounts, I fill the table from 1 up to the target, and the answer is dp of the target, or −1 if it's still infinite. That's O(amount × number of coins) time and O(amount) space.
+
+<Fragment slot="deeper">
+
+- **Why not greedy?** With coins 1, 3 and 4, greedy uses three coins for 6 while two threes work.
+- **Memoisation or tabulation?** Same complexity; tabulation avoids recursion depth limits and allows space optimisation.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Optimal substructure", "An optimal solution is built from optimal solutions to subproblems."],
+  ["Overlapping subproblems", "The same subproblems recur many times in a naive recursion."],
+  ["Memoisation", "Caching results of recursive calls (top-down DP)."],
+  ["Tabulation", "Filling a table of subproblem answers in dependency order (bottom-up DP)."],
+]} />

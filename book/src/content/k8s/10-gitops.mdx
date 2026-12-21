@@ -1,0 +1,110 @@
+---
+title: GitOps with Argo CD and Flux
+part: Platform engineering
+order: 10
+level: core
+summary: GitOps principles — Git as the source of truth, declarative desired state, pull-based reconciliation and drift correction — how Argo CD and Flux work, repository layouts, promoting between environments, image update automation, secrets, and progressive delivery with Argo Rollouts.
+---
+
+**GitOps** applies the infrastructure-as-code idea to Kubernetes operations: the desired state of every cluster lives in Git, and an agent **inside** the cluster continuously makes reality match it. Deploying becomes a pull request; rolling back becomes a revert; and manual `kubectl` changes are automatically undone.
+
+## Principles
+
+1. **Declarative**: the whole system is described as desired state (manifests, Helm releases, Kustomize overlays).
+2. **Versioned and immutable**: that state lives in Git, with history and review.
+3. **Pulled automatically**: agents in the cluster pull the desired state — CI doesn't push with cluster credentials.
+4. **Continuously reconciled**: agents detect drift and correct it.
+
+## Push vs pull
+
+<Diagram
+  caption="Push-based CD gives CI cluster credentials; pull-based GitOps keeps credentials inside the cluster and reconciles continuously."
+  chart={`flowchart LR
+    subgraph PUSH["Push (classic CI/CD)"]
+      direction LR
+      CI1["CI pipeline"] -- "kubectl apply<br/>with cluster credentials" --> K1["Cluster"]
+    end
+    subgraph PULL["Pull (GitOps)"]
+      direction LR
+      CI2["CI pipeline"] -- "builds image,<br/>opens PR / commits tag" --> GIT[("Config repo")]
+      AG["Argo CD / Flux<br/>in the cluster"] -- "watches" --> GIT
+      AG -- "applies, corrects drift" --> K2["Cluster"]
+    end
+    PUSH ~~~ PULL`}
+  steps={[
+    { nodes: ["CI1", "K1"], text: "In push-based delivery, the CI system holds powerful cluster credentials and applies changes; drift between deploys goes unnoticed." },
+    { nodes: ["CI2", "GIT"], text: "In GitOps, CI builds and pushes an image, then updates the desired state in a config repository — usually just an image tag — via a commit or pull request." },
+    { nodes: ["AG", "K2"], text: "An agent inside the cluster watches the repository and applies changes; it also re-applies desired state if someone changes the cluster by hand." },
+  ]}
+/>
+
+## Argo CD and Flux
+
+- **Argo CD**: an `Application` resource points at a repo path (plain YAML, Kustomize or Helm) and a target cluster/namespace. A UI shows sync status, diffs and health; sync can be automatic with **self-heal** and **prune** (delete resources removed from Git). `ApplicationSet` generates applications across many clusters or environments.
+- **Flux**: a set of controllers — `GitRepository`/`OCIRepository` sources, `Kustomization` and `HelmRelease` objects — composable and CLI-driven; image automation controllers can update tags in Git.
+
+```yaml
+# Argo CD Application
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: { name: orders-prod, namespace: argocd }
+spec:
+  project: payments
+  source:
+    repoURL: https://github.com/acme/platform-config
+    path: apps/orders/overlays/prod
+    targetRevision: main
+  destination: { server: https://kubernetes.default.svc, namespace: orders }
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [CreateNamespace=true]
+```
+
+## Repository layout and promotion
+
+- **Separate config repo** (or directory) from application code, so deploy history is clear and CI commits don't trigger app builds.
+- Directory per environment (`overlays/dev`, `overlays/staging`, `overlays/prod`) or per cluster.
+- **Promotion** = changing the image tag in the next environment's directory, via an automated PR after checks pass in the previous environment — a reviewable, auditable record of what's running where.
+- Avoid long-lived branches per environment; they drift and make diffs confusing.
+
+## Secrets
+
+Git must not hold plaintext secrets. Options: **External Secrets Operator** syncing from AWS Secrets Manager/Vault (Git holds only references), **Sealed Secrets** or **SOPS** (encrypted in Git, decrypted in-cluster). See [Secrets and cloud security](/sec/secrets-and-cloud-security/).
+
+## Progressive delivery
+
+GitOps pairs naturally with **Argo Rollouts** or **Flagger**: a `Rollout` resource replaces the Deployment and performs canaries with automated metric analysis, all declared in Git ([Release strategies](/dlv/release-strategies/)).
+
+## Benefits and pitfalls
+
+| Benefits | Pitfalls |
+|---|---|
+| audit trail and easy rollback (git revert) | many small config commits; noise without automation |
+| no cluster credentials in CI | ordering dependencies (CRDs before resources) need sync waves |
+| drift automatically corrected | emergency changes must also go through Git (or be reverted) |
+| same workflow for apps and cluster add-ons | Helm hooks and imperative jobs fit awkwardly |
+| scales to fleets of clusters | secrets need extra tooling |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is GitOps and why use it?">
+
+GitOps means the desired state of a cluster — all its manifests and Helm releases — lives in Git, and an agent running inside the cluster, like Argo CD or Flux, continuously pulls that state and reconciles the cluster to match it. CI's job shrinks to building and testing the image and updating the image tag in the config repository, usually through a pull request, so CI never needs cluster credentials. The benefits are that every change is reviewed and auditable, rollback is a git revert, manual drift is automatically corrected, and the same workflow scales across many clusters. Promotion between environments becomes an automated PR changing the tag in the next environment's directory. You do need a secrets approach — external secrets or encrypted secrets — and care with ordering, such as CRDs before the resources that use them.
+
+<Fragment slot="deeper">
+
+- **Push vs pull?** CI applies with credentials, versus an in-cluster agent pulling from Git.
+- **What does self-heal do?** Re-applies Git's state when the cluster is changed by hand.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["GitOps", "Operating systems by reconciling them continuously to desired state stored in Git."],
+  ["Reconciliation", "Repeatedly comparing actual and desired state and correcting differences."],
+  ["Drift", "Differences between the running cluster and the desired state."],
+  ["Argo CD Application", "A resource mapping a Git path to a target cluster and namespace."],
+  ["Sync wave", "An ordering mechanism for applying resources in sequence."],
+]} />

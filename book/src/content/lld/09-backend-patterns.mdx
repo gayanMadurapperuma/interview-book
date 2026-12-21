@@ -1,0 +1,155 @@
+---
+title: Patterns in Node.js backends
+part: Design patterns
+order: 9
+level: core
+summary: The patterns that shape real TypeScript services — repository, unit of work, service layer, DTOs and mappers, specification, middleware pipelines, the transactional outbox, circuit breaker, retry with backoff and idempotency keys — and how they fit together in one request.
+---
+
+Gang of Four patterns describe objects; backends also need patterns for **data access, transactions and unreliable networks**. These are the ones you'll see in every serious Node service and be asked about in senior interviews.
+
+## Repository
+
+A collection-like interface for loading and saving domain objects, hiding SQL or ORM details.
+
+```ts
+export interface OrderRepository {
+  findById(id: OrderId): Promise<Order | null>;
+  findOpenByCustomer(customerId: CustomerId): Promise<Order[]>;
+  save(order: Order): Promise<void>;
+}
+
+export class PgOrderRepository implements OrderRepository {
+  constructor(private db: Queryable) {}
+  async findById(id: OrderId) {
+    const { rows } = await this.db.query('select * from orders where id = $1', [id]);
+    return rows[0] ? OrderMapper.toDomain(rows[0]) : null;
+  }
+  async save(o: Order) {
+    const r = OrderMapper.toRow(o);
+    await this.db.query(
+      `insert into orders (id, customer_id, status, total_cents, version) values ($1,$2,$3,$4,$5)
+       on conflict (id) do update set status = $3, total_cents = $4, version = orders.version + 1
+       where orders.version = $5 - 1`, [r.id, r.customer_id, r.status, r.total_cents, r.version]);
+  }
+}
+```
+
+Keep repositories **per aggregate** (orders, not order-lines), with methods named by domain need — not a generic `query(sql)`.
+
+## Unit of work and transactions
+
+A **unit of work** groups changes so they commit or roll back together. In Node, the simplest form passes a transaction-scoped client to repositories:
+
+```ts
+async function inTransaction<T>(pool: Pool, fn: (tx: PoolClient) => Promise<T>): Promise<T> {
+  const tx = await pool.connect();
+  try { await tx.query('begin'); const r = await fn(tx); await tx.query('commit'); return r; }
+  catch (e) { await tx.query('rollback'); throw e; }
+  finally { tx.release(); }
+}
+
+await inTransaction(pool, async (tx) => {
+  const orders = new PgOrderRepository(tx), outbox = new PgOutbox(tx);
+  const order = Order.place(cmd);
+  await orders.save(order);
+  await outbox.add({ type: 'OrderPlaced', orderId: order.id });   // same transaction
+});
+```
+
+ORMs provide their own (TypeORM's `EntityManager`, Prisma's `$transaction`, MikroORM's identity map + flush).
+
+## Service layer, DTOs and mappers
+
+- **Application service** (use case): orchestrates one operation — load aggregates, call domain methods, save, publish events. No HTTP, no SQL.
+- **DTOs**: plain shapes crossing boundaries (HTTP request/response, queue messages), validated with a schema (Zod) at the edge.
+- **Mappers**: convert row ↔ domain ↔ DTO so each layer's shape can change independently.
+
+## Middleware pipeline
+
+Chain of responsibility for cross-cutting concerns: request ID, logging, authentication, rate limiting, validation, error mapping.
+
+<Diagram
+  caption="One request through a typical Node service, and the pattern behind each layer."
+  chart={`flowchart LR
+    REQ["HTTP request"] --> MW["Middleware chain<br/>(chain of responsibility)"]
+    MW --> CTRL["Controller<br/>DTO validation"]
+    CTRL --> UC["Use case / service<br/>(facade)"]
+    UC --> DOM["Domain model<br/>(entities, rules)"]
+    UC --> REPO["Repositories<br/>(repository + UoW)"]
+    UC --> OUT["Outbox row<br/>(same transaction)"]
+    REPO --> DB[("Postgres")]
+    OUT --> DB
+    UC --> EXT["Payment client<br/>(adapter + circuit breaker)"]`}
+  steps={[
+    { nodes: ["REQ", "MW"], text: "Middleware handles cross-cutting concerns in order: request ID, auth, rate limit, body parsing, error mapping." },
+    { nodes: ["CTRL"], text: "The controller validates the DTO and translates HTTP into a command — nothing more." },
+    { nodes: ["UC", "DOM"], text: "The use case orchestrates; business rules live in domain objects." },
+    { nodes: ["REPO", "OUT", "DB"], text: "Changes and an outbox event are written in one transaction, so state and events never diverge." },
+    { nodes: ["EXT"], text: "Calls to other systems go through adapters wrapped with timeouts, retries and a circuit breaker." },
+  ]}
+/>
+
+## Transactional outbox
+
+Writing to the database and publishing to a broker are two systems — one can fail after the other succeeds. Write the event to an **outbox table in the same transaction**, and have a relay publish it afterwards (at least once; consumers dedupe). Full treatment: [CDC and the outbox](/db/cdc-outbox/).
+
+## Resilience: timeouts, retries, circuit breakers
+
+```ts
+async function withRetry<T>(fn: () => Promise<T>, { attempts = 3, baseMs = 100 } = {}): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) {
+      if (i + 1 >= attempts || !isRetryable(e)) throw e;
+      const delay = baseMs * 2 ** i * (0.5 + Math.random());        // exponential backoff + jitter
+      await new Promise((r) => setTimeout(r, delay));
+    }
+  }
+}
+```
+
+- **Timeouts on every call** (`AbortSignal.timeout(ms)`), shorter than the caller's own deadline.
+- **Retries** only for retryable errors (timeouts, 503, 429) and only for **idempotent** operations.
+- **Circuit breaker**: after repeated failures, fail fast for a cool-down period, then allow a trial request (closed → open → half-open). Protects both sides.
+- **Bulkhead**: separate pools/concurrency limits per dependency so one slow service can't exhaust everything.
+
+See [Resilience patterns](/sd/resilience-patterns/) for the distributed-systems view.
+
+## Idempotency keys
+
+Clients send a unique key with mutating requests; the server stores `key → result` and returns the stored result for repeats. Makes retries safe for payments and orders — see [Idempotency, retries and consistency](/scn/idempotency-retries-and-consistency/).
+
+## Specification
+
+Encapsulate a business rule as an object that can be combined and reused — in memory and, with care, translated to queries:
+
+```ts
+interface Spec<T> { isSatisfiedBy(x: T): boolean }
+const and = <T>(...s: Spec<T>[]): Spec<T> => ({ isSatisfiedBy: (x) => s.every((p) => p.isSatisfiedBy(x)) });
+const eligibleForFreeShipping = and(minTotal(50), shipsTo(['LK', 'IN']), notFlagged());
+```
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why use a repository instead of calling the ORM directly from services?">
+
+A repository gives the business logic a collection-like interface phrased in domain terms — findById, findOpenByCustomer, save — and hides how data is stored. That keeps SQL or ORM details in one place, so services read as business logic, the persistence technology can change or be optimised without touching rules, and tests can use an in-memory implementation instead of a database. It also makes it obvious which aggregate boundaries we load and save as a unit. The cost is some mapping code, so for simple CRUD apps calling the ORM directly is fine; I reach for repositories when there's real domain logic to protect.
+
+<Fragment slot="deeper">
+
+- **Generic repository?** Usually an anti-pattern — it leaks query concerns; prefer intention-revealing methods.
+- **How do transactions span repositories?** Pass a transaction-scoped connection, or use a unit of work.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Repository", "A collection-like abstraction for loading and saving aggregates."],
+  ["Unit of work", "Tracks changes and commits them atomically."],
+  ["DTO", "A plain data shape for crossing a boundary."],
+  ["Transactional outbox", "Storing events in the same transaction as state changes, then publishing them."],
+  ["Circuit breaker", "Stops calling a failing dependency for a while to let it recover."],
+]} />

@@ -1,0 +1,126 @@
+---
+title: Designing module APIs and error handling
+part: Architecture
+order: 15
+level: core
+summary: Designing interfaces that are easy to use correctly — naming, small surfaces, types that guide callers — expected versus unexpected errors, exceptions versus Result types in TypeScript, domain error hierarchies, mapping errors at boundaries, and versioning internal APIs.
+---
+
+The interfaces between modules and classes matter more than their insides: internals can be rewritten freely, but an interface is a promise to every caller. Good interfaces are **easy to use correctly and hard to use incorrectly** — and that includes what they do when things go wrong.
+
+## Designing an interface
+
+- **Name by intent**: `reserveSeats(eventId, seats, holdFor)` rather than `update(data)`.
+- **Small surface, deep behaviour**: fewer methods that each do something meaningful.
+- **Make wrong calls impossible**: branded IDs (`reserve(UserId, EventId)` can't be swapped), discriminated unions for options, `readonly` inputs.
+- **No boolean traps**: `render(true, false)` → `render({ compact: true })` or two functions.
+- **Return domain types**, not database rows or SDK objects.
+- **Document the contract**: preconditions, what's returned, what errors can happen, idempotency.
+
+```ts
+type Brand<T, B> = T & { readonly __brand: B };
+export type UserId = Brand<string, 'UserId'>;
+export type EventId = Brand<string, 'EventId'>;
+
+export interface Reservations {
+  /** Holds seats for `ttl`. Idempotent per holdId. Fails with SeatsUnavailable if any seat is taken. */
+  hold(cmd: { holdId: string; user: UserId; event: EventId; seats: string[]; ttl: Duration }): Promise<Result<Hold, SeatsUnavailable | EventClosed>>;
+}
+```
+
+## Expected vs unexpected errors
+
+<Diagram
+  caption="Two kinds of failure deserve two different mechanisms."
+  chart={`flowchart TB
+    F{"Failure"} --> EX["Expected (domain)<br/>seat taken, card declined,<br/>validation failed"]
+    F --> UX["Unexpected (bugs, infra)<br/>null dereference, DB down,<br/>timeout"]
+    EX --> R["Return a typed result<br/>caller must handle it"]
+    UX --> T["Throw / reject<br/>catch at the boundary,<br/>log, alert, 500"]`}
+  steps={[
+    { nodes: ["F", "EX"], text: "Expected failures are part of the business: a card is declined, a seat is taken. Callers should handle them deliberately." },
+    { nodes: ["R"], text: "Model them in the return type so the compiler forces handling." },
+    { nodes: ["UX", "T"], text: "Unexpected failures — bugs and infrastructure outages — can't be handled meaningfully where they occur. Throw, and let a top-level handler log, alert and return a generic error." },
+  ]}
+/>
+
+## Exceptions vs Result types
+
+```ts
+type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
+const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
+
+class SeatsUnavailable { readonly kind = 'SeatsUnavailable'; constructor(readonly seats: string[]) {} }
+
+const r = await reservations.hold(cmd);
+if (!r.ok) {
+  switch (r.error.kind) {
+    case 'SeatsUnavailable': return reply(409, { taken: r.error.seats });
+    case 'EventClosed': return reply(410);
+  }
+}
+```
+
+| | Exceptions | Result types |
+|---|---|---|
+| Visible in the signature | no (TypeScript has no checked exceptions) | yes |
+| Forces handling | no | yes, with exhaustive switches |
+| Noise | low | more `if (!r.ok)` |
+| Best for | unexpected errors, deep infrastructure failures | expected domain outcomes |
+
+A pragmatic mix: Result (or a discriminated union return) for domain outcomes in the application layer; exceptions for bugs and infrastructure. Libraries like `neverthrow` add helpers; don't let them take over the whole codebase.
+
+## A domain error hierarchy
+
+If you use exceptions for domain errors, make them typed and carry data — never match on message strings:
+
+```ts
+export abstract class DomainError extends Error {
+  abstract readonly code: string;
+  constructor(message: string, readonly details?: Record<string, unknown>) { super(message); this.name = new.target.name; }
+}
+export class InsufficientFunds extends DomainError { readonly code = 'INSUFFICIENT_FUNDS'; }
+export class NotFound extends DomainError { readonly code = 'NOT_FOUND'; }
+```
+
+Use `cause` to wrap lower-level errors without losing them: `throw new PaymentFailed('charge failed', { cause: e })`.
+
+## Mapping errors at boundaries
+
+Each boundary translates errors into its own vocabulary:
+
+- **Adapter → core**: an SDK's `StripeCardError` becomes the domain's `CardDeclined`; network errors become `PaymentProviderUnavailable` (retryable).
+- **Core → HTTP**: one error-mapping middleware turns domain errors into status codes and a consistent body (`application/problem+json`): validation → 400, not found → 404, conflict → 409, unavailable → 503; everything else → 500 with a correlation ID and no internals leaked.
+- **Core → queue consumer**: decide retry (transient) vs dead-letter (permanent).
+
+See [Errors and resilience](/node/errors-and-resilience/) for Node runtime specifics and [Error handling](/js/error-handling/) for the language mechanics.
+
+## Evolving internal APIs
+
+- Add, don't change: new optional parameters, new methods; deprecate old ones with a JSDoc `@deprecated` and a removal date.
+- Keep a module's public API in one file so changes are visible in review.
+- Contract tests between modules (or consumer-driven contracts between services) catch breaking changes early.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you design error handling in a TypeScript service?">
+
+I separate expected failures from unexpected ones. Expected outcomes are part of the business — a declined card, a seat already taken, invalid input — so I model them explicitly, either as a Result type or a discriminated union return, so the compiler makes callers handle each case. Unexpected failures, like bugs or a database outage, I let throw, preserving the original error as the cause, and catch them at the boundary: one middleware maps known domain errors to proper status codes with a consistent problem-details body, and everything else becomes a 500 with a correlation ID, logged with full context but without leaking internals. Adapters translate third-party errors into domain terms and mark which are retryable, and queue consumers use that to decide between retrying and dead-lettering.
+
+<Fragment slot="deeper">
+
+- **Why not match on error messages?** Messages change; typed codes are a contract.
+- **Where to validate?** At the edge with a schema, plus invariants inside domain objects.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Result type", "A return type that is either a success value or a typed error."],
+  ["Branded type", "A nominal wrapper over a primitive so IDs can't be mixed up."],
+  ["Error mapping", "Translating errors into the vocabulary of each boundary."],
+  ["Problem details", "A standard JSON format for HTTP API errors (RFC 9457)."],
+]} />

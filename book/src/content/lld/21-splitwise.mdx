@@ -1,0 +1,207 @@
+---
+title: "LLD: Splitwise (expense sharing)"
+part: LLD interviews
+order: 21
+level: advanced
+summary: Designing an expense-sharing app — users, groups and expenses, equal, exact and percentage splits as strategies with validation, a balance ledger, simplifying debts with a greedy algorithm, money as integer cents, and extensions like multi-currency and settlement history.
+---
+
+**Design Splitwise**: friends record shared expenses, the app tracks who owes whom, and can simplify debts so the group needs as few payments as possible. It tests modelling, validation, a strategy family (split types) and a small algorithm.
+
+## 1. Requirements
+
+- Users and groups.
+- Add an expense: who paid, the amount, participants, and a split type — **equal**, **exact amounts**, or **percentages**.
+- Show balances: each user's net position and pairwise "A owes B".
+- **Simplify debts** within a group.
+- Record settlements (payments between users).
+- Out of scope: notifications, receipts, currency conversion (extension).
+
+## 2. Model
+
+<Diagram
+  caption="Splitwise classes. Split types are strategies that turn an expense into per-user shares."
+  chart={`classDiagram
+    class ExpenseService {
+      +addExpense(cmd) Expense
+      +settle(from, to, amount) void
+      +balances(groupId) Map
+      +simplify(groupId) Payment[]
+    }
+    class Expense {
+      +id: string
+      +paidBy: UserId
+      +amountCents: number
+      +shares: Map
+    }
+    class SplitStrategy {
+      <<interface>>
+      +shares(amount, participants, input) Map
+    }
+    class EqualSplit
+    class ExactSplit
+    class PercentSplit
+    class Ledger {
+      -net: Map
+      +apply(expense) void
+      +netOf(user) number
+    }
+    ExpenseService ..> SplitStrategy
+    ExpenseService --> Ledger
+    ExpenseService --> Expense
+    EqualSplit ..|> SplitStrategy
+    ExactSplit ..|> SplitStrategy
+    PercentSplit ..|> SplitStrategy`}
+/>
+
+**Money as integer cents** — never floating point. Splitting 1000 cents three ways gives 334 + 333 + 333; the remainder goes to someone deterministically.
+
+## 3. Split strategies
+
+```ts
+type UserId = string;
+type Shares = Map<UserId, number>;                       // cents each participant owes
+
+interface SplitStrategy {
+  shares(amountCents: number, participants: UserId[], input?: Record<UserId, number>): Shares;
+}
+
+class EqualSplit implements SplitStrategy {
+  shares(amount: number, ps: UserId[]) {
+    const base = Math.floor(amount / ps.length), rem = amount - base * ps.length;
+    return new Map(ps.map((u, i) => [u, base + (i < rem ? 1 : 0)]));        // spread remainder cents
+  }
+}
+
+class ExactSplit implements SplitStrategy {
+  shares(amount: number, ps: UserId[], input: Record<UserId, number> = {}) {
+    const total = ps.reduce((s, u) => s + (input[u] ?? 0), 0);
+    if (total !== amount) throw new ValidationError(`exact shares sum to ${total}, expected ${amount}`);
+    return new Map(ps.map((u) => [u, input[u] ?? 0]));
+  }
+}
+
+class PercentSplit implements SplitStrategy {
+  shares(amount: number, ps: UserId[], pct: Record<UserId, number> = {}) {
+    const totalPct = ps.reduce((s, u) => s + (pct[u] ?? 0), 0);
+    if (Math.abs(totalPct - 100) > 1e-9) throw new ValidationError('percentages must sum to 100');
+    const raw = ps.map((u) => [u, Math.floor((amount * pct[u]) / 100)] as const);
+    let rem = amount - raw.reduce((s, [, c]) => s + c, 0);
+    return new Map(raw.map(([u, c]) => [u, c + (rem-- > 0 ? 1 : 0)]));
+  }
+}
+
+const STRATEGIES = { EQUAL: new EqualSplit(), EXACT: new ExactSplit(), PERCENT: new PercentSplit() };
+```
+
+## 4. Ledger of net balances
+
+Instead of storing every pairwise debt, keep each user's **net balance** within a group: positive = is owed, negative = owes. An expense of 300 paid by A, split equally among A, B, C: A +200, B −100, C −100.
+
+```ts
+class Ledger {
+  private net = new Map<UserId, number>();
+  apply(paidBy: UserId, amount: number, shares: Shares) {
+    this.add(paidBy, amount);
+    for (const [u, c] of shares) this.add(u, -c);
+  }
+  settle(from: UserId, to: UserId, amount: number) { this.add(from, amount); this.add(to, -amount); }
+  entries() { return [...this.net].filter(([, v]) => v !== 0); }
+  private add(u: UserId, d: number) { this.net.set(u, (this.net.get(u) ?? 0) + d); }
+}
+```
+
+Invariant to test: **the sum of all net balances is always zero**.
+
+## 5. Simplifying debts
+
+Any set of debts can be settled by matching people who owe with people who are owed. A greedy approach — repeatedly match the largest debtor with the largest creditor — needs at most n − 1 payments.
+
+```ts
+function simplify(net: [UserId, number][]): { from: UserId; to: UserId; cents: number }[] {
+  const debtors = net.filter(([, v]) => v < 0).map(([u, v]) => ({ u, v: -v })).sort((a, b) => b.v - a.v);
+  const creditors = net.filter(([, v]) => v > 0).map(([u, v]) => ({ u, v })).sort((a, b) => b.v - a.v);
+  const out: { from: UserId; to: UserId; cents: number }[] = [];
+  let i = 0, j = 0;
+  while (i < debtors.length && j < creditors.length) {
+    const pay = Math.min(debtors[i].v, creditors[j].v);
+    out.push({ from: debtors[i].u, to: creditors[j].u, cents: pay });
+    debtors[i].v -= pay; creditors[j].v -= pay;
+    if (debtors[i].v === 0) i++;
+    if (creditors[j].v === 0) j++;
+  }
+  return out;
+}
+```
+
+<Diagram
+  caption="Debt simplification: six pairwise debts collapse to two payments once only net balances matter."
+  chart={`flowchart LR
+    subgraph BEFORE["Pairwise debts"]
+      direction LR
+      B1["B"] -- "40" --> A1["A"]
+      C1["C"] -- "30" --> A1
+      C1 -- "20" --> B1
+      D1["D"] -- "10" --> C1
+    end
+    subgraph AFTER["Net: A +70, B −20, C −40, D −10"]
+      direction LR
+      C2["C"] -- "40" --> A2["A"]
+      B2["B"] -- "20" --> A2
+      D2["D"] -- "10" --> A2
+    end
+    BEFORE ~~~ AFTER`}
+  steps={[
+    { nodes: ["B1", "C1", "D1", "A1"], text: "Recorded debts form a tangled graph, including chains (D owes C, who owes others)." },
+    { nodes: ["A2", "B2", "C2", "D2"], text: "Only net balances matter: A is owed 70; B, C and D owe 20, 40 and 10. Matching the largest debtor with the largest creditor settles everything in three payments." },
+  ]}
+/>
+
+Finding the true **minimum** number of payments is NP-hard (it involves finding subsets that sum to zero); greedy is the standard practical answer, and mentioning that distinction is a strong signal.
+
+## 6. Service and validation
+
+```ts
+class ExpenseService {
+  private ledgers = new Map<string, Ledger>();
+  addExpense(cmd: { groupId: string; paidBy: UserId; amountCents: number; participants: UserId[]; split: keyof typeof STRATEGIES; input?: Record<UserId, number> }) {
+    if (!Number.isInteger(cmd.amountCents) || cmd.amountCents <= 0) throw new ValidationError('amount must be positive cents');
+    if (!cmd.participants.length) throw new ValidationError('no participants');
+    const shares = STRATEGIES[cmd.split].shares(cmd.amountCents, cmd.participants, cmd.input);
+    this.ledger(cmd.groupId).apply(cmd.paidBy, cmd.amountCents, shares);
+    // persist Expense(id, …) with shares for history and edits
+  }
+  private ledger(g: string) { return this.ledgers.get(g) ?? this.ledgers.set(g, new Ledger()).get(g)!; }
+}
+```
+
+**Editing or deleting an expense**: apply a reversing entry (negated shares) and then the new version — an append-only history keeps balances auditable, like a real ledger.
+
+## 7. Extensions
+
+- **Multi-currency**: balances per currency, or convert at the expense's date rate and store both.
+- **Share by weights** (2 adults, 1 child): another strategy.
+- **Concurrency**: two expenses added at once — in a database, apply ledger changes in a transaction; store expenses as the source of truth and derive balances.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you compute and simplify who owes whom in a group?">
+
+Each expense is converted into per-person shares by a split strategy — equal, exact or percentage — working in integer cents and validating that shares add up to the total. I then keep a net balance per user: the payer is credited with the full amount and each participant is debited their share, so the sum of all balances is always zero. To simplify debts, I separate users into debtors and creditors and repeatedly match the largest debtor with the largest creditor for the smaller of the two amounts, which settles everything in at most n − 1 payments. Finding the absolute minimum is NP-hard, so greedy is the practical choice. Expenses are stored append-only, so edits are reversals plus new entries.
+
+<Fragment slot="deeper">
+
+- **Why integer cents?** Floating-point rounding errors make balances drift; cents are exact.
+- **Remainders?** Distribute leftover cents deterministically, one each, so totals always match.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Split strategy", "Rule converting an expense into per-participant shares."],
+  ["Net balance", "What a user is owed minus what they owe."],
+  ["Debt simplification", "Reducing the number of payments needed to settle balances."],
+  ["Append-only ledger", "A record where changes are new entries, never edits."],
+]} />

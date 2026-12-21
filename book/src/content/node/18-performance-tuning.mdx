@@ -1,0 +1,98 @@
+---
+title: Performance tuning Node.js services
+part: Production
+order: 18
+level: advanced
+summary: A systematic approach to making Node services faster — measure first, find the bottleneck (event loop, CPU, memory and GC, I/O, downstream), and the common fixes — faster serialisation and logging, connection reuse, caching, batching, concurrency limits, worker threads, V8 and GC flags, and benchmarking correctly.
+---
+
+Performance work fails when it starts with guesses. The method is always the same: **define the goal, measure, find the bottleneck, fix the biggest one, measure again**. Node services have a small set of recurring bottlenecks; this chapter maps symptoms to causes and fixes. Diagnostics tooling itself is covered in [Profiling and diagnostics](/node/profiling-and-diagnostics/).
+
+## Start with goals and measurement
+
+- Define targets as **percentiles under load**: p99 under 200 ms at 2,000 requests/s, not "make it faster".
+- Reproduce with a load test against a production-like environment ([End-to-end, load and resilience testing](/dlv/e2e-and-performance-testing/)).
+- Watch the right metrics while testing: latency percentiles, throughput, error rate, **event loop delay/utilisation**, CPU, heap and GC pauses, DB pool wait time, downstream latency.
+
+## Finding the bottleneck
+
+<Diagram
+  caption="Map symptoms to the likely bottleneck before changing code."
+  chart={`flowchart TB
+    S["Latency high under load"] --> ELD{"Event loop delay high?"}
+    ELD -- "yes, CPU near 100%" --> CPU["CPU-bound JS<br/>profile: flame graph"]
+    ELD -- "yes, GC time high" --> GC["Allocation / GC pressure<br/>heap profile"]
+    ELD -- "no" --> IO{"Waiting on I/O?"}
+    IO -- "pool wait / DB slow" --> DB["Database or pool<br/>EXPLAIN, pool size"]
+    IO -- "downstream slow" --> DS["Downstream calls<br/>timeouts, parallelism, caching"]
+    IO -- "thread pool busy" --> TP["libuv pool saturation<br/>fs, dns, crypto, zlib"]`}
+  steps={[
+    { nodes: ["S", "ELD"], text: "First check event loop delay (perf_hooks.monitorEventLoopDelay) — it tells you whether the JavaScript thread itself is the bottleneck." },
+    { nodes: ["CPU"], text: "High delay with CPU near 100%: synchronous work on the main thread. Take a CPU profile and look at the widest frames in the flame graph." },
+    { nodes: ["GC"], text: "High delay with lots of GC time: too many allocations. Heap profiles and allocation sampling show what's being created." },
+    { nodes: ["IO", "DB", "DS"], text: "Low loop delay but high latency: requests are waiting on I/O — the database, pool, or downstream services. Use traces to see where time goes." },
+    { nodes: ["TP"], text: "File system, DNS lookups, crypto and compression waiting on libuv's 4-thread pool show up as I/O latency with idle CPU." },
+  ]}
+/>
+
+## Common fixes by bottleneck
+
+### CPU on the main thread
+
+- Expensive JSON: avoid serialising huge objects; use schema-based serialisers (Fastify's `fast-json-stringify`) for hot responses; paginate.
+- **Logging**: synchronous or pretty-printed logging in hot paths is a classic hidden cost — use an async, structured logger (pino) at appropriate levels.
+- Regexes with catastrophic backtracking (also a DoS risk), `JSON.parse` of large payloads, sorting large arrays per request.
+- Move genuinely CPU-heavy work (image processing, PDF generation, compression of large payloads, bcrypt at high cost) to **worker threads** or separate services ([Scaling with cluster and workers](/node/scaling-cluster-workers/), [Event loop and CPU](/scn/event-loop-and-cpu/)).
+- Keep hot functions **monomorphic** — consistent object shapes help V8 optimise ([Compilers, interpreters and runtimes](/cs/compilers-and-runtimes/)).
+
+### Memory and GC
+
+- Reduce allocations in hot paths: avoid creating large intermediate arrays, reuse buffers, stream large data instead of buffering it ([Streams, memory and large data](/scn/streams-memory-and-large-data/)).
+- Size the heap to the container: `--max-old-space-size` below the memory limit, leaving room for buffers and native memory ([Memory and virtual memory](/cs/memory-and-virtual-memory/)).
+- Unbounded caches and listeners are the usual leaks; use LRU caches with size limits ([Garbage collection](/js/garbage-collection/)).
+
+### I/O and downstream
+
+- **Reuse connections**: keep-alive agents / undici pools for outbound HTTP; correctly sized DB pools ([TCP and UDP](/cs/tcp-and-udp/)).
+- **Parallelise independent calls** with `Promise.all` instead of sequential awaits; but **bound concurrency** for fan-out (`p-limit`) so you don't overwhelm dependencies.
+- **Cache** hot reads (in-process LRU for tiny hot sets, Redis for shared), with stampede protection ([Caching](/sd/caching/)).
+- **Batch** small operations (DataLoader for N+1s, bulk inserts) ([ORMs, pooling and N+1](/db/orms-pooling-nplus1/)).
+- Fix slow queries with indexes and better access patterns before adding hardware ([Slow query patterns](/db/slow-query-patterns/)).
+- Raise `UV_THREADPOOL_SIZE` if fs/dns/crypto work saturates the pool; use `dns.resolve` or connection reuse to cut lookups ([libuv and the thread pool](/node/libuv-thread-pool/)).
+
+### Throughput per instance
+
+- Run one process per core (cluster or multiple pods) — a single Node process uses one core for JavaScript.
+- Pick an efficient framework (Fastify over heavier stacks), enable HTTP keep-alive, compress at the edge rather than in Node for large volumes.
+- Make sure CPU limits aren't throttling the container ([CPU scheduling](/cs/cpu-scheduling/)).
+
+## Benchmarking correctly
+
+- Benchmark the whole request path with a load tool (autocannon, k6), not micro-benchmarks in isolation — unless you've already identified the hot function.
+- Warm up (JIT), run long enough, repeat, and compare distributions, not single numbers.
+- Change one thing at a time; keep the load test as a regression check in CI for critical endpoints.
+- Beware benchmarking on a laptop and extrapolating to production hardware and network.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A Node.js API's p99 latency doubles under load. How do you investigate?">
+
+I'd reproduce it with a load test and look at event loop delay first, because it separates two very different problems. If loop delay is high and CPU is near 100%, JavaScript on the main thread is the bottleneck, so I'd take a CPU profile and look at the flame graph — common culprits are large JSON serialisation, synchronous logging, regex backtracking or genuinely CPU-heavy work that belongs in worker threads. If GC time is high, I'd profile allocations and reduce them, and check the heap size matches the container. If loop delay is low but latency is high, requests are waiting on I/O, so I'd use traces to see whether it's database pool waits, slow queries, downstream services or libuv thread pool saturation, and fix that with indexes, connection reuse, bounded parallelism, caching or batching. Then I'd measure again and keep the load test as a regression check.
+
+<Fragment slot="deeper">
+
+- **Why check event loop delay first?** It shows whether the main thread itself is the bottleneck.
+- **Why bound Promise.all fan-out?** Unbounded concurrency overwhelms databases and downstream services.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Event loop delay", "How late timers fire, indicating main-thread saturation."],
+  ["Flame graph", "A visualisation of CPU profiles showing where time is spent."],
+  ["GC pressure", "Frequent garbage collection caused by high allocation rates."],
+  ["Bounded concurrency", "Limiting how many operations run at once."],
+  ["Connection reuse", "Keeping connections open across requests to avoid handshakes."],
+]} />

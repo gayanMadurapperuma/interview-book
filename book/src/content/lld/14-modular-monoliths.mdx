@@ -1,0 +1,124 @@
+---
+title: Modular monoliths and module boundaries
+part: Architecture
+order: 14
+level: advanced
+summary: Why many teams start with a modular monolith, what makes a module boundary real — public APIs, owned data, enforced imports — communication between modules, extracting a service later, monorepo tooling, and choosing between monolith and microservices.
+---
+
+A **modular monolith** is one deployable application divided into strongly separated modules — each with its own public API, data and internals. It gets most of the design benefits of microservices (clear boundaries, team ownership) without their operational costs (network failures, distributed transactions, many pipelines). Many successful systems start here and extract services only where needed.
+
+<Analogy>
+  An apartment building versus a street of houses. Apartments share foundations, plumbing and one front door (one deployment), but each flat has its own lock and nobody walks through a neighbour's kitchen. Houses (microservices) are more independent but each needs its own roof, driveway and utilities.
+</Analogy>
+
+## What makes a boundary real
+
+1. **A public API per module** — one `index.ts` exporting functions/types; everything else is internal.
+2. **Owned data** — each module owns its tables (or schema); no other module queries them directly.
+3. **Enforced imports** — lint rules fail the build if module A imports B's internals.
+4. **Explicit communication** — synchronous calls through the public API, or in-process events.
+
+```text
+src/modules/
+  catalog/
+    index.ts            ← public API: getProduct, listProducts, events
+    internal/...        ← not importable from other modules
+  ordering/
+    index.ts
+    internal/...
+  billing/
+    index.ts
+    internal/...
+  shared-kernel/        ← tiny: ids, Money, Result
+```
+
+```js
+// .eslintrc — eslint-plugin-boundaries or no-restricted-imports
+"no-restricted-imports": ["error", { "patterns": ["**/modules/*/internal/*"] }]
+```
+
+<Diagram
+  caption="A modular monolith: modules talk through public APIs and events, each owns its schema, and the whole thing deploys as one unit."
+  chart={`flowchart TB
+    subgraph APP["One deployable"]
+      direction LR
+      subgraph CAT["catalog"]
+        CA["public API"] --> CI["internals"]
+      end
+      subgraph ORD["ordering"]
+        OA["public API"] --> OI["internals"]
+      end
+      subgraph BIL["billing"]
+        BA["public API"] --> BI["internals"]
+      end
+      OI -- "getProduct()" --> CA
+      OI -- "OrderPlaced (in-process event)" --> BA
+    end
+    CI --> S1[("catalog schema")]
+    OI --> S2[("ordering schema")]
+    BI --> S3[("billing schema")]`}
+  steps={[
+    { nodes: ["CA", "OA", "BA"], text: "Each module exposes a small public API. Everything else is internal and can be refactored freely." },
+    { nodes: ["OI", "CA"], text: "Ordering calls Catalog through its API — a function call, not a network request, so no retries or timeouts." },
+    { nodes: ["BA"], text: "Billing reacts to Ordering's events, so the two don't depend on each other synchronously." },
+    { nodes: ["S1", "S2", "S3"], text: "Each module owns its schema. No cross-module joins — which keeps extracting a module into a service possible later." },
+  ]}
+/>
+
+## Communication between modules
+
+- **Direct calls** to the public API for queries and commands that need an immediate answer.
+- **In-process events** (an event bus, or the outbox table for durability) for reactions that shouldn't couple modules.
+- **No shared mutable state** and no cross-module database joins; build read models if you need combined views.
+- Transactions spanning modules are a smell — but in a monolith you *can* use one database transaction when truly necessary, which is one of its advantages.
+
+## Extracting a service later
+
+When a module needs independent scaling, a different technology, or a separate team's release cadence:
+
+1. Its public API becomes an HTTP/gRPC API; in-process events become broker messages.
+2. Its schema moves to its own database (it already owns its tables, so this is a copy and cutover).
+3. Callers switch from a local implementation to a client implementing the same interface.
+
+Because the boundary was real, extraction is mostly mechanical.
+
+## Monorepo tooling
+
+Nx, Turborepo and pnpm workspaces let modules be separate packages with declared dependencies, cached builds and tests per package, and enforced module tags — useful for both modular monoliths and multiple services in one repo.
+
+## Monolith or microservices?
+
+| Factor | Modular monolith | Microservices |
+|---|---|---|
+| Team size | one to a few teams | many teams needing independent releases |
+| Operational maturity | modest | strong CI/CD, observability, on-call per service |
+| Consistency needs | easy transactions | sagas, eventual consistency |
+| Scaling | scale the whole app (often fine) | scale hot parts independently |
+| Latency and failure | in-process calls | network calls, partial failures |
+| Change across boundaries | one PR, one deploy | coordinated API versioning |
+
+The usual advice: **start modular, extract when the pain is concrete**. See [Coupling and microservices](/sd/coupling-microservices/) for the distributed side.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Would you start a new product with microservices or a monolith?">
+
+Usually a modular monolith. Early on, the domain boundaries aren't clear yet, and a monolith lets us change them cheaply — one codebase, one deploy, in-process calls, and real database transactions when needed — without paying for service discovery, network failures, distributed tracing and many pipelines. But I'd make the modules real: each with a small public API, its own tables, and lint rules that forbid importing another module's internals, with events for reactions between modules. That keeps the option open: when a module needs independent scaling or a separate team's release cadence, extracting it into a service is mostly mechanical. I'd choose microservices from day one only with many teams and strong platform maturity already in place.
+
+<Fragment slot="deeper">
+
+- **How to stop a monolith becoming a big ball of mud?** Enforced import boundaries, owned data, and code review of public APIs.
+- **First thing to extract?** A module with very different scaling or reliability needs, like media processing.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Modular monolith", "A single deployable divided into strongly bounded modules."],
+  ["Public API (module)", "The only entry point other modules may use."],
+  ["Owned data", "Tables only one module reads and writes directly."],
+  ["Service extraction", "Moving a module into its own deployable service."],
+]} />

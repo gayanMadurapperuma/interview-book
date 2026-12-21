@@ -1,0 +1,102 @@
+---
+title: Deployment and release strategies
+part: Delivery
+order: 10
+level: core
+summary: Ways to put new code in front of users safely — recreate, rolling, blue-green, canary and progressive delivery with automated analysis, shadow traffic, rollbacks versus roll-forward, database changes that survive mixed versions, and choosing a strategy.
+---
+
+Most production incidents are caused by changes. Release strategies reduce the **blast radius** of a bad change and the **time to detect and undo** it. The key separation: **deploying** (putting code on servers) is not the same as **releasing** (exposing behaviour to users).
+
+## The strategies
+
+<Diagram
+  caption="Four deployment strategies, from simplest to most controlled."
+  chart={`flowchart LR
+    RC["Recreate<br/>stop v1, start v2<br/>downtime"] --> RO["Rolling<br/>replace instances gradually<br/>v1 and v2 coexist"]
+    RO --> BG["Blue-green<br/>full v2 stack beside v1<br/>switch traffic at once"]
+    BG --> CA["Canary<br/>small % to v2,<br/>analyse, then widen"]`}
+  steps={[
+    { nodes: ["RC"], text: "Recreate: simplest, but causes downtime. Acceptable for internal tools or batch workers." },
+    { nodes: ["RO"], text: "Rolling: Kubernetes' default — replace pods a few at a time, gated by readiness probes. No extra capacity, but rollback is another rolling update, and both versions serve traffic during the rollout." },
+    { nodes: ["BG"], text: "Blue-green: deploy the new version as a full parallel environment, test it, then switch the router. Instant rollback by switching back; costs double capacity during the switch." },
+    { nodes: ["CA"], text: "Canary: send a small share of traffic (1%, 5%, 25%…) to the new version, compare its metrics with the baseline, and proceed or roll back — limiting the blast radius to a fraction of users." },
+  ]}
+/>
+
+| Strategy | Downtime | Rollback speed | Extra cost | Blast radius |
+|---|---|---|---|---|
+| Recreate | yes | slow (redeploy) | none | everyone |
+| Rolling | no | medium | small surge | grows during rollout |
+| Blue-green | no | instant (switch) | 2× during switch | everyone at switch time |
+| Canary | no | fast | small | small, controlled |
+
+## Progressive delivery
+
+Automate the canary: tools like **Argo Rollouts**, Flagger, AWS CodeDeploy or Spinnaker shift traffic in steps and run **automated analysis** at each step against metrics:
+
+```yaml
+# Argo Rollouts canary (sketch)
+strategy:
+  canary:
+    steps:
+      - setWeight: 5
+      - analysis: { templates: [{ templateName: error-rate-and-latency }] }
+      - setWeight: 25
+      - pause: { duration: 10m }
+      - setWeight: 50
+      - analysis: { templates: [{ templateName: error-rate-and-latency }] }
+```
+
+The analysis compares the canary's error rate and latency percentiles against the stable version (or SLO thresholds) and aborts automatically if worse. Good canaries need enough traffic for statistical confidence and metrics broken down by version.
+
+## Shadow traffic and dark launches
+
+- **Shadowing (mirroring)**: copy live requests to the new version and discard its responses; compare outputs and performance with zero user impact. Careful with side effects — shadowed writes must be disabled or sandboxed.
+- **Dark launch**: deploy code paths turned off, or exercise them in the background, before users see them.
+
+## Rollback vs roll forward
+
+- **Rollback** to the previous artifact should be fast, rehearsed and boring — keep the previous version's images and configuration available.
+- **Roll forward** (ship a fix) when rollback is impossible — typically after an irreversible data migration.
+- Prefer **flag kill-switches** for feature-level problems: turning off a flag is faster than any deployment ([Feature flags](/dlv/feature-flags/)).
+
+## Mixed versions and database changes
+
+During rolling and canary deployments, **old and new code run at the same time** against the same database and queues. Every change must be compatible with both:
+
+- **Expand and contract** schema migrations: add the new column/table (expand), deploy code that writes both and reads new, backfill, then remove the old (contract) in a later release ([Data migrations at scale](/scn/data-migrations-at-scale/)).
+- APIs and events: add fields, never remove or rename in one step; consumers tolerate unknown fields.
+- Don't deploy code that depends on a migration in the same step that runs it, unless the migration is purely additive and runs first.
+
+## Choosing
+
+- Stateless web services on Kubernetes: rolling with good readiness probes as the baseline; canary with automated analysis for critical services.
+- Need instant rollback or full pre-switch testing: blue-green (also common with serverless aliases and load balancer target groups).
+- High-risk changes: canary plus feature flags, plus shadow traffic for rewrites.
+- Mobile apps: staged rollouts in app stores plus server-side flags — you can't roll back installed binaries.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you deploy a risky change to a high-traffic service?">
+
+I'd separate deploying from releasing. First, the code ships dark behind a feature flag, so deploying it changes nothing for users. The deployment itself uses a canary: a small share of traffic goes to the new version, and automated analysis compares its error rates and latency percentiles with the stable version before widening to 25%, 50% and 100%, aborting automatically on regression. Then I'd release the feature by ramping the flag — internal users, then 1%, then more — with a kill switch. Throughout, old and new code run side by side, so database changes follow expand-and-contract and APIs only add fields. For a large rewrite I'd also shadow production traffic to the new path first and compare results. Rollback must be one fast, rehearsed step.
+
+<Fragment slot="deeper">
+
+- **Blue-green vs canary?** Switch everyone at once with instant rollback, versus expose a small fraction and widen gradually.
+- **Why can't you always roll back?** Irreversible data changes — so make migrations backward compatible.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Rolling deployment", "Replacing instances gradually with the new version."],
+  ["Blue-green deployment", "Running two full environments and switching traffic between them."],
+  ["Canary release", "Exposing a new version to a small share of traffic before widening."],
+  ["Progressive delivery", "Automated, metric-gated gradual rollouts."],
+  ["Shadow traffic", "Copying live requests to a new version without using its responses."],
+  ["Expand and contract", "Making schema changes in compatible steps across releases."],
+]} />

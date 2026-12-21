@@ -1,0 +1,112 @@
+---
+title: TLS and certificates
+part: Networking
+order: 15
+level: core
+summary: What TLS provides, symmetric versus asymmetric cryptography in brief, the TLS 1.3 handshake and key exchange, certificates and chains of trust, SNI and ALPN, session resumption and 0-RTT, mutual TLS, where TLS terminates in a backend, and common certificate failures.
+---
+
+**TLS** (Transport Layer Security, the "S" in HTTPS) gives every connection three guarantees: **confidentiality** (eavesdroppers see only ciphertext), **integrity** (tampering is detected) and **authentication** (you're really talking to `api.example.com`). It's how the internet runs — and certificate expiry remains one of the most common causes of outages.
+
+## Cryptography in two minutes
+
+- **Symmetric encryption** (AES-GCM, ChaCha20-Poly1305): one shared key encrypts and decrypts. Fast — used for the actual data.
+- **Asymmetric cryptography** (RSA, ECDSA, Ed25519): a public/private key pair. Used to **sign** (prove identity) and, with **Diffie–Hellman (ECDHE)**, to agree on a shared secret over an open channel.
+- **Hashes** (SHA-256): fingerprints; with keys, they provide integrity.
+- TLS uses asymmetric crypto in the handshake to authenticate and agree on keys, then symmetric crypto for the data. See [Cryptography and TLS](/sec/cryptography-and-tls/).
+
+## The TLS 1.3 handshake
+
+<Diagram
+  sequence
+  caption="TLS 1.3 completes in one round trip after the TCP handshake: key exchange and authentication happen together."
+  chart={`sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: ClientHello (key share, ciphers, SNI, ALPN)
+    S->>C: ServerHello (key share) + encrypted Certificate, CertificateVerify, Finished
+    C->>S: Finished + first HTTP request (encrypted)
+    S->>C: HTTP response (encrypted)`}
+  notes={[
+    "The client sends supported cipher suites, an ephemeral Diffie–Hellman key share, the server name it wants (SNI) and the protocols it speaks (ALPN, e.g. h2).",
+    "The server picks parameters and sends its key share — both sides can now derive the session keys. The rest is encrypted: its certificate chain, a signature proving it owns the certificate's private key, and a Finished message.",
+    "The client verifies the certificate chain and signature, sends Finished, and can immediately send its request — one round trip in total.",
+    "All application data is encrypted with the symmetric session keys. Ephemeral keys give forward secrecy: stealing the server's private key later can't decrypt recorded sessions.",
+  ]}
+/>
+
+TLS 1.2 needed two round trips and allowed weaker options; TLS 1.3 (2018) removed obsolete algorithms, made forward secrecy mandatory and encrypts more of the handshake. Disable TLS 1.0 and 1.1.
+
+## Certificates and the chain of trust
+
+A **certificate** binds a public key to names (the Subject Alternative Names, e.g. `api.example.com`, `*.example.com`), signed by a **Certificate Authority (CA)**.
+
+<Diagram
+  caption="Clients trust a small set of root CAs; servers send their leaf and intermediate certificates so clients can build a chain to a trusted root."
+  chart={`flowchart TB
+    ROOT["Root CA<br/>(in OS/browser trust store)"] -- "signs" --> INT["Intermediate CA"]
+    INT -- "signs" --> LEAF["Leaf certificate<br/>api.example.com<br/>valid 90 days"]
+    LEAF --> SRV["Server presents leaf + intermediate"]
+    SRV --> CL["Client verifies:<br/>chain to trusted root, name matches,<br/>not expired, not revoked"]`}
+/>
+
+- **Let's Encrypt** and cloud certificate managers (ACM) issue certificates automatically via ACME; short lifetimes (90 days, and the industry is moving shorter) make **automation mandatory**.
+- Revocation via OCSP/CRLs is weak in practice; short lifetimes are the real mitigation.
+- **Certificate Transparency** logs every public certificate, so misissuance can be detected.
+
+## SNI and ALPN
+
+- **SNI** (Server Name Indication): the client says which hostname it wants, so one IP can serve many certificates. (Encrypted Client Hello hides it.)
+- **ALPN**: negotiates the application protocol (h2, http/1.1) in the handshake — how HTTP/2 is selected.
+
+## Resumption and 0-RTT
+
+Session tickets let returning clients skip the full handshake. TLS 1.3 **0-RTT** lets them send data in the first flight — but that data can be **replayed** by an attacker, so only safe for idempotent requests.
+
+## Mutual TLS (mTLS)
+
+Both sides present certificates. Used for service-to-service authentication in zero-trust networks, often automated by a service mesh (Istio, Linkerd) issuing short-lived workload certificates, and for B2B APIs. See [Service mesh](/k8s/service-mesh/) and [Zero trust](/sec/zero-trust/).
+
+## Where TLS terminates
+
+| Pattern | Notes |
+|---|---|
+| At the CDN / edge | lowest latency for users; CDN re-encrypts to origin |
+| At the load balancer | common; certificates managed centrally (ACM); traffic inside the VPC may be plain HTTP |
+| End to end / re-encrypt | load balancer re-encrypts to backends; required by many compliance regimes |
+| Passthrough (layer 4) | backend terminates; load balancer can't inspect HTTP |
+| Mesh mTLS | sidecars or node proxies encrypt pod-to-pod traffic |
+
+## Common failures and debugging
+
+- **Expired certificate** — monitor expiry and alert weeks ahead; automate renewal; don't forget internal certificates and client certificates.
+- **Incomplete chain** — server not sending the intermediate; works in some browsers (which cache intermediates) and fails in `curl` or Node.
+- **Name mismatch** — certificate doesn't cover the hostname (wildcards cover one level only).
+- **Clock skew** — a machine with a wrong clock sees valid certificates as expired or not yet valid.
+- **Private CA not trusted** — in Node set `NODE_EXTRA_CA_CERTS`; never "fix" it with `rejectUnauthorized: false` / `NODE_TLS_REJECT_UNAUTHORIZED=0` in production.
+- Debug with `openssl s_client -connect host:443 -servername host -showcerts` and `curl -v`.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Walk me through what TLS does when a client connects to an HTTPS API.">
+
+After the TCP handshake, the client sends a ClientHello with the hostname it wants (SNI), the protocols it supports like HTTP/2 (ALPN), and an ephemeral Diffie–Hellman key share. The server replies with its own key share, so both sides can derive symmetric session keys, and sends its certificate chain plus a signature proving it holds the certificate's private key. The client verifies the chain up to a trusted root CA, checks the hostname and validity dates, and then both sides encrypt everything with fast symmetric ciphers like AES-GCM. In TLS 1.3 that's one round trip, and ephemeral keys give forward secrecy. Operationally, the things that bite are expiry — so renewal must be automated and monitored — incomplete chains, and where you terminate TLS: at the edge, the load balancer, or end to end with mTLS between services.
+
+<Fragment slot="deeper">
+
+- **Forward secrecy?** Ephemeral session keys mean a stolen long-term key can't decrypt past traffic.
+- **Why is 0-RTT risky?** Early data can be replayed, so only idempotent requests are safe.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["TLS handshake", "Negotiation that authenticates the server and establishes session keys."],
+  ["Certificate", "A signed binding between a public key and names."],
+  ["Certificate authority", "An entity trusted to sign certificates."],
+  ["Forward secrecy", "Past sessions stay safe even if long-term keys leak."],
+  ["SNI", "The client naming the host it wants during the handshake."],
+  ["mTLS", "Mutual TLS: both client and server authenticate with certificates."],
+]} />

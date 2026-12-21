@@ -1,0 +1,109 @@
+---
+title: ML in production
+part: ML foundations
+order: 34
+level: advanced
+summary: The engineering around models — feature pipelines and feature stores, training/serving skew, batch versus online inference, model serving and registries, A/B testing models, monitoring for data and concept drift, retraining, and where backend engineers own the system.
+---
+
+A trained model is a small part of a production ML system. Most of the work — and most failures — sit in the data pipelines, serving infrastructure, monitoring and feedback loops around it. This is where backend engineers own a large share of ML systems.
+
+## The ML system around the model
+
+<Diagram
+  caption="A production ML system. The model is one box; data pipelines, serving and monitoring are most of it."
+  chart={`flowchart LR
+    EV["App events<br/>+ databases"] --> FP["Feature pipelines<br/>batch + streaming"]
+    FP --> FS[("Feature store<br/>offline + online")]
+    FS --> TR["Training jobs"]
+    LB["Labels<br/>(outcomes, reviews)"] --> TR
+    TR --> REG[("Model registry<br/>versions, metrics")]
+    REG --> SV["Model serving<br/>online or batch"]
+    FS --> SV
+    APP["Backend service"] --> SV
+    SV --> APP
+    SV --> MON["Monitoring<br/>drift, latency, quality"]
+    MON -. "retrain trigger" .-> TR`}
+  steps={[
+    { nodes: ["EV", "FP", "FS"], text: "Feature pipelines turn raw events and tables into features, stored offline (for training) and online (low-latency lookup for serving)." },
+    { nodes: ["LB", "TR", "REG"], text: "Training jobs join features with labels, train, evaluate, and register a versioned model with its metrics and lineage." },
+    { nodes: ["APP", "SV"], text: "The backend calls a serving endpoint (or reads batch predictions), passing an entity ID; the server fetches online features and returns a prediction." },
+    { nodes: ["MON"], text: "Monitoring watches input distributions, prediction distributions, latency and — when labels arrive — real accuracy, triggering retraining." },
+  ]}
+/>
+
+## Features and feature stores
+
+- **Offline store** (warehouse/lake): historical feature values for training, with **point-in-time correctness** — for a training example at time t, use only feature values known at t.
+- **Online store** (Redis, DynamoDB): latest values for millisecond lookup at serving time.
+- A **feature store** (Feast, SageMaker Feature Store, Tecton) defines features once and materialises both, so training and serving compute features the **same way**.
+
+## Training/serving skew
+
+The model sees different data in production than in training: a feature computed in SQL for training and re-implemented in TypeScript for serving with a subtle difference; missing-value handling differs; a feature that was available at training time isn't at request time. Prevent it with shared feature definitions, logging served features and comparing to training data, and point-in-time joins.
+
+## Batch vs online inference
+
+| | Batch | Online (real-time) |
+|---|---|---|
+| When | precompute predictions on a schedule | compute per request |
+| Latency | none at request time (lookup) | tens of ms budget |
+| Freshness | as of last run | uses latest features |
+| Examples | daily recommendations, churn scores, email targeting | fraud checks at payment, search ranking, dynamic pricing |
+| Cost | cheap, simple | always-on serving, scaling |
+
+Many systems mix them: batch-precompute candidates, online re-rank with fresh context.
+
+## Serving models
+
+- **Serving frameworks**: managed endpoints (SageMaker, Vertex AI), or self-hosted (Triton, TorchServe, BentoML, ONNX Runtime). Gradient-boosted trees can often run in-process.
+- **Latency**: keep feature fetching parallel, cache where valid, set timeouts with a **fallback** (a rule-based default or the previous model) — the product must work when the model doesn't.
+- **Model registry**: versioned artefacts with training data reference, code version, metrics and approval status, so you can reproduce and roll back.
+
+## Releasing models safely
+
+- **Offline evaluation** first (validation metrics, slices by segment).
+- **Shadow mode**: run the new model alongside the old, log predictions, compare without affecting users.
+- **Canary / A/B test**: route a percentage of traffic; measure business metrics with statistical significance.
+- **Rollback** by switching the registry alias back to the previous version.
+
+## Monitoring: drift
+
+- **Data drift**: input distributions change (new markets, a client app bug sending nulls).
+- **Concept drift**: the relationship between inputs and outcome changes (fraudsters adapt, seasonality).
+- **Prediction drift**: output distribution shifts — an early warning before labels arrive.
+- Monitor with statistical distance measures (PSI, KL divergence) per feature, plus data quality checks (nulls, ranges) — see [Data quality and observability](/de/data-quality-and-observability/).
+- **Delayed labels**: fraud chargebacks arrive weeks later; plan for it.
+
+## Retraining and feedback loops
+
+Retrain on a schedule or when drift crosses a threshold, with automated evaluation gates before promotion. Watch for **feedback loops**: a recommender only learns from items it showed, narrowing over time — inject exploration and log what was shown, not just what was clicked.
+
+## What backend engineers own
+
+Feature pipelines and online stores, serving infrastructure and its SLOs, request-time feature assembly, logging of features and predictions, fallbacks and timeouts, A/B assignment, and the data contracts with upstream services. The same discipline as any production system — with data as a first-class dependency.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What's training/serving skew, and how do you prevent it?">
+
+It's when the data a model sees in production differs from what it saw during training, so it performs worse than offline metrics promised. Common causes are features implemented twice — once in SQL for training and again in application code for serving — with small differences; different handling of missing values; or training on information that isn't actually available at request time. I prevent it by defining features once and materialising them to both offline and online stores, using point-in-time correct joins for training data, logging the exact features served with each prediction and comparing their distributions to training, and alerting on drift. Shadow deployments also catch skew before users are affected.
+
+<Fragment slot="deeper">
+
+- **Data vs concept drift?** Inputs change versus the input–outcome relationship changes.
+- **Model fails at request time?** Timeouts with a rule-based or previous-model fallback.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Feature store", "A system that defines features once and serves them for training and inference."],
+  ["Training/serving skew", "Differences between training and production data or feature logic."],
+  ["Point-in-time correctness", "Using only feature values known at each training example's time."],
+  ["Data drift", "A change in input distributions over time."],
+  ["Concept drift", "A change in the relationship between inputs and the target."],
+  ["Shadow mode", "Running a model on live traffic without using its outputs."],
+]} />
