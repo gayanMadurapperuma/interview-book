@@ -1,0 +1,187 @@
+---
+title: "Orchestration: Step Functions, Airflow and backfills"
+part: Operations
+order: 13
+level: core
+summary: DAGs and dependencies, Step Functions with Glue, Athena and Redshift integrations, Amazon MWAA for Airflow, event-driven versus scheduled pipelines, idempotent tasks, retries, and how to backfill history safely.
+---
+
+A data pipeline is a set of steps with dependencies: load orders, load customers, then build the fact table, then refresh the dashboard. **Orchestration** runs those steps in the right order, on a schedule or when data arrives, retries what fails, records what happened, and lets you rerun a past day. On AWS the main choices are **AWS Step Functions** (serverless state machines), **Amazon MWAA** (Managed Workflows for Apache Airflow), and, for Glue-only pipelines, **Glue workflows and triggers**.
+
+<Analogy>
+  A kitchen during service. The head chef doesn't cook; they call the orders: "start the sauce, when the pasta's done plate it, if the fish burns start a new one, and table 6's dessert waits for their mains". That's the orchestrator. The cooks (Glue, Athena, Redshift, Lambda) do the actual work. A good head chef also keeps the ticket for every table, so when the manager asks "what happened with table 12 last Tuesday?" there's an answer.
+</Analogy>
+
+## Why it matters
+
+Pipelines fail at 3 a.m. Interviewers ask how you'd schedule dependent jobs, recover from a failure halfway through, and rerun last month's data after fixing a bug, without creating duplicates.
+
+## DAGs
+
+Pipelines are usually modelled as a **DAG** (directed acyclic graph): tasks are nodes, dependencies are edges, and there are no cycles.
+
+<Diagram
+  caption="A daily sales pipeline as a DAG. Independent loads run in parallel; the fact table waits for all of them; checks gate what users see."
+  chart={`flowchart LR
+    S["wait for<br/>source data"] --> O["load orders"]
+    S --> C["load customers"]
+    S --> P["load products"]
+    O --> Q1["quality checks"]
+    C --> Q1
+    P --> Q1
+    Q1 --> F["build fact_order_line<br/>+ dims (SCD2)"]
+    F --> A["build daily aggregates"]
+    A --> R["refresh QuickSight SPICE"]
+    Q1 -- "fail" --> X["alert, stop<br/>(users keep yesterday's data)"]`}
+  steps={[
+    { nodes: ["S"], text: "The run starts when today's source data has **arrived**: a sensor, an S3 event, or a completed upstream job. Not just at a fixed time." },
+    { nodes: ["O", "C", "P"], text: "Independent loads run **in parallel**." },
+    { nodes: ["Q1"], text: "Quality checks run on staging data before anything is published: row counts, nulls, duplicates, freshness." },
+    { nodes: ["Q1", "X"], text: "If checks fail, the run **stops and alerts**. Dashboards keep showing yesterday's good data instead of today's broken data." },
+    { nodes: ["F", "A"], text: "Facts, dimensions and aggregates are built only from validated inputs." },
+    { nodes: ["R"], text: "The last step refreshes the dashboard's dataset, so users see the new day all at once." },
+  ]}
+/>
+
+## Step Functions for data pipelines
+
+**Step Functions** runs state machines defined in JSON (Amazon States Language) or built visually. For data work, its value is **service integrations**:
+
+- **`.sync` integrations** start a job and **wait for it to finish**: `glue:startJobRun.sync`, `athena:startQueryExecution.sync`, `emr-serverless:startJobRun.sync`, ECS tasks, and more. No polling code.
+- **Redshift Data API** calls for SQL steps, **Lambda** for custom logic, **SNS/EventBridge** for notifications.
+- **Parallel** and **Map** states for fan-out (one branch per table, or Distributed Map over millions of S3 objects).
+- **Retry** and **Catch** per state, with backoff.
+- **Standard workflows** run up to a year with full history (right for pipelines); **Express workflows** are for short, high-volume event processing.
+- Triggered by **EventBridge Scheduler** (cron) or EventBridge rules (an S3 object arrived, a Glue job finished).
+
+```json
+{
+  "StartAt": "LoadOrders",
+  "States": {
+    "LoadOrders": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": { "JobName": "load-orders", "Arguments": { "--run_date.$": "$.run_date" } },
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "MaxAttempts": 2, "IntervalSeconds": 60, "BackoffRate": 2 }],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Next": "NotifyFailure" }],
+      "Next": "BuildDailyRevenue"
+    },
+    "BuildDailyRevenue": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Parameters": {
+        "QueryString": "INSERT INTO curated.daily_revenue SELECT dt, country, sum(total) FROM clean.orders WHERE dt = ? GROUP BY 1, 2",
+        "ExecutionParameters.$": "States.Array(States.Format('\\'{}\\'', $.run_date))",
+        "WorkGroup": "pipelines"
+      },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Next": "NotifyFailure" }],
+      "End": true
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": { "TopicArn": "arn:aws:sns:eu-west-1:123456789012:data-alerts", "Message.$": "States.JsonToString($)" },
+      "Next": "Failed"
+    },
+    "Failed": { "Type": "Fail" }
+  }
+}
+```
+
+Note that the Athena step above appends; a real pipeline would make it idempotent (see below).
+
+## Amazon MWAA (Airflow)
+
+**Apache Airflow** defines DAGs in Python, with a large library of **operators** (Glue, Athena, Redshift, EMR, S3 sensors, dbt, Snowflake, Databricks, Slack…). **MWAA** runs Airflow for you: scheduler, workers, web server, metadata database. There's also a serverless deployment option that removes environment sizing.
+
+```python
+# A daily DAG in Airflow: wait for data, run Glue, then dbt models in Redshift
+from airflow import DAG
+from airflow.providers.amazon.aws.sensors.s3 import S3KeySensor
+from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
+from airflow.operators.bash import BashOperator
+import pendulum
+
+with DAG(
+    dag_id='daily_sales',
+    schedule='0 3 * * *',
+    start_date=pendulum.datetime(2026, 1, 1, tz='UTC'),
+    catchup=False,                 # don't auto-run every missed day on deploy
+    max_active_runs=1,
+    default_args={'retries': 2, 'retry_delay': pendulum.duration(minutes=5)},
+) as dag:
+    wait = S3KeySensor(task_id='wait_for_export', bucket_name='acme-lake-raw-eu-west-1',
+                       bucket_key='orders_db/orders/ingest_date={{ ds }}/_SUCCESS', mode='reschedule')
+    load = GlueJobOperator(task_id='load_orders', job_name='load-orders',
+                           script_args={'--run_date': '{{ ds }}'})
+    models = BashOperator(task_id='dbt_run', bash_command='dbt build --select sales --vars "run_date: {{ ds }}"')
+    wait >> load >> models
+```
+
+`{{ ds }}` is the **logical date** of the run, not today. Every task uses it, so rerunning the 2026-11-14 run processes 2026-11-14 data. That's what makes backfills work.
+
+## Which one?
+
+| | Step Functions | MWAA (Airflow) | Glue workflows |
+|---|---|---|---|
+| Definition | JSON / visual | Python DAGs | Glue triggers |
+| Infrastructure | serverless, pay per state transition | an environment billed per hour (or serverless option) | none |
+| Integrations | deep AWS `.sync` integrations | huge operator ecosystem, multi-cloud and SaaS | Glue jobs and crawlers only |
+| Backfills by date | you design it (pass `run_date`) | built in (logical dates, `airflow dags backfill`) | manual |
+| Best for | AWS-native, event-driven, modest DAG counts | many DAGs, data teams that know Airflow, dbt, non-AWS tools | simple Glue-only chains |
+
+## Scheduled or event-driven?
+
+- **Schedule** (cron) — simple, predictable, but runs whether data is ready or not. Pair with a sensor or a data-ready check.
+- **Event-driven** — start when the input lands (an S3 `_SUCCESS` marker, a DMS batch, an upstream pipeline's completion event on EventBridge). Lower latency, no wasted runs, but needs care so partial deliveries don't trigger runs.
+- Most real platforms combine them: event-driven where upstream emits clear completion signals, scheduled with sensors elsewhere, and a **freshness alarm** in case nothing triggers at all.
+
+## Idempotency and backfills
+
+Every task should produce the **same result if run again** for the same logical date:
+
+- **Overwrite a partition, don't append.** `INSERT OVERWRITE` for that date, or `DELETE … WHERE dt = :run_date` then `INSERT` in one transaction, or Iceberg `MERGE` keyed on business IDs.
+- **Parameterise by run date.** Never use `CURRENT_DATE` inside the transformation.
+- **Write to a staging location and swap.** Readers never see half a result.
+- **Make side effects safe.** Emails, API calls and exports need dedup keys or a "done" record.
+
+A **backfill** reruns the pipeline for past dates — after fixing a bug, adding a column, or onboarding a new source. With idempotent, date-parameterised tasks it's just "run for each date from X to Y", with limited concurrency so you don't overwhelm Redshift or the source.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- `CURRENT_DATE` in transformations, so rerunning yesterday's run processes today's data.
+- Appending on rerun, so every retry duplicates a day.
+- Cron jobs chained by timing ("job B at 4 a.m., job A usually finishes by 3:30") instead of real dependencies.
+- No alert when a pipeline silently doesn't run at all.
+- Airflow `catchup=True` on a new DAG with an old start date, launching hundreds of runs on deploy.
+- Heavy computation inside the orchestrator (Airflow workers, Lambda steps) instead of in Glue, EMR, Athena or Redshift.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you orchestrate a daily pipeline, and how would you rerun last month's data after fixing a bug?">
+
+I'd model it as a DAG: wait for the day's source data, load the independent tables in parallel, run quality checks, then build facts, dimensions and aggregates, and finally refresh the dashboard dataset. If the team is AWS-native with a handful of pipelines, Step Functions works well: .sync integrations start Glue jobs and Athena or Redshift queries and wait for them, with retries and a catch that alerts. With many DAGs, dbt and non-AWS tools, I'd use MWAA. The key design rule is that every task is parameterised by the logical run date and idempotent: it overwrites that date's partition or merges by business key, never appends, and never uses the current date. Then a backfill after a bug fix is just running the pipeline for each date in the range, with limited concurrency, and the result is the same as if the bug had never existed. I'd also alarm on freshness, so a pipeline that never started gets noticed, not just one that failed.
+
+<Fragment slot="deeper">
+
+- **Standard or Express workflows?** Standard for pipelines: long-running, full history, exactly-once state transitions.
+- **What is a sensor?** A task that waits for a condition, such as a file or partition existing, before downstream tasks run.
+- **Where should the heavy work run?** In the data engines; the orchestrator only coordinates.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["DAG", "Directed acyclic graph of tasks and their dependencies."],
+  ["Step Functions", "Serverless state machines with retries, branching and AWS service integrations."],
+  [".sync integration", "A Step Functions task that starts a job and waits for it to complete."],
+  ["MWAA", "Amazon Managed Workflows for Apache Airflow."],
+  ["Logical date", "The date a pipeline run is for, independent of when it actually runs."],
+  ["Sensor", "A task that waits for data or a condition before letting the pipeline continue."],
+  ["Backfill", "Rerunning a pipeline for past dates."],
+  ["Idempotent task", "A task that yields the same result whenever it is rerun for the same inputs."],
+]} />

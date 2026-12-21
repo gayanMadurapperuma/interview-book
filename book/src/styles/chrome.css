@@ -53,6 +53,7 @@
 .volumes a[data-subject='k8s'] { --subj: var(--k8s); }
 .volumes a[data-subject='aws'] { --subj: var(--aws); }
 .volumes a[data-subject='scn'] { --subj: var(--scn); }
+.volumes a[data-subject='de'] { --subj: var(--de); }
 .vol-num {
   font-family: var(--font-read); font-style: italic; font-size: 12px;
   color: var(--faint); min-width: 1.1em;

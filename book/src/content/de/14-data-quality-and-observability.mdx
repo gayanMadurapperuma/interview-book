@@ -1,0 +1,146 @@
+---
+title: Data quality and observability
+part: Operations
+order: 14
+level: core
+summary: The dimensions of data quality, checks with Glue Data Quality and dbt tests, where to put the gates, freshness and volume monitoring, data contracts with producers, lineage, and what to do when bad data gets through.
+---
+
+Pipelines fail in two ways. **Loud failures** — a job crashes — are easy: you get an alert. **Silent failures** are worse: the job succeeds but the data is wrong. A source stops sending one country, a currency field switches from cents to euros, a join starts duplicating rows. Dashboards keep updating with confident, wrong numbers. **Data quality** checks catch bad data before users do; **data observability** watches freshness, volume and distributions so you notice what no explicit check anticipated.
+
+<Analogy>
+  A food factory. **Quality checks** are inspections at each stage: reject the delivery of spoiled milk before it reaches the mixer, test samples before packaging. **Observability** is the dashboard in the control room: line speed, temperature, output per hour — not a specific test, but you'd notice instantly if output halved. **Lineage** is the batch number on every box, so when a problem turns up you know which shops to recall from and which supplier to call.
+</Analogy>
+
+## Why it matters
+
+"How do you know your data is correct?" is a favourite question, because most candidates only talk about job failures. Strong answers cover checks, gates, monitoring, contracts with producers and the incident process.
+
+## Dimensions of quality
+
+| Dimension | Question | Example check |
+|---|---|---|
+| **Completeness** | Is anything missing? | `customer_id` is never null; all 27 countries present |
+| **Uniqueness** | Is anything duplicated? | `order_id` is unique in `fact_orders` |
+| **Validity** | Do values follow the rules? | `status` in an allowed set; `total >= 0` |
+| **Consistency** | Do related data agree? | every `fact.customer_key` exists in `dim_customer` |
+| **Accuracy** | Does it match reality? | daily revenue within 0.5% of the payments system |
+| **Freshness** | Is it up to date? | newest `event_ts` less than 2 hours old |
+| **Volume** | Is the amount plausible? | row count within ±30% of the same weekday last month |
+
+## Where to put the gates
+
+<Diagram
+  caption="Quality gates between layers. Bad batches are quarantined before they're published; consumers keep reading the last good version."
+  chart={`flowchart LR
+    IN["new batch<br/>raw zone"] --> G1{"schema + basic checks"}
+    G1 -- "pass" --> ST["staging tables"]
+    G1 -- "fail" --> Q["quarantine prefix<br/>+ alert"]
+    ST --> G2{"business rules<br/>volume · uniqueness · reconciliation"}
+    G2 -- "pass" --> PUB["publish to curated<br/>(atomic swap / Iceberg commit)"]
+    G2 -- "fail" --> HOLD["hold: curated stays at<br/>last good snapshot · alert owner"]
+    PUB --> MON["observability<br/>freshness · volume · distributions"]`}
+  steps={[
+    { nodes: ["IN", "G1"], text: "On arrival, check the **schema** and basics: expected columns and types, file not empty, parseable." },
+    { nodes: ["G1", "Q"], text: "Broken input goes to a **quarantine** location with an alert, instead of half-loading." },
+    { nodes: ["ST", "G2"], text: "After transformation, check **business rules**: uniqueness, valid values, referential integrity, row counts and reconciliation with the source." },
+    { nodes: ["G2", "HOLD"], text: "If they fail, **don't publish**. Curated tables stay at the last good version. Stale but correct beats fresh but wrong." },
+    { nodes: ["G2", "PUB"], text: "If they pass, publish **atomically**: an Iceberg commit or a table swap, so readers never see a partial day." },
+    { nodes: ["MON"], text: "After publishing, **observability** watches freshness, volume and value distributions to catch what no rule covered." },
+  ]}
+/>
+
+The **write-audit-publish** pattern formalises this: write to a hidden location (an Iceberg branch, a staging table), audit it, then publish by a pointer swap. Iceberg **branches** make it cheap: write to `audit` branch, run checks, fast-forward `main`.
+
+## Glue Data Quality
+
+**AWS Glue Data Quality** runs rules written in **DQDL** (Data Quality Definition Language) on Glue Catalog tables or inside Glue ETL jobs. It can **recommend** rules by profiling data, and it can detect **anomalies** in metrics over time (machine-learning-based thresholds instead of fixed ones). Results go to CloudWatch and EventBridge, so a failure can stop a Step Functions pipeline or page someone.
+
+```text
+Rules = [
+  IsComplete "order_id",
+  IsUnique "order_id",
+  ColumnValues "status" in ["placed", "paid", "shipped", "cancelled", "refunded"],
+  ColumnValues "total" >= 0,
+  RowCount between 50000 and 500000,
+  ReferentialIntegrity "customer_id" "clean.customers.customer_id" = 1.0,
+  DataFreshness "created_at" <= 2 hours,
+  Mean "total" between 20 and 200
+]
+```
+
+Inside a Glue job, the `EvaluateDataQuality` transform can route failing rows to a separate output and fail the job when rules break.
+
+## dbt tests and other tools
+
+If transformations run in **dbt** (on Redshift or Athena), tests live next to models: `unique`, `not_null`, `accepted_values`, `relationships`, plus custom SQL tests and packages like `dbt-expectations`. **Great Expectations / GX** and **Soda** are popular open-source alternatives that work across engines. The tool matters less than the habit: every published table has tests that run on every load.
+
+## Observability: monitoring what you didn't think to test
+
+- **Freshness** — time since the newest record, per table. The most valuable single metric.
+- **Volume** — rows per load compared with history (same weekday, last N days).
+- **Schema changes** — columns added, removed or retyped upstream.
+- **Distributions** — null rates, distinct counts, means and percentiles of key columns. A sudden drop in distinct countries is a silent failure.
+- **Pipeline metrics** — job durations, bytes processed, cost per run.
+
+Publish these as CloudWatch metrics (or use a data observability product) and alarm on them. Show each table's freshness and last check status in the catalog, so users can see whether to trust it.
+
+## Data contracts
+
+Most quality problems start upstream: an application team renames a column or changes its meaning without knowing analytics depends on it. A **data contract** is an explicit, versioned agreement between a producer and its consumers:
+
+- the **schema** (fields, types, nullability) and its compatibility rules;
+- **semantics** (what `amount` means: cents, tax included?);
+- **SLAs** for freshness and completeness;
+- an **owner** and a change process.
+
+Enforce it where the data is produced: a schema registry (Glue Schema Registry, Confluent) rejecting incompatible event schemas, CI checks on the producer's database migrations, or an outbox with versioned event types. Breaking changes become new versions, not surprises.
+
+## Lineage
+
+**Lineage** records which tables and jobs each dataset comes from. It answers "which dashboards break if this source is late?" and "where did this wrong number come from?". dbt generates lineage from model references; Amazon DataZone / SageMaker Unified Studio captures lineage with the OpenLineage standard from Glue, Redshift and other sources; Airflow emits OpenLineage events too.
+
+## When bad data gets through
+
+1. **Stop the spread** — pause downstream jobs, mark affected tables as degraded in the catalog or dashboard banner.
+2. **Assess impact** — lineage tells you which tables, dashboards and consumers used it.
+3. **Fix the cause** — upstream bug, transform logic, or a missing check.
+4. **Repair** — rerun the idempotent pipeline for the affected dates (a backfill), or roll back with Iceberg time travel to the last good snapshot.
+5. **Prevent recurrence** — add the check that would have caught it.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Only monitoring job success, not the data itself.
+- Checks that log failures but still publish the data.
+- Hard-coded thresholds that alert every Monday because weekend volumes are lower.
+- No owner per table, so alerts go to a channel nobody reads.
+- Fixing bad data by hand in curated tables, so the next rebuild brings the problem back.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you make sure the data in your warehouse is correct and up to date?">
+
+I'd treat data like code, with tests and monitoring. Every load runs checks in two places: on arrival, schema and basic validity, quarantining broken files; and after transformation, business rules such as unique keys, allowed values, referential integrity, row counts against history and a reconciliation with the source system's totals. I'd write them in Glue Data Quality or dbt tests, and use a write-audit-publish flow: data goes to a staging table or an Iceberg branch, gets checked, and is only published if it passes, so users see yesterday's correct data rather than today's broken data. On top, observability metrics per table, mainly freshness, volume and null rates of key columns, alarm when something drifts that no rule anticipated. Upstream, I'd agree data contracts with producing teams, enforced by a schema registry or CI checks, so breaking changes don't arrive as surprises. And with lineage and idempotent pipelines, when something does slip through, we know who's affected and can rebuild the bad days.
+
+<Fragment slot="deeper">
+
+- **What's the single most useful metric?** Freshness per table, with an alert on its SLA.
+- **Fixed thresholds or anomaly detection?** Fixed for hard rules (uniqueness), anomaly detection for volumes and distributions that vary by day.
+- **What's a data contract?** A versioned agreement on schema, meaning and SLAs between producer and consumers, enforced at the producer.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Data quality", "Whether data is complete, unique, valid, consistent, accurate and fresh."],
+  ["Quality gate", "A check that blocks data from being published if it fails."],
+  ["Write-audit-publish", "Write to a hidden location, check it, then publish atomically."],
+  ["DQDL", "Glue Data Quality Definition Language for writing rules."],
+  ["Data observability", "Monitoring freshness, volume, schema and distributions of data over time."],
+  ["Data contract", "A versioned agreement between data producer and consumers."],
+  ["Lineage", "The record of which sources and jobs each dataset depends on."],
+]} />

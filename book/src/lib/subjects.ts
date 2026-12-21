@@ -1,4 +1,4 @@
-export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn';
+export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de';
 
 export interface Subject {
   key: SubjectKey;
@@ -57,8 +57,13 @@ export const SUBJECTS: Subject[] = [
   },
   {
     key: 'scn', name: 'Scenarios', short: 'Scn', volume: 'X',
-    blurb: 'Hard production scenarios of the kind senior backend interviews ask: something broke, or is about to. For each one: the likely cause, the redesign, and how you would prove the fix works.',
-    parts: ['How to answer', 'Data', 'Async work', 'Node runtime', 'Scale & reliability', 'Security & tenancy', 'Design & code', 'Platform'],
+    blurb: 'Hard production scenarios of the kind senior backend interviews ask: something broke, or is about to. For each one: the likely cause, the redesign, and how you would prove the fix works. Includes data pipeline and analytics scenarios.',
+    parts: ['How to answer', 'Data', 'Async work', 'Node runtime', 'Scale & reliability', 'Security & tenancy', 'Design & code', 'Platform', 'Data platform'],
+  },
+  {
+    key: 'de', name: 'Data Engineering', short: 'DE', volume: 'XI',
+    blurb: 'Analytics on AWS from the ground up: modelling, ingestion and streaming, the S3 lake with Glue and Iceberg, Athena and Redshift, orchestration, data quality, QuickSight, and two pipelines built end to end.',
+    parts: ['Foundations', 'Ingestion', 'Storage & lake', 'Processing', 'Warehouse & query', 'Operations', 'Serving & BI', 'Case studies'],
   },
 ];
 

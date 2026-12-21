@@ -1,0 +1,143 @@
+---
+title: "Apache Iceberg on AWS"
+part: Storage & lake
+order: 7
+level: advanced
+summary: How Iceberg's metadata tree gives files transactions, snapshots and time travel; hidden partitioning and partition evolution; copy-on-write versus merge-on-read; compaction and snapshot expiry; and S3 Tables as managed Iceberg.
+---
+
+**Apache Iceberg** is an open **table format**: a specification for a layer of metadata files that sits on top of Parquet data files in S3 and turns "a folder of files" into a real table with **atomic commits**, **row-level updates and deletes**, **schema and partition evolution**, and **time travel**. On AWS, Athena, Glue, EMR, Redshift, Data Firehose and Managed Flink all read and write Iceberg, and **Amazon S3 Tables** offers it as a managed storage type.
+
+<Analogy>
+  A shared document with version history. The pages (data files) are never edited in place. When someone makes a change, they write new pages and then publish a new **table of contents** that says which pages make up the current version. Readers always follow one table of contents, so they never see a half-finished edit, and older tables of contents are kept for a while, so you can open the document "as it was last Tuesday".
+</Analogy>
+
+## Why it matters
+
+Plain Hive-style tables (folders of Parquet, partitions in the catalog) can't safely update a row, delete one customer's data for GDPR, or let two jobs write at once. Interviewers now expect you to know why table formats exist and how they work underneath, especially for CDC, upserts and compaction.
+
+## The metadata tree
+
+<Diagram
+  caption="Iceberg's layers. A commit writes new files below, then swaps one pointer at the top. Readers follow the pointer they saw when the query started."
+  chart={`flowchart TB
+    CAT["Catalog (Glue)<br/>orders → metadata v42"] --> MD["metadata v42.json<br/>schema · partition spec · snapshots list"]
+    MD --> SN["snapshot 9031<br/>manifest list"]
+    SN --> M1["manifest A<br/>data files + per-file stats"]
+    SN --> M2["manifest B<br/>data files + delete files"]
+    M1 --> D1["data-001.parquet"]
+    M1 --> D2["data-002.parquet"]
+    M2 --> D3["data-003.parquet"]
+    M2 --> DEL["delete-001.parquet<br/>(merge-on-read)"]`}
+  steps={[
+    { nodes: ["CAT"], text: "The **catalog** stores one thing per table: a pointer to the current metadata file. Changing that pointer atomically is how a commit happens." },
+    { nodes: ["CAT", "MD"], text: "The **metadata file** holds the schema, partition spec, sort order and the list of **snapshots**, each a complete version of the table." },
+    { nodes: ["MD", "SN"], text: "Each snapshot points to a **manifest list**: the manifests that make up that version." },
+    { nodes: ["SN", "M1", "M2"], text: "**Manifests** list data files with their partition values and column statistics, so engines prune files without listing S3." },
+    { nodes: ["M1", "M2", "D1", "D2", "D3", "DEL"], text: "**Data files** are ordinary Parquet. Merge-on-read updates add **delete files** that mark rows as removed." },
+  ]}
+/>
+
+A write:
+
+1. Writes new data files (and delete files) to S3.
+2. Writes new manifests and a new manifest list, then a new metadata file.
+3. **Commits** by atomically changing the catalog pointer from v42 to v43 — only if it's still v42. If another writer got there first, it retries on top of their version (**optimistic concurrency**).
+
+Because readers resolve the snapshot once at the start, they get **snapshot isolation**: a query never sees a half-written commit.
+
+## What you get
+
+```sql
+-- Row-level changes (Athena engine v3, Spark, Glue, EMR)
+UPDATE clean.orders SET status = 'cancelled' WHERE order_id = 'o-9182';
+DELETE FROM clean.customers WHERE customer_id = 'C-77';         -- GDPR erasure
+
+-- Time travel
+SELECT * FROM clean.orders FOR TIMESTAMP AS OF TIMESTAMP '2026-12-19 00:00:00 UTC';
+SELECT * FROM clean.orders FOR VERSION AS OF 9031;              -- a snapshot id
+
+-- Schema evolution: columns are tracked by id, so rename is safe
+ALTER TABLE clean.orders ADD COLUMNS (channel string);
+ALTER TABLE clean.orders CHANGE COLUMN total total_amount decimal(12,2);
+```
+
+- **Hidden partitioning** — partition by a transform of a column (`day(created_at)`, `bucket(16, customer_id)`). Queries filter on `created_at` itself; Iceberg works out which partitions apply. No separate `dt` column for users to forget.
+- **Partition evolution** — change from daily to hourly partitions going forward without rewriting old data; each file remembers the spec it was written with.
+- **File-level stats** in manifests make planning fast, with no S3 listing and no partition registration.
+
+## Copy-on-write versus merge-on-read
+
+| | Copy-on-write (COW) | Merge-on-read (MOR) |
+|---|---|---|
+| On update/delete | rewrite every affected data file | write small **delete files** marking rows |
+| Write cost | high (rewrites whole files) | low |
+| Read cost | lowest | higher: readers merge deletes until compaction |
+| Best for | read-heavy tables, infrequent batch updates | frequent upserts, CDC, streaming |
+
+Set per table with `write.update.mode`, `write.delete.mode` and `write.merge.mode`. CDC tables usually use merge-on-read **plus regular compaction**, which rewrites data and delete files into clean files.
+
+## Table maintenance
+
+Iceberg leaves old files in place until you tell it otherwise. Without maintenance, tables slow down and storage grows.
+
+| Task | What it does | Athena | Spark / Glue |
+|---|---|---|---|
+| Compaction | merge small files, apply delete files | `OPTIMIZE t REWRITE DATA USING BIN_PACK` | `CALL system.rewrite_data_files('db.t')` |
+| Expire snapshots | drop old snapshots and files only they reference | `VACUUM t` (uses table properties) | `CALL system.expire_snapshots(…)` |
+| Remove orphan files | delete files no snapshot references (failed writes) | `VACUUM t` | `CALL system.remove_orphan_files(…)` |
+| Rewrite manifests | regroup manifests for faster planning | — | `CALL system.rewrite_manifests('db.t')` |
+
+The **Glue Data Catalog** can run compaction, snapshot retention and orphan-file removal automatically for Iceberg tables, so you don't have to schedule these jobs yourself.
+
+<Callout type="pitfall" title="Time travel versus GDPR">
+  Deleting a customer's rows creates a new snapshot, but **old snapshots still reference files containing that customer**. The data is only gone once those snapshots are expired and the files removed. Set snapshot retention to fit your erasure deadline.
+</Callout>
+
+## S3 Tables
+
+**Amazon S3 Tables** are a bucket type (**table buckets**) built for Iceberg. Each table is a first-class S3 resource with its own permissions, and S3 runs **compaction, snapshot management and unreferenced-file removal automatically**. AWS reports higher transactions per second and faster queries than self-managed Iceberg in a general-purpose bucket. They integrate with the Glue Data Catalog and Lake Formation, so Athena, Redshift, EMR and Firehose can use them.
+
+Choose S3 Tables when you want Iceberg without running maintenance; choose self-managed Iceberg on general-purpose buckets when you need full control of the layout or other catalogs.
+
+## Iceberg, Delta or Hudi?
+
+All three solve the same problem. **Iceberg** has the broadest engine support (Athena, Redshift, Snowflake, BigQuery, Trino, Spark, Flink) and is AWS's default. **Delta Lake** is native to Databricks. **Hudi** started at Uber for streaming upserts and is supported by EMR, Glue and Athena. On AWS, pick Iceberg unless you already run Databricks.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Never compacting a streaming or CDC table, so reads merge thousands of small files and delete files.
+- Never expiring snapshots, so storage keeps growing and "deleted" data stays.
+- Many concurrent writers committing to the same table every few seconds, causing commit conflicts and retries.
+- Adding a separate `dt` column and partitioning on it, instead of using hidden partitioning on the timestamp.
+- Assuming time travel is a backup. It only reaches back as far as snapshot retention.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What does Apache Iceberg give you over plain Parquet files in S3, and what do you need to run it well?">
+
+Plain Parquet folders have no transactions: you can't safely update or delete rows, two writers can corrupt a table, and readers can see half-written data. Iceberg adds a metadata tree on top of the files: a metadata file with the schema and snapshots, manifest lists and manifests that list every data file with column statistics. A write adds new files and then atomically swaps the catalog's pointer to a new metadata file, so readers get snapshot isolation and writers use optimistic concurrency. That gives row-level UPDATE, DELETE and MERGE, time travel to older snapshots, hidden partitioning on transforms like day of a timestamp, and safe schema and partition evolution because columns are tracked by ID. To run it well you need maintenance: compaction to merge small files and apply merge-on-read deletes, snapshot expiry and orphan-file cleanup, either scheduled or done automatically by the Glue catalog's optimizers or S3 Tables. For CDC I'd use merge-on-read with frequent compaction.
+
+<Fragment slot="deeper">
+
+- **How do commits stay atomic on S3?** The catalog does a compare-and-swap on the metadata pointer; S3 itself is just storage for immutable files.
+- **When copy-on-write?** Read-heavy tables updated in occasional batches.
+- **Does deleting a row remove it from S3?** Not until snapshots that reference the old file are expired.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Table format", "A metadata layer (Iceberg, Delta, Hudi) that gives files table semantics."],
+  ["Snapshot", "A complete, immutable version of an Iceberg table at one commit."],
+  ["Manifest", "A metadata file listing data files with partition values and column statistics."],
+  ["Hidden partitioning", "Partitioning by a transform of a column, applied automatically to filters."],
+  ["Copy-on-write", "Applying updates by rewriting the affected data files."],
+  ["Merge-on-read", "Applying updates by writing delete files that readers merge until compaction."],
+  ["Snapshot expiry", "Removing old snapshots and the files only they reference."],
+  ["S3 Tables", "S3 table buckets storing Iceberg tables with automatic maintenance."],
+]} />

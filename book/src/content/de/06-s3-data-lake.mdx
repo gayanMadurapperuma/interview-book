@@ -1,0 +1,162 @@
+---
+title: "The S3 data lake: zones, Glue Catalog and Lake Formation"
+part: Storage & lake
+order: 6
+level: core
+summary: Bucket and prefix layout for raw, clean and curated zones, the Glue Data Catalog and crawlers, Lake Formation permissions with LF-tags, row and column filters, and sharing data across accounts.
+---
+
+An S3 data lake has three parts: **storage** (buckets and prefixes of files), a **catalog** that says which files make up which table and what their schema is (the **AWS Glue Data Catalog**), and **permissions** that say who can read which tables, columns and rows (**AWS Lake Formation** on top of IAM). The basics of why lakes exist are in [Data lakes](/db/data-lakes/); this chapter is how you'd actually organise and secure one on AWS.
+
+<Analogy>
+  A records office. The **shelves** are S3: miles of boxes, cheap to keep. The **card catalogue** at the front desk is the Glue Data Catalog: for each collection it says which shelves it's on and how the files inside are organised. **Lake Formation** is the archivist at the desk who checks your badge and hands you only the folders, pages and lines you're cleared to see, so nobody needs a key to the shelves themselves.
+</Analogy>
+
+## Why it matters
+
+"How would you structure a data lake?", "how do you stop analysts seeing customer emails?" and "how do you share data with another team's account?" come up in any data-platform design. Without zones, a catalog and fine-grained access, a lake turns into a **data swamp**: nobody knows what's in it, what's trustworthy, or who may see it.
+
+## Zones
+
+<Diagram
+  caption="Zones of a lake. Each zone is a separate bucket (or at least prefix) with its own retention, permissions and owner."
+  chart={`flowchart LR
+    L["landing<br/>files as delivered<br/>days of retention"] --> R["raw / bronze<br/>immutable copy, partitioned by ingest date<br/>kept long-term, cheap storage class"]
+    R --> C["clean / silver<br/>typed, deduplicated, Iceberg<br/>PII tagged"]
+    C --> U["curated / gold<br/>facts, dimensions, metrics<br/>what BI reads"]
+    U --> S["sandbox<br/>analyst scratch space<br/>auto-expires"]`}
+  steps={[
+    { nodes: ["L"], text: "**Landing** receives files exactly as sources deliver them. Short retention; a staging area for validation." },
+    { nodes: ["L", "R"], text: "**Raw** is the immutable, append-only record of everything ingested. It's what lets you rebuild any downstream table." },
+    { nodes: ["R", "C"], text: "**Clean** tables are typed, deduplicated and conformed, usually Iceberg. Sensitive columns are tagged here." },
+    { nodes: ["C", "U"], text: "**Curated** tables are the business models (facts, dimensions, metrics) that dashboards and analysts use." },
+    { nodes: ["U", "S"], text: "A **sandbox** gives analysts room to experiment without polluting curated data. Lifecycle rules delete old work." },
+  ]}
+/>
+
+Practical layout:
+
+```text
+s3://acme-lake-raw-eu-west-1/       source=orders_db/table=orders/ingest_date=2026-12-20/…
+s3://acme-lake-clean-eu-west-1/     orders/                       (Iceberg: data/ + metadata/)
+s3://acme-lake-curated-eu-west-1/   sales/fact_order_line/        (Iceberg)
+s3://acme-lake-sandbox-eu-west-1/   user=ana/…                    (expires after 30 days)
+```
+
+- **Separate buckets per zone** make permissions, encryption keys, lifecycle and replication simpler than prefixes in one bucket.
+- **Lifecycle rules**: move raw data to S3 Standard-IA or Glacier Instant Retrieval after 30–90 days; expire landing and sandbox data.
+- **Versioning and Object Lock** on raw if you need protection against deletion.
+- **Block Public Access** on every bucket, **SSE-KMS** encryption, and S3 access through **VPC gateway endpoints** so traffic doesn't cross the NAT.
+
+## The Glue Data Catalog
+
+The **Glue Data Catalog** is a managed, Hive-metastore-compatible catalog: **databases** contain **tables**, and each table records its schema, file format, S3 location and partitions (or, for Iceberg, a pointer to its current metadata file). Athena, Redshift Spectrum, EMR, Glue jobs and QuickSight all read the same catalog, so one definition serves every engine.
+
+Ways to create tables:
+
+- **Glue crawlers** — scan S3, infer schema and partitions, create or update tables. Convenient for exploring raw data; risky for production tables because an inferred schema can change underneath you.
+- **DDL** — `CREATE TABLE` in Athena or Spark, or infrastructure as code (CDK, Terraform). Preferred for curated tables: the schema is reviewed like code.
+- **Writers register themselves** — Firehose, Glue jobs and Iceberg writers update the catalog as part of writing.
+
+```sql
+-- An Iceberg table in the clean zone, defined explicitly (Athena)
+CREATE TABLE clean.orders (
+  order_id    string,
+  customer_id string,
+  status      string,
+  total       decimal(12,2),
+  created_at  timestamp
+)
+PARTITIONED BY (day(created_at))
+LOCATION 's3://acme-lake-clean-eu-west-1/orders/'
+TBLPROPERTIES ('table_type' = 'ICEBERG', 'format' = 'parquet');
+```
+
+For Hive-style (non-Iceberg) tables, new partitions must be registered: with a crawler, `MSCK REPAIR TABLE` (slow on many partitions), `ALTER TABLE ADD PARTITION`, or — best — **partition projection**, covered in [Athena in depth](/de/athena-in-depth/). Iceberg tables track their own files and need none of this.
+
+## Lake Formation permissions
+
+With IAM alone, access is per S3 prefix: someone can read an entire table's files or not. **Lake Formation** adds database-style grants on catalog objects:
+
+- **Table and column grants** — `SELECT` on `clean.customers` excluding `email` and `phone`.
+- **Row filters** — `SELECT` on `curated.orders` where `region = 'EU'`.
+- **Cell-level security** — rows and columns combined in a **data filter**.
+- **LF-tags (tag-based access control)** — tag databases, tables and columns (`domain=sales`, `pii=true`), then grant on tag expressions: "the analysts role may read everything with `domain=sales` and `pii=false`". New tables inherit access by being tagged, instead of needing new grants.
+- **Credential vending** — engines (Athena, Redshift Spectrum, EMR, Glue) get temporary credentials scoped to exactly the allowed data, so users don't need direct S3 permissions at all.
+
+<Diagram
+  sequence
+  caption="How Lake Formation enforces access when an analyst runs an Athena query."
+  chart={`sequenceDiagram
+    participant A as Analyst role
+    participant Ath as Athena
+    participant LF as Lake Formation
+    participant Cat as Glue Catalog
+    participant S3 as S3 (curated)
+    A->>Ath: SELECT * FROM curated.customers
+    Ath->>Cat: get table definition
+    Ath->>LF: what may this role read?
+    LF-->>Ath: columns except email, rows where region = EU
+    LF-->>Ath: temporary credentials for the table location
+    Ath->>S3: read only permitted files and columns
+    Ath-->>A: filtered result`}
+  notes={[
+    "The analyst queries a table. They have no S3 permissions of their own.",
+    "Athena looks up the table's schema and location in the Glue Data Catalog.",
+    "Athena asks **Lake Formation** what this principal may see, based on grants and LF-tags.",
+    "The answer is a set of permitted columns and a row filter. `SELECT *` silently becomes the allowed columns.",
+    "Lake Formation **vends temporary credentials** scoped to that table's S3 location.",
+    "Athena reads the files with those credentials and applies the row filter.",
+    "The analyst gets only the data they're cleared for, and CloudTrail records the access.",
+  ]}
+/>
+
+<Callout type="note" title="Hybrid access mode">
+  Turning Lake Formation on doesn't have to break existing IAM-based access. **Hybrid access mode** lets you move tables to Lake Formation permissions one at a time, while other principals keep using IAM and S3 policies.
+</Callout>
+
+## Sharing across accounts
+
+Large organisations run a **data mesh**-style setup: each domain team owns its data in its own account, and a central or consumer account queries it.
+
+- **Lake Formation cross-account sharing** (built on AWS RAM) shares databases or tables, or LF-tags, with another account or the whole organisation. The consumer creates a **resource link** in its own catalog and queries as if the table were local; the producer keeps control of the grants.
+- **Amazon DataZone / SageMaker Unified Studio** adds a business catalog on top: publish data products, let users search and request access, and grant it through Lake Formation behind the scenes.
+- **Redshift data sharing** does the same for warehouse tables, covered in [Redshift architecture](/de/redshift-architecture/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- One bucket with everything, where a single IAM policy mistake exposes raw PII.
+- Crawlers running on curated tables, silently changing column types when a bad file arrives.
+- Giving analysts `s3:GetObject` on the whole lake, bypassing column and row controls.
+- No owner, description or freshness information on tables, so nobody trusts them.
+- Raw data with no lifecycle rules, quietly growing the bill every month.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you organise and secure a data lake on AWS for several teams?">
+
+I'd split the lake into zones, each its own bucket: landing for files as delivered, raw as an immutable copy partitioned by ingest date, clean for typed and deduplicated Iceberg tables, and curated for the business models that dashboards use, plus an expiring sandbox. Every bucket blocks public access, uses KMS encryption, and has lifecycle rules, so raw moves to cheaper storage classes. Tables live in the Glue Data Catalog, defined as code for curated data rather than inferred by crawlers, so every engine (Athena, Redshift Spectrum, EMR, QuickSight) shares one definition. Access goes through Lake Formation, not S3 policies: I'd tag tables and columns with LF-tags such as domain and pii, grant roles on tag expressions, and use data filters for row-level rules like region. Users never get direct S3 access; engines get vended credentials. Teams in other accounts get tables shared through Lake Formation and query them through resource links, and CloudTrail records who read what.
+
+<Fragment slot="deeper">
+
+- **Why separate buckets per zone?** Simpler policies, separate KMS keys, lifecycle and replication per zone, and a smaller blast radius.
+- **Crawler or DDL?** Crawlers for discovery in raw; DDL as code for anything people depend on.
+- **What do LF-tags buy you?** Grants that scale: tag new tables and access follows, instead of granting table by table.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Zone", "A layer of the lake (landing, raw, clean, curated) with its own rules and owner."],
+  ["Glue Data Catalog", "Managed metastore of databases, tables, schemas and partitions shared by AWS engines."],
+  ["Crawler", "A Glue job that scans S3 and infers tables, schemas and partitions."],
+  ["Lake Formation", "Fine-grained permissions (table, column, row, cell) for catalog data."],
+  ["LF-tags", "Tags on catalog objects used to grant access by expression."],
+  ["Data filter", "A Lake Formation rule combining row and column restrictions."],
+  ["Resource link", "A catalog entry in a consumer account that points at a shared database or table."],
+  ["Data swamp", "A lake nobody can navigate or trust, for lack of catalog, ownership and quality."],
+]} />

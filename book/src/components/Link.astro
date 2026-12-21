@@ -1,0 +1,10 @@
+---
+/**
+ * Used for every Markdown link in a chapter. In-book links are written from the
+ * site root, [text](/de/athena-in-depth/), and get the deploy base prefixed here.
+ */
+import { withBase } from '../lib/subjects';
+const { href = '', ...rest } = Astro.props;
+const url = typeof href === 'string' && href.startsWith('/') && !href.startsWith('//') ? withBase(href) : href;
+---
+<a href={url} {...rest}><slot /></a>

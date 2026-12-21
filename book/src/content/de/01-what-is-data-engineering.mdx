@@ -1,0 +1,142 @@
+---
+title: What data engineering is
+part: Foundations
+order: 1
+level: foundation
+summary: OLTP versus OLAP, batch versus streaming, ETL versus ELT, the layers of a data platform, and the map of AWS services this volume works through.
+---
+
+**Data engineering** is building the systems that move data from where it's created (application databases, event streams, third-party APIs, logs) to where it's analysed (a data lake, a warehouse, dashboards, machine learning), and keeping that data correct, on time, affordable and safe along the way. A backend engineer writes the service that records an order; a data engineer makes sure that order shows up, once, in tomorrow's revenue dashboard.
+
+<Analogy>
+  A city's water system. Rain falls everywhere (your apps and services create data). **Ingestion** is the pipes and reservoirs that collect it. **Processing** is the treatment plant that cleans it. **Storage** is the tanks that hold clean water at scale. **Serving** is the taps in people's homes: dashboards, reports, ML models. The data engineer's job is the plumbing, and making sure nobody ever drinks dirty water without knowing.
+</Analogy>
+
+## Why it matters
+
+Interviews for backend roles at data-heavy companies, and for data engineering roles outright, open with the vocabulary: "what's the difference between a database and a warehouse?", "ETL or ELT?", "batch or streaming?". Getting these crisp lets you spend the rest of the interview on design, not definitions.
+
+## OLTP versus OLAP
+
+The first split is between the databases that **run** the business and the ones that **analyse** it.
+
+| | OLTP (transactional) | OLAP (analytical) |
+|---|---|---|
+| Example question | "Place order 9182 for Ana" | "Revenue by region by week for 3 years" |
+| Rows touched per query | a few, by key | millions to billions |
+| Columns touched | most of the row | a handful |
+| Writes | many small inserts and updates | big batches appended |
+| Storage layout | row-oriented | **column-oriented** |
+| Freshness | now | minutes to a day old is usually fine |
+| AWS examples | RDS, Aurora, DynamoDB | Redshift, Athena over S3 |
+
+Running analytics on the OLTP database is the mistake everything else in this volume exists to avoid: a single "scan three years of orders" query fights with checkout traffic for CPU, memory and I/O.
+
+<Diagram
+  caption="Why columnar storage suits analytics. To sum one column, a row store reads every column of every row; a column store reads just that one column, compressed."
+  chart={`flowchart LR
+    Q["SELECT SUM(total)<br/>FROM orders"] --> R["Row store<br/>id · user · items · address · total<br/>reads all 5 columns"]
+    Q --> C["Column store<br/>total column only<br/>reads 1 column, compressed"]`}
+/>
+
+## Batch versus streaming
+
+| | Batch | Streaming |
+|---|---|---|
+| Unit of work | a bounded set: "yesterday's orders" | an unbounded flow of events |
+| Latency | minutes to hours | seconds |
+| Typical tools | Glue, EMR, Redshift SQL, Athena CTAS | Kinesis, MSK (Kafka), Managed Flink |
+| Reprocessing | rerun the job for that day | replay from the stream's retention or the lake |
+| Complexity | lower | higher: ordering, late data, state |
+
+Most companies need both. A common, honest answer is "batch by default, streaming only where someone acts on the data within minutes": fraud checks, live operations dashboards, alerting.
+
+## ETL versus ELT
+
+- **ETL — extract, transform, load.** Transform data *before* it reaches the warehouse, in a separate engine (Glue, Spark). Good when data must be cleaned or masked before anyone can see it, or when the warehouse is expensive compute.
+- **ELT — extract, load, transform.** Land raw data in the lake or warehouse first, then transform it with SQL inside the warehouse (Redshift, Athena, often with **dbt**). This is the modern default: raw data is kept, transforms are versioned SQL, and analysts can change them.
+
+The distinction matters less than it used to. What matters is that raw data is kept, transforms are reproducible, and each layer has an owner.
+
+## The layers of a data platform
+
+<Diagram
+  caption="The layers of a data platform. Each one has AWS services that fit; later chapters cover each in depth."
+  chart={`flowchart LR
+    SRC["Sources<br/>RDS · DynamoDB · events · SaaS · logs"] --> ING["Ingestion<br/>DMS · Firehose · Kinesis · MSK · AppFlow"]
+    ING --> STO["Storage<br/>S3 lake · Iceberg · Glue Catalog"]
+    STO --> PRO["Processing<br/>Glue · EMR · Flink · SQL"]
+    PRO --> STO
+    STO --> SRV["Serving<br/>Athena · Redshift · QuickSight"]
+    GOV["Operations & governance<br/>Step Functions · MWAA · Lake Formation · Data Quality"] -.-> ING
+    GOV -.-> PRO
+    GOV -.-> SRV`}
+  steps={[
+    { nodes: ["SRC"], text: "Data is created by **sources**: your application databases, event streams, SaaS tools like Salesforce, and logs." },
+    { nodes: ["SRC", "ING"], text: "**Ingestion** copies it out without hurting the source: CDC from databases, streams for events, scheduled pulls from APIs." },
+    { nodes: ["ING", "STO"], text: "It lands in cheap, durable **storage**, usually S3, organised into raw and curated zones and described in a catalog." },
+    { nodes: ["STO", "PRO"], text: "**Processing** cleans, joins and aggregates it, writing the results back to storage as new tables." },
+    { nodes: ["STO", "SRV"], text: "**Serving** engines answer queries: Athena for ad-hoc SQL over the lake, Redshift for fast warehouse queries, QuickSight for dashboards." },
+    { nodes: ["GOV"], text: "Around everything: **orchestration** runs jobs in the right order, **governance** controls who sees what, and **quality checks** catch bad data before users do." },
+  ]}
+/>
+
+## The AWS map
+
+| Need | AWS service | Chapter |
+|---|---|---|
+| Copy a database continuously | DMS, zero-ETL integrations | [Batch ingestion and CDC](/de/batch-ingestion-and-cdc/) |
+| Event streams | Kinesis Data Streams, MSK, Data Firehose | [Streaming](/de/streaming-kinesis-and-msk/) |
+| Store everything cheaply | S3, Glue Data Catalog, Lake Formation | [The S3 data lake](/de/s3-data-lake/) |
+| Tables with updates and time travel | Apache Iceberg, S3 Tables | [Iceberg on AWS](/de/iceberg-on-aws/) |
+| Batch transforms | Glue ETL, EMR | [Glue ETL and EMR](/de/glue-etl-and-emr/) |
+| Real-time transforms | Managed Service for Apache Flink, Lambda | [Stream processing](/de/stream-processing/) |
+| SQL over the lake | Athena | [Athena in depth](/de/athena-in-depth/) |
+| Data warehouse | Redshift | [Redshift architecture](/de/redshift-architecture/) |
+| Schedule and chain jobs | Step Functions, MWAA (Airflow) | [Orchestration](/de/orchestration/) |
+| Dashboards | QuickSight | [QuickSight](/de/quicksight/) |
+
+## What a data engineer actually worries about
+
+- **Correctness.** No duplicates, no missing rows, consistent definitions ("is a refunded order revenue?").
+- **Freshness.** Data arrives when promised, and someone knows when it doesn't.
+- **Reprocessing.** When logic changes or a bug is found, you can rebuild history from raw data.
+- **Cost.** Analytics bills grow quietly: bytes scanned, idle clusters, tiny files.
+- **Access.** Personal data is masked or restricted; every query is auditable.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Pointing BI tools straight at the production database "just for now".
+- Choosing streaming because it sounds modern, when the business looks at the report once a day.
+- Throwing away raw data after transforming it, so a bug in the transform can never be fixed for past days.
+- No single definition of key metrics, so two dashboards show two different revenue numbers.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is the difference between an operational database and a data warehouse, and how does data get from one to the other?">
+
+An operational database like Postgres on RDS is built for OLTP: many small reads and writes by key, stored row by row, and it must stay fast for users. A warehouse like Redshift is built for OLAP: a few big queries that scan millions of rows but only a handful of columns, so it stores data by column, compresses it heavily and spreads each query across many nodes. They're separate so analytics never slows down the product. To get data across I'd capture changes from the database with CDC, using DMS or a zero-ETL integration, land them in S3 as raw data, transform them into clean, modelled tables, and load or query those from the warehouse. I'd keep the raw copy so any transform can be rerun, and orchestrate it so each step runs after the one it depends on, with freshness and quality checks.
+
+<Fragment slot="deeper">
+
+- **When would you pick streaming over batch?** When someone or something acts on the data within minutes: fraud, alerting, live operations. Otherwise batch is cheaper and simpler.
+- **ETL or ELT?** ELT by default, because raw data is kept and transforms are SQL anyone can review. ETL when data must be cleaned or masked before landing.
+- **What's a lakehouse?** A lake of open files with a table format like Iceberg, giving warehouse features (updates, transactions) on cheap storage.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["OLTP", "Online transaction processing: many small, fast reads and writes that run the product."],
+  ["OLAP", "Online analytical processing: large scans and aggregations for reporting and analysis."],
+  ["Columnar storage", "Storing each column's values together, so queries read only the columns they need."],
+  ["ETL", "Extract, transform, load: transform data before loading it into the target."],
+  ["ELT", "Extract, load, transform: load raw data first, transform inside the warehouse or lake."],
+  ["Batch", "Processing a bounded set of data on a schedule."],
+  ["Streaming", "Processing an unbounded flow of events continuously, with low latency."],
+  ["Data platform", "The ingestion, storage, processing, serving and governance layers together."],
+]} />

@@ -1,0 +1,144 @@
+---
+title: "Ingestion: batch loads, CDC and zero-ETL"
+part: Ingestion
+order: 4
+level: core
+summary: Getting data out of databases and SaaS tools without hurting them — snapshot exports, change data capture with DMS, zero-ETL integrations into Redshift, AppFlow, and the landing patterns that make reprocessing possible.
+---
+
+**Ingestion** is copying data from where it's created into the data platform. For databases there are two basic approaches: take a **snapshot** of each table on a schedule, or stream every **change** as it happens (**change data capture**, CDC). For SaaS tools you usually **pull** from their APIs. AWS offers a managed option for each, and the interview question is almost always "which one, and what can go wrong?".
+
+<Analogy>
+  Keeping a copy of a shop's stock book. **Snapshot**: every night, photocopy the whole book. Simple, but slow as the book grows, and you miss what happened between copies. **CDC**: sit next to the shopkeeper and copy each line as they write it, from the till roll (the database's transaction log). You're always nearly up to date, and you see every change, including the ones that were later crossed out.
+</Analogy>
+
+## Why it matters
+
+Pulling data from production is where analytics can hurt the product: a heavy export query at the wrong time slows checkout. Interviewers want to hear how you'd get the data out safely, keep it complete, and handle updates and deletes.
+
+## Snapshots versus CDC
+
+| | Full snapshot | Incremental (by `updated_at`) | Log-based CDC |
+|---|---|---|---|
+| How | `SELECT *` or a DB export | `SELECT … WHERE updated_at > last_run` | read the transaction log (WAL, binlog) |
+| Load on source | high | medium | low |
+| Captures deletes | yes, by comparing snapshots | **no** | yes |
+| Captures every intermediate change | no | no | yes |
+| Latency | hours | minutes to hours | seconds |
+| Complexity | lowest | low | highest |
+| AWS | RDS snapshot export to S3, Glue JDBC | Glue job bookmarks, Lambda | **DMS**, zero-ETL, Debezium on MSK Connect |
+
+**RDS snapshot export to S3** is a good middle ground for daily loads: it exports a snapshot as Parquet without querying the live database at all.
+
+## CDC with AWS DMS
+
+**AWS Database Migration Service** reads the source database's log and writes changes to a target: S3, Redshift, Kinesis, MSK, DynamoDB and others. A task does a **full load** first, then switches to **ongoing replication**.
+
+<Diagram
+  wide
+  caption="CDC from Postgres into the lake with DMS. Changes land in S3 as Parquet with an operation column, then a merge job applies them to curated tables."
+  chart={`architecture-beta
+    group platform(cloud)[Data platform]
+    service rds(aws:rds)[Postgres on RDS] in platform
+    service dms(server)[DMS task] in platform
+    service raw(aws:s3)[S3 raw changes] in platform
+    service glue(aws:glue)[Merge job] in platform
+    service cur(aws:s3)[S3 Iceberg tables] in platform
+    service athena(aws:athena)[Athena] in platform
+
+    rds:R --> L:dms
+    dms:R --> L:raw
+    raw:R --> L:glue
+    glue:R --> L:cur
+    cur:R --> L:athena`}
+/>
+
+How it works with Postgres:
+
+1. Turn on **logical replication** (`rds.logical_replication = 1`). DMS creates a **replication slot**, and Postgres keeps WAL until DMS has read it.
+2. The **full load** copies every table, while changes made during the copy are cached and applied afterwards.
+3. **Ongoing CDC** writes each change with an `Op` column (`I`, `U`, `D`) and a commit timestamp.
+4. A downstream job **merges** changes into the curated table, keeping the latest version per primary key.
+
+```sql
+-- Apply a batch of DMS changes to an Iceberg table (Athena or Spark SQL)
+MERGE INTO curated.orders t
+USING (
+  SELECT * FROM (
+    SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY commit_ts DESC, seq DESC) AS rn
+    FROM raw.orders_changes
+    WHERE batch_id = '2026-12-20T10'
+  ) WHERE rn = 1                         -- only the latest change per row in this batch
+) s
+ON t.id = s.id
+WHEN MATCHED AND s.op = 'D' THEN DELETE
+WHEN MATCHED THEN UPDATE SET status = s.status, total = s.total, updated_at = s.commit_ts
+WHEN NOT MATCHED AND s.op <> 'D' THEN INSERT (id, status, total, updated_at)
+  VALUES (s.id, s.status, s.total, s.commit_ts);
+```
+
+<Callout type="pitfall" title="The replication slot trap">
+  If the DMS task stops or falls behind, Postgres **keeps every WAL file** the slot hasn't consumed. Disk fills up and the production database can go read-only. Alarm on `OldestReplicationSlotLag` and free storage, and drop slots for tasks you've deleted.
+</Callout>
+
+**DMS options:** provisioned replication instances (you size them) or **DMS Serverless** (scales capacity automatically). For Kafka-based platforms, **Debezium** on **MSK Connect** is the common open-source alternative and gives you the change stream as Kafka topics. The transactional outbox, which is often a better fit when you want domain events instead of row changes, is covered in [CDC and the outbox pattern](/db/cdc-outbox/).
+
+## Zero-ETL integrations
+
+AWS now offers **zero-ETL integrations**: managed replication from **Aurora MySQL, Aurora PostgreSQL, RDS for MySQL and DynamoDB** (and some SaaS sources) straight into **Redshift** or SageMaker Lakehouse, with no pipeline to run. Data appears in Redshift within seconds of commit.
+
+- **Good for:** getting operational tables into the warehouse quickly, with no code.
+- **Trade-offs:** fewer transformation options in flight, source and engine-version requirements, and you still need to model the data once it lands. It replicates tables; it doesn't give you a raw history of changes in S3 unless you add one.
+
+## SaaS sources with AppFlow
+
+**Amazon AppFlow** pulls from SaaS applications (Salesforce, Zendesk, ServiceNow, Google Analytics, Slack and others) into S3 or Redshift on a schedule or on events, with field mapping, filtering and incremental pulls. For sources AppFlow doesn't cover, a scheduled Lambda or Glue job calling the API is normal; respect rate limits and store a cursor of what you've already fetched.
+
+## Files from partners
+
+Partners often send CSVs by SFTP or into a shared bucket. **AWS Transfer Family** gives them an SFTP endpoint backed by S3. An S3 event (via EventBridge) then triggers validation and loading. Validate early: column count, types and row counts against a manifest, and quarantine bad files instead of loading them half-way.
+
+## Landing patterns that save you later
+
+- **Land raw, immutable, append-only.** Every ingested batch keeps its original form, so you can rebuild curated tables when logic changes.
+- **Add ingestion metadata** to every row: source, batch ID, ingestion time, source commit time.
+- **Separate event time from ingestion time.** Partition the raw zone by ingestion time (it's always known) and curated tables by event time.
+- **Make loads idempotent.** Rerunning a batch should replace its output, not append duplicates: write to a batch-specific path or use `MERGE` / `INSERT OVERWRITE` for that partition.
+- **Reconcile.** Compare row counts and sums between source and target daily.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Running nightly `SELECT *` exports against the primary database instead of a replica or snapshot export.
+- Incremental loads by `updated_at` that silently miss hard deletes and rows whose timestamp wasn't updated.
+- A stopped DMS task leaving a replication slot that fills the database disk.
+- Appending CDC changes without deduplicating, so updates show up as extra rows.
+- No reconciliation, so nobody notices the pipeline has been dropping 2% of rows.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you get data from a production Postgres database into your analytics platform?">
+
+It depends on the freshness needed. For daily reporting I'd use RDS snapshot export to S3, which writes Parquet without touching the live database. If the business needs fresher data or must see deletes, I'd use log-based CDC with DMS: enable logical replication, run a full load followed by ongoing replication, and write the changes to S3 as Parquet with the operation type and commit timestamp. A scheduled job merges each batch into Iceberg tables, keeping the latest change per primary key and applying deletes, so it's idempotent and can be rerun. If the target is Redshift and we don't need the change history, an Aurora zero-ETL integration does this with no pipeline at all. Either way I'd alarm on replication slot lag, because a stalled slot fills the database disk, and run a daily reconciliation of row counts between source and target.
+
+<Fragment slot="deeper">
+
+- **Why not incremental queries by `updated_at`?** They miss hard deletes and any write that forgets to update the timestamp, and they load the source.
+- **What about ordering?** Keep the commit timestamp and log position from the source; deduplicate by key using the latest position, not arrival order.
+- **CDC or outbox events?** CDC copies tables as they are; an outbox publishes domain events you designed on purpose. Analytics usually wants both.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["CDC", "Change data capture: streaming inserts, updates and deletes from a database's log."],
+  ["AWS DMS", "Managed service that does full loads and ongoing CDC between databases and targets like S3."],
+  ["Replication slot", "A Postgres object that holds WAL until a consumer has read it."],
+  ["Zero-ETL integration", "Managed replication from Aurora, RDS or DynamoDB into Redshift with no pipeline code."],
+  ["Snapshot export", "Exporting an RDS snapshot to S3 as Parquet without querying the live database."],
+  ["AppFlow", "Managed connector service that pulls SaaS data into S3 or Redshift."],
+  ["Idempotent load", "A load that produces the same result however many times it is rerun."],
+]} />

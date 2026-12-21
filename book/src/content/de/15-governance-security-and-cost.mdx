@@ -1,0 +1,141 @@
+---
+title: Governance, security and cost
+part: Operations
+order: 15
+level: advanced
+summary: Encryption and network paths, personal data in the lake — classification, masking, tokenisation and deletion — auditing who read what, multi-account data platforms, and the main cost levers across S3, Glue, Athena, Redshift and streaming.
+---
+
+A data platform concentrates the most sensitive data a company has, and the bills that grow fastest. **Governance** is knowing what data you hold, who may use it and for what, and proving it. **Security** is enforcing that. **Cost control** is keeping a platform that serves hundreds of queries a day from quietly doubling its bill every year.
+
+<Analogy>
+  A bank vault. Governance is the ledger of what's in each safety deposit box and who has signed authority for it. Security is the vault door, the guards, and the camera recording every visit. Cost control is noticing that half the boxes belong to customers who left years ago, and you're still paying to air-condition them.
+</Analogy>
+
+## Why it matters
+
+"How do you handle PII in the lake?", "how would you implement GDPR deletion?" and "the data platform bill is too high" are senior-level questions. They test whether you can run a platform, not just build pipelines.
+
+## Security baseline
+
+- **Encryption at rest** — SSE-KMS on every bucket, Redshift and Glue; separate **KMS keys** per zone or domain, so access to raw PII needs its own key permission.
+- **Encryption in transit** — TLS everywhere; `aws:SecureTransport` deny in bucket policies; `require_ssl` on Redshift.
+- **Private network paths** — S3 gateway endpoints, interface endpoints for Glue, Athena, Redshift Data API, STS and KMS; Redshift in private subnets with no public access.
+- **Least privilege** — engines and jobs use their own IAM roles; humans get access through Lake Formation grants and SSO roles, never long-lived keys.
+- **Block Public Access** at account level; **S3 Object Ownership** set to bucket-owner-enforced.
+- **Auditing** — CloudTrail data events for S3 and Lake Formation, Redshift audit logging (connections, user activity), Athena query history. You must be able to answer "who read the `customers` table last month?".
+
+## Personal data
+
+<Diagram
+  caption="Handling personal data through the layers. Identify it early, restrict or transform it before it spreads, and keep a way to delete it."
+  chart={`flowchart LR
+    R["raw<br/>PII as received<br/>tight access, short retention"] --> D["detect & classify<br/>Macie · Glue sensitive data detection"]
+    D --> C["clean<br/>tokenised / hashed IDs<br/>PII columns tagged pii=true"]
+    C --> U["curated<br/>no direct identifiers<br/>aggregates & pseudonymous keys"]
+    C --> V["restricted views<br/>masked columns, row filters<br/>for teams that need PII"]`}
+  steps={[
+    { nodes: ["R"], text: "Raw data contains PII as the source delivered it. Very few roles can read it, and it has a retention limit." },
+    { nodes: ["D"], text: "**Amazon Macie** scans S3 for sensitive data, and **Glue sensitive data detection** finds PII inside ETL jobs. Classification feeds tags." },
+    { nodes: ["C"], text: "In clean tables, direct identifiers are **tokenised** or **hashed**, and remaining PII columns get an LF-tag such as `pii=true`." },
+    { nodes: ["U"], text: "Curated tables used broadly contain no direct identifiers: pseudonymous keys and aggregates are enough for most analysis." },
+    { nodes: ["V"], text: "Teams that genuinely need PII (support, fraud) get it through **masked views**, column grants and row filters, all audited." },
+  ]}
+/>
+
+Techniques:
+
+| Technique | What it does | Reversible? | Use for |
+|---|---|---|---|
+| **Masking** | show `a***@example.com` | no (in the view) | support tools, partial display |
+| **Hashing** (keyed, e.g. HMAC) | same input → same opaque value | no | joining on email or phone without exposing it |
+| **Tokenisation** | replace with a token, mapping stored in a vault | yes, with vault access | when some teams must re-identify |
+| **Generalisation** | birth date → age band, postcode → region | no | analytics that doesn't need precision |
+| **Dynamic data masking** (Redshift) | masking policy applied per role at query time | n/a | one table, different views per role |
+
+```sql
+-- Redshift dynamic data masking: analysts see a masked email, support sees it all
+CREATE MASKING POLICY mask_email
+WITH (email varchar(256))
+USING ('***' || SUBSTRING(email, POSITION('@' IN email)));
+
+ATTACH MASKING POLICY mask_email ON sales.customers(email) TO ROLE analyst;
+-- the support role has no policy attached, so it reads the real value
+```
+
+## Right to erasure (GDPR deletion)
+
+Deleting one person from a lake built of immutable files is the classic hard problem.
+
+- **Keep PII out of most tables.** If curated tables hold only a pseudonymous key, deleting the person's row in a single identity table (and the token mapping) is enough: the rest becomes anonymous. This is **crypto-shredding** when it's done by deleting a per-person encryption key.
+- **Use a table format.** Iceberg `DELETE FROM … WHERE customer_id = …` on the tables that do hold PII, then **expire snapshots** and remove orphan files so the old files are physically gone.
+- **Mind the raw zone and backups.** Short retention on raw PII, and a documented process for backups and exports.
+- **Keep a deletion log** (without the PII) as proof, and make pipelines re-apply deletions if old data is ever reprocessed.
+
+## Multi-account data platforms
+
+Bigger organisations split the platform across AWS accounts:
+
+- **Producer accounts** per domain own ingestion and their data.
+- A **central governance account** holds the catalog and Lake Formation administration, or brokers sharing.
+- **Consumer accounts** (analytics, data science) query shared data with their own compute and their own bill.
+
+Sharing uses Lake Formation cross-account grants and Redshift data sharing, with **SCPs** setting guardrails (no public buckets, encryption required, approved regions). Cost and blast radius stay per account.
+
+## Cost levers
+
+<Diagram
+  caption="Where data platform money usually goes, and the first lever for each."
+  chart={`flowchart TB
+    COST["Data platform bill"] --> S3C["S3<br/>lifecycle to IA / Glacier · expire raw & temp<br/>compact small files · Intelligent-Tiering"]
+    COST --> ATH["Athena<br/>Parquet · partitions · fewer columns<br/>workgroup scan limits · pre-aggregate"]
+    COST --> GL["Glue / EMR<br/>right-size workers · Flex · auto scaling<br/>EMR Serverless or Spot for big jobs"]
+    COST --> RS["Redshift<br/>Serverless for spiky use · max RPU<br/>reserved nodes for steady · pause dev"]
+    COST --> STR["Streaming<br/>on-demand vs provisioned shards<br/>Firehose buffering · retention length"]
+    COST --> NET["Network<br/>VPC endpoints instead of NAT<br/>avoid cross-region / cross-AZ copies"]`}
+/>
+
+Habits that keep the bill honest:
+
+- **Tag everything** (team, pipeline, environment) and review cost per pipeline monthly.
+- **Budgets and Cost Anomaly Detection** per account.
+- Know the **unit cost**: cost per dashboard refresh, per TB processed, per pipeline run. It tells you whether growth is efficient.
+- Delete what nobody uses: tables with no reads in 90 days (from CloudTrail or query history), dev clusters, old snapshots, sandbox data.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Raw PII readable by every analyst "because it's the lake".
+- Unsalted hashes of emails or phone numbers, which can be reversed by hashing candidate values.
+- Deleting a customer's rows but never expiring Iceberg snapshots, so the data is still on S3.
+- Glue and EMR traffic to S3 going through a NAT gateway, paying per GB processed.
+- Provisioned Redshift and dev environments running all weekend with nobody using them.
+- No tags, so nobody can say which pipeline costs what.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you handle personal data in a data lake, including deletion requests?">
+
+I'd start by classifying it: Macie scans S3 and Glue's sensitive data detection runs in ETL, and PII columns get an LF-tag. Raw data with PII sits in its own bucket with its own KMS key, very few roles, and short retention. When building clean tables, direct identifiers are replaced with tokens or keyed hashes, so most curated tables only carry a pseudonymous customer key that's still joinable. Teams that really need PII get it through Lake Formation column grants or Redshift dynamic masking, and CloudTrail and Redshift audit logs record every access. For deletion, the design does most of the work: since PII lives in a few identity tables, a deletion request removes the person's rows there and their token mapping, which leaves everything else anonymous. Tables that hold PII are Iceberg, so I run a DELETE and then expire snapshots and remove orphan files so the old files are physically gone, within the legal deadline, and log the request without the personal data as evidence.
+
+<Fragment slot="deeper">
+
+- **Hash or tokenise?** Keyed hash when nobody needs to re-identify; tokenisation with a vault when some teams must.
+- **Why does Iceberg complicate deletion?** Old snapshots still reference the files until expired.
+- **What's crypto-shredding?** Encrypting each person's data with their own key, and deleting the key to erase them everywhere.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["PII", "Personally identifiable information: data that identifies a person directly or indirectly."],
+  ["Amazon Macie", "Service that discovers and classifies sensitive data in S3."],
+  ["Tokenisation", "Replacing a value with a token whose mapping is stored securely and reversible."],
+  ["Dynamic data masking", "Redshift policies that mask column values per role at query time."],
+  ["Crypto-shredding", "Erasing data by deleting the encryption key that protects it."],
+  ["Right to erasure", "A person's legal right (GDPR) to have their personal data deleted."],
+  ["Cost Anomaly Detection", "AWS service that flags unusual spend patterns."],
+]} />

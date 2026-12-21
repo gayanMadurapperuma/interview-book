@@ -1,0 +1,170 @@
+---
+title: Data modelling for analytics
+part: Foundations
+order: 2
+level: core
+summary: Facts and dimensions, star and snowflake schemas, grain, slowly changing dimensions, wide denormalised tables, and the raw-to-mart layers that keep metrics consistent.
+---
+
+An application database is modelled to make **writes** safe: normalised tables, no duplication, foreign keys. An analytics model is designed to make **questions** easy and fast: a few big tables of events, surrounded by descriptive tables you can filter and group by. The classic approach is **dimensional modelling** (Ralph Kimball's star schema), and it's still how most warehouses are organised.
+
+<Analogy>
+  A till receipt. Each line on the receipt is a **fact**: this product, this quantity, this price, at this moment. Everything you might want to group the receipts by later — which shop, which customer, which product category, which day of the week — lives in **dimensions**: separate lookup cards the receipt points to. To ask "sales of dairy in northern shops on weekends", you pile up the receipts and look up their cards.
+</Analogy>
+
+## Why it matters
+
+"Design the schema for an analytics dashboard", "what's a fact table?" and "how do you track a customer who changes address?" are standard data-modelling questions. They test whether you can turn business questions into tables that stay correct as data changes.
+
+## Facts and dimensions
+
+- **Fact table** — one row per business event or measurement: an order line, a page view, a payment. Holds **measures** (numbers you add up: quantity, amount) and **foreign keys** to dimensions. Usually long and narrow, and only ever appended.
+- **Dimension table** — the context: customer, product, store, date. Holds **attributes** you filter and group by (country, category, brand). Usually short and wide.
+- **Grain** — what exactly one fact row means. "One row per order line" is a grain; "one row per order per day" is another. Decide the grain first; mixing grains in one table is how numbers get double-counted.
+
+## The star schema
+
+<Diagram
+  caption="A star schema: one fact table in the middle, dimension tables around it. Every analytics question is a join from the fact to a few dimensions, then a GROUP BY."
+  chart={`flowchart LR
+    DC["dim_customer<br/>customer_key · name · country · segment"] --- F["fact_order_line<br/>date_key · customer_key · product_key · store_key<br/>quantity · amount · discount"]
+    DP["dim_product<br/>product_key · name · category · brand"] --- F
+    F --- DD["dim_date<br/>date_key · date · week · month · is_weekend"]
+    F --- DS["dim_store<br/>store_key · city · region"]`}
+  steps={[
+    { nodes: ["F"], text: "The **fact table** has one row per order line: the grain. It stores keys and numbers only." },
+    { nodes: ["F", "DC"], text: "Each fact points to a **customer** row. Country and segment live here, not repeated on every fact." },
+    { nodes: ["F", "DP"], text: "Each fact points to a **product**. Category and brand are attributes to group by." },
+    { nodes: ["F", "DD"], text: "A **date dimension** pre-computes week, month, quarter, holidays and weekends, so queries don't do date maths." },
+    { nodes: ["F", "DS"], text: "A **store** dimension gives geography. Any question is now: join facts to the dimensions you need, filter, group, sum." },
+  ]}
+/>
+
+```sql
+-- Revenue from dairy products in the north, by week, last quarter
+SELECT d.week_start, SUM(f.amount) AS revenue
+FROM fact_order_line f
+JOIN dim_product p ON p.product_key = f.product_key
+JOIN dim_store   s ON s.store_key   = f.store_key
+JOIN dim_date    d ON d.date_key    = f.date_key
+WHERE p.category = 'Dairy'
+  AND s.region   = 'North'
+  AND d.date >= DATE '2026-07-01' AND d.date < DATE '2026-10-01'
+GROUP BY d.week_start
+ORDER BY d.week_start;
+```
+
+**Snowflake schema** — the same idea, but dimensions are themselves normalised (product → category → department tables). It saves a little space and costs extra joins. In columnar warehouses, where repeated values compress to almost nothing, the plain star is usually the better choice.
+
+## Surrogate keys
+
+Dimensions use their own **surrogate key** (`customer_key`, an integer or hash) rather than the application's ID. That lets the warehouse keep several versions of the same customer (see below), combine customers from two source systems, and survive the source changing its IDs.
+
+## Slowly changing dimensions (SCD)
+
+A customer moves from Lisbon to Berlin. Should last year's orders count towards Lisbon or Berlin? That's the **slowly changing dimension** problem.
+
+| Type | What happens on change | History | Use when |
+|---|---|---|---|
+| **Type 0** | nothing; the original value stays | original only | values that should never change (signup date) |
+| **Type 1** | overwrite the row | lost | corrections, or history doesn't matter |
+| **Type 2** | close the old row, insert a new row with a new surrogate key | full | you must report "as it was at the time" |
+| **Type 3** | keep a `previous_value` column | one step | rarely; a single prior value is enough |
+
+```sql
+-- SCD type 2: the customer dimension keeps every version
+-- customer_key | customer_id | city   | valid_from | valid_to   | is_current
+-- 1001         | C-77        | Lisbon | 2024-03-01 | 2026-05-14 | false
+-- 1842         | C-77        | Berlin | 2026-05-14 | 9999-12-31 | true
+
+-- Facts store the customer_key that was current when the order happened,
+-- so old orders still join to Lisbon and new ones to Berlin.
+```
+
+<Diagram
+  sequence
+  caption="Applying an SCD type 2 change during a nightly load."
+  chart={`sequenceDiagram
+    participant Src as Source (customers)
+    participant Job as Nightly job
+    participant Dim as dim_customer
+    participant Fact as fact_order_line
+    Src->>Job: C-77 city changed to Berlin
+    Job->>Dim: find current row for C-77
+    Dim-->>Job: key 1001, Lisbon, is_current
+    Job->>Dim: UPDATE 1001 set valid_to, is_current false
+    Job->>Dim: INSERT key 1842, Berlin, is_current true
+    Job->>Fact: new orders for C-77 use key 1842`}
+  notes={[
+    "The change arrives from the source, usually through CDC or a daily snapshot compared with yesterday's.",
+    "The job looks up the customer's **current** dimension row by the business key `customer_id`.",
+    "It compares tracked attributes. The city differs, so this is a type 2 change.",
+    "The old row is **closed**: `valid_to` is set and `is_current` becomes false. Its key 1001 stays, so historic facts still point to it.",
+    "A **new row** with a new surrogate key is inserted with the new city and an open-ended `valid_to`.",
+    "Facts loaded from now on look up the current key. Old orders report as Lisbon, new ones as Berlin.",
+  ]}
+/>
+
+On a lake, SCD type 2 is done with `MERGE` on an Iceberg table; in Redshift, with `MERGE` or a staging table plus `UPDATE` and `INSERT` in one transaction.
+
+## Wide tables and the "one big table"
+
+Columnar engines are good at scanning wide tables and bad at very large joins across nodes. So many teams also publish **denormalised wide tables** (sometimes called "one big table"): facts with the most-used dimension attributes copied onto each row. Analysts and dashboards get simple, fast queries; the star schema stays underneath as the source of truth. The cost is storage (small, because columns compress) and rebuilding the wide table when a dimension changes.
+
+## Layers: raw, staging, marts
+
+<Diagram
+  caption="Medallion-style layers. Each layer is rebuilt from the one before it, so bugs are fixed by rerunning, not by patching data by hand."
+  chart={`flowchart LR
+    R["raw / bronze<br/>exactly as received"] --> S["staging / silver<br/>typed, deduplicated, cleaned"]
+    S --> M["marts / gold<br/>facts, dimensions, wide tables, metrics"]
+    M --> BI["dashboards · reports · ML features"]`}
+/>
+
+- **Raw** — append-only copies of the source, never edited. Lets you rebuild everything.
+- **Staging** — one cleaned table per source table: types cast, duplicates removed, column names standardised.
+- **Marts** — business models: facts, dimensions and metric tables per domain (sales, marketing, finance).
+
+Tools like **dbt** manage these layers as versioned SQL with tests and lineage; it runs against Redshift and Athena alike.
+
+<Callout type="tip" title="Define metrics once">
+  "Revenue" should be computed in exactly one place (a mart table or a semantic layer) and reused by every dashboard. Two teams writing their own `SUM(amount) WHERE status <> 'refunded'` is how leadership ends up with two revenue numbers.
+</Callout>
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Not stating the grain, then joining a per-order table to a per-order-line table and double-counting.
+- Using the application's IDs as dimension keys, so there is no way to keep history.
+- Overwriting dimensions (type 1) when finance needs reports "as they were at the time".
+- Copying the OLTP schema into the warehouse unchanged and expecting fast analytics.
+- Putting business logic in each dashboard instead of in shared, tested tables.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a schema in the warehouse for analysing e-commerce orders.">
+
+I'd start by agreeing the grain: one row per order line, because people ask about products as well as orders. That's the fact table, with measures like quantity, amount and discount, and surrogate keys to dimensions: customer, product, store or channel, and a date dimension with week, month and holiday flags precomputed. Customer gets slowly changing dimension type 2 for attributes like country and segment, so revenue is reported where the customer was at the time; product names I'd overwrite as type 1. The pipeline has layers: raw copies from CDC, staging tables that are typed and deduplicated, then the star schema in a marts layer, plus a wide denormalised table for the main dashboard because columnar engines scan wide tables cheaply. Metrics like net revenue are defined once in that layer, tested, and reused everywhere.
+
+<Fragment slot="deeper">
+
+- **Star or snowflake?** Star, in a columnar warehouse: fewer joins and repeated values compress well.
+- **How do late-arriving facts find the right SCD row?** Join on the business key where the event time falls between `valid_from` and `valid_to`.
+- **Where do order-level values like shipping go in a line-level fact?** A separate order-grain fact, or allocate them across lines, never repeat them per line.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Fact table", "One row per business event, holding measures and keys to dimensions."],
+  ["Dimension table", "Descriptive context (customer, product, date) to filter and group facts by."],
+  ["Grain", "The precise meaning of one row in a fact table."],
+  ["Star schema", "A fact table joined directly to denormalised dimension tables."],
+  ["Snowflake schema", "A star schema whose dimensions are normalised into further tables."],
+  ["Surrogate key", "A warehouse-generated key for a dimension row, independent of source IDs."],
+  ["SCD type 2", "Keeping history by closing the old dimension row and inserting a new version."],
+  ["Medallion layers", "Raw (bronze), cleaned (silver) and business-ready (gold) layers of data."],
+]} />

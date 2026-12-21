@@ -1,0 +1,188 @@
+---
+title: Redshift architecture
+part: Warehouse & query
+order: 11
+level: core
+summary: The leader node, compute nodes and slices, columnar storage with zone maps, RA3 managed storage, Redshift Serverless and RPUs, loading with COPY and streaming ingestion, Spectrum, data sharing, and querying from Node with the Data API.
+---
+
+**Amazon Redshift** is AWS's data warehouse: a **massively parallel processing (MPP)**, **columnar** SQL database built for analytical queries over billions of rows. It speaks a PostgreSQL-flavoured SQL dialect, but underneath it's a very different machine: data is spread across many nodes, each query is compiled and run in parallel on all of them, and storage is organised by column in compressed blocks.
+
+<Analogy>
+  A newsroom on deadline. The **editor** (leader node) takes a question, breaks it into assignments and hands one to every **reporter** (compute node slice). Each reporter only searches the archive boxes on their own desk (their slice of the data), so the work happens all at once. The editor then stitches their answers into one story. The trick is putting related boxes on the same desk in advance, so reporters rarely have to walk across the room to borrow each other's.
+</Analogy>
+
+## Why it matters
+
+"How does Redshift differ from Postgres?", "Serverless or provisioned?" and "how do you load data into it?" are warehouse basics. Knowing the architecture is what lets you explain the performance tuning in [the next chapter](/de/redshift-performance/).
+
+## Leader, compute nodes and slices
+
+<Diagram
+  caption="Redshift's MPP layout. The leader plans and coordinates; every slice scans its share of each table in parallel."
+  chart={`flowchart TB
+    CL["Clients<br/>BI · SQL · Data API · JDBC"] --> LN["Leader node<br/>parse · plan · compile · coordinate"]
+    LN --> CN1["Compute node 1"]
+    LN --> CN2["Compute node 2"]
+    CN1 --> S1["slice 0"]
+    CN1 --> S2["slice 1"]
+    CN2 --> S3["slice 2"]
+    CN2 --> S4["slice 3"]
+    S1 --> RMS["Redshift managed storage (S3-backed)<br/>columnar blocks · zone maps"]
+    S2 --> RMS
+    S3 --> RMS
+    S4 --> RMS`}
+  steps={[
+    { nodes: ["CL", "LN"], text: "Clients connect to the **leader node**. It parses the SQL, builds a plan, and compiles it into code for the compute nodes." },
+    { nodes: ["LN", "CN1", "CN2"], text: "The plan is sent to every **compute node**. The leader only finishes off the work: final aggregation, sorting, returning rows." },
+    { nodes: ["S1", "S2", "S3", "S4"], text: "Each node is divided into **slices**. Every table's rows are distributed across slices, and each slice scans only its own share." },
+    { nodes: ["RMS"], text: "On RA3 and Serverless, data lives in **managed storage** backed by S3, with hot blocks cached on local SSD. Storage scales separately from compute." },
+  ]}
+/>
+
+When a query joins two tables whose matching rows live on different slices, Redshift must move rows between nodes (**redistribution** or **broadcast**). Choosing **distribution keys** so joined rows sit together is the single biggest design lever; it's covered in [Redshift performance](/de/redshift-performance/).
+
+## Columnar storage and zone maps
+
+- Each column is stored separately in **1 MB blocks**, compressed with an **encoding** chosen per column (AZ64, ZSTD, LZO, dictionary-like encodings). `ENCODE AUTO` is the default.
+- Every block has a **zone map**: the min and max value it contains. A filter on `created_at` skips every block whose range doesn't overlap — the same idea as Parquet statistics.
+- Zone maps work best when the table is **sorted** by the filtered column: the **sort key**.
+- **Primary keys, foreign keys and unique constraints are not enforced.** They're hints for the planner. Deduplication is your pipeline's job.
+
+## Deployment options
+
+| | Redshift Serverless | Provisioned RA3 |
+|---|---|---|
+| Unit | workgroup with **RPUs** (base capacity from 8, default 128) | cluster of RA3 nodes (`ra3.large` … `ra3.16xlarge`) |
+| Scaling | automatic, up to a max RPU limit you set | resize, plus **concurrency scaling** for bursts |
+| Billing | per RPU-second while queries run | per node-hour (Reserved Instances for discounts) |
+| Idle cost | none for compute (storage is billed) | full, unless you pause |
+| Best for | spiky or unpredictable use, new projects, dev/test | steady, heavy, predictable 24/7 workloads |
+
+Both use **managed storage** billed per GB-month, separately from compute. Older DC2 nodes keep data on local SSD and are being phased out in favour of RA3.
+
+## Getting data in
+
+| Method | How | Use for |
+|---|---|---|
+| **`COPY`** | parallel load from S3 (Parquet, CSV, JSON, Avro), every slice reads files at once | batch loads, the workhorse |
+| **Auto-copy** | `COPY JOB` watches an S3 prefix and loads new files automatically | continuous file drops |
+| **Zero-ETL** | managed replication from Aurora, RDS, DynamoDB | operational tables, seconds of latency |
+| **Streaming ingestion** | a materialized view reads directly from Kinesis or MSK | sub-minute event data |
+| **Spectrum** | external tables over S3 via the Glue Catalog, queried in place | large or cold lake data you don't want to load |
+| Single `INSERT`s | row by row | never for bulk; very slow |
+
+```sql
+-- Bulk load from S3: one COPY, many files, all slices in parallel
+COPY staging.orders
+FROM 's3://acme-lake-curated-eu-west-1/exports/orders/dt=2026-12-19/'
+IAM_ROLE 'arn:aws:iam::123456789012:role/redshift-loader'
+FORMAT AS PARQUET;
+
+-- Upsert from staging into the target in one statement
+MERGE INTO sales.orders
+USING staging.orders s ON sales.orders.order_id = s.order_id
+WHEN MATCHED THEN UPDATE SET status = s.status, total = s.total, updated_at = s.updated_at
+WHEN NOT MATCHED THEN INSERT VALUES (s.order_id, s.customer_id, s.status, s.total, s.created_at, s.updated_at);
+
+-- Streaming ingestion: events from Kinesis available to SQL within seconds
+CREATE EXTERNAL SCHEMA kds FROM KINESIS IAM_ROLE 'arn:aws:iam::123456789012:role/redshift-streaming';
+CREATE MATERIALIZED VIEW live_events AUTO REFRESH YES AS
+SELECT approximate_arrival_timestamp, JSON_PARSE(kinesis_data) AS payload
+FROM kds."clickstream";
+```
+
+For `COPY` from CSV or JSON, split input into multiple files — ideally a multiple of the number of slices — of roughly equal size, so every slice has work.
+
+## Redshift Spectrum and the lakehouse
+
+**Spectrum** lets Redshift query tables in S3 through the Glue Catalog (including Iceberg) without loading them, and join them with local tables. A fleet of Spectrum workers does the scanning and filtering, billed per TB scanned like Athena on provisioned clusters. A common pattern: keep the last 13 months of hot data in Redshift, older history in the lake, and a view that unions both.
+
+`UNLOAD` goes the other way: write query results to S3 as Parquet, for sharing or archiving.
+
+## Data sharing
+
+**Data sharing** lets one Redshift warehouse (producer) give others (consumers) live, read-only access to its tables **without copying**, across workgroups, accounts and regions. Consumers use their own compute, so a heavy finance workload never slows the producer's ETL. This is how teams split ETL and BI onto separate Serverless workgroups, and how data products are shared in a data mesh.
+
+## Querying from Node: the Data API
+
+The **Redshift Data API** runs SQL over HTTPS with IAM authentication: no drivers, no connection pools, no VPC networking for Lambda. Statements are asynchronous.
+
+```ts
+import {
+  RedshiftDataClient, ExecuteStatementCommand, DescribeStatementCommand, GetStatementResultCommand,
+} from '@aws-sdk/client-redshift-data';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const rs = new RedshiftDataClient({});
+
+export async function revenueByDay(from: string) {
+  const { Id } = await rs.send(new ExecuteStatementCommand({
+    WorkgroupName: 'analytics',          // Serverless; use ClusterIdentifier for provisioned
+    Database: 'dev',
+    Sql: 'SELECT order_date, SUM(total) AS revenue FROM sales.orders WHERE order_date >= :from GROUP BY 1 ORDER BY 1',
+    Parameters: [{ name: 'from', value: from }],
+  }));
+
+  for (;;) {
+    const d = await rs.send(new DescribeStatementCommand({ Id }));
+    if (d.Status === 'FINISHED') break;
+    if (d.Status === 'FAILED' || d.Status === 'ABORTED') throw new Error(d.Error ?? d.Status);
+    await sleep(250);
+  }
+
+  const res = await rs.send(new GetStatementResultCommand({ Id }));
+  return (res.Records ?? []).map(([day, revenue]) => ({
+    day: day.stringValue, revenue: Number(revenue.stringValue ?? revenue.doubleValue),
+  }));
+}
+```
+
+For a BI tool or a long-lived service with many small queries, a normal Postgres-compatible driver over JDBC/ODBC (or `pg`) with a small pool is also fine.
+
+## Redshift versus the alternatives
+
+| | Redshift | Snowflake | BigQuery |
+|---|---|---|---|
+| Compute model | Serverless RPUs or provisioned nodes | virtual warehouses per workload | serverless slots, on-demand per TB or reserved |
+| Storage | managed, S3-backed | managed, cloud object storage | managed |
+| Lake integration | Spectrum, Iceberg, Glue Catalog | external and Iceberg tables | BigLake, Iceberg |
+| Strength | deep AWS integration, zero-ETL, Data API | workload isolation, simplicity, cross-cloud | no infrastructure at all |
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Treating Redshift like Postgres: lots of single-row `INSERT`s and `UPDATE`s, or OLTP-style lookups.
+- Expecting primary keys to prevent duplicates.
+- Loading one giant file with `COPY`, so one slice does all the work.
+- Provisioned clusters running 24/7 for a workload used two hours a day, where Serverless would cost far less.
+- Running ETL and dashboards on the same compute without workload isolation or data sharing.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does Redshift work, and how is it different from running analytics on Postgres?">
+
+Redshift is a massively parallel, columnar warehouse. A leader node parses and plans each query and compiles it for the compute nodes; each compute node is split into slices, and every table is distributed across those slices, so a scan runs on all of them at once. Data is stored by column in compressed 1 MB blocks with zone maps holding each block's min and max, so filters skip most blocks, especially when the table is sorted by the filtered column. On RA3 and Serverless, storage is managed and S3-backed, so compute and storage scale independently. Postgres reads whole rows on one machine, which is right for transactions but slow for scanning billions of rows. Redshift doesn't enforce keys and is bad at single-row writes, so data comes in with parallel COPY from S3, zero-ETL from Aurora, or streaming ingestion from Kinesis, and merges happen in batches. I'd pick Serverless for spiky or new workloads and provisioned RA3 for heavy, steady ones, and use data sharing to keep ETL and BI on separate compute.
+
+<Fragment slot="deeper">
+
+- **What is a slice?** A share of a compute node's CPU, memory and storage that processes its portion of each table.
+- **Spectrum or load the data?** Spectrum for large, cold or rarely queried data; load hot, frequently joined data.
+- **How does Lambda query Redshift?** The Data API over HTTPS with IAM, avoiding connections and VPC setup.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["MPP", "Massively parallel processing: one query executed across many nodes at once."],
+  ["Leader node", "Plans queries, coordinates compute nodes and returns results."],
+  ["Slice", "A partition of a compute node that holds and processes part of each table."],
+  ["Zone map", "Min and max values per storage block, used to skip blocks."],
+  ["RA3", "Redshift node type with managed, S3-backed storage separate from compute."],
+  ["RPU", "Redshift processing unit: the capacity unit of Redshift Serverless."],
+  ["Spectrum", "Querying S3 data from Redshift through external tables."],
+  ["Data sharing", "Live, read-only access to one warehouse's data from another, without copying."],
+]} />

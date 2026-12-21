@@ -1,0 +1,221 @@
+---
+title: "Case study: clickstream analytics end to end"
+part: Case studies
+order: 17
+level: advanced
+summary: Designing a product analytics pipeline from a Node collector to QuickSight — requirements and sizing, event schema, Kinesis and Firehose ingestion, Iceberg tables and sessionisation, Athena and SPICE serving, a real-time path, cost estimate and failure modes.
+---
+
+This chapter puts the volume together the way a system design interview would: **"Design product analytics for our web and mobile apps: we want daily active users, funnels, retention and a live view of traffic."** We'll go from requirements to a working AWS design, with the reasoning for each choice and what breaks first.
+
+<Analogy>
+  A shop counting its customers. A clicker at the door (the **collector**) counts everyone as they come in and notes which aisles they visit. Every few minutes the tallies go into a box (**Firehose** to S3). Each night the manager sorts the day's tallies into neat ledgers by visit (**sessionisation**) and draws the weekly charts (**aggregates** and **dashboards**). There's also a little screen at the till showing how many people are in the shop right now: the **real-time path**.
+</Analogy>
+
+## Requirements
+
+**Functional**
+
+- Collect page views, clicks and custom events from web and mobile.
+- Dashboards: DAU/WAU/MAU, top pages, conversion funnels, cohort retention, by country, device and app version.
+- Ad-hoc SQL for analysts on raw and modelled data.
+- A live view: active users and events per minute over the last hour.
+
+**Non-functional**
+
+- 50 million events a day, peaking at 3,000 events per second; about 1 KB each.
+- Daily dashboards ready by 07:00 UTC; live view under one minute behind.
+- Keep two years of history queryable; raw for 90 days.
+- No user identifiers visible to analysts beyond a pseudonymous ID; deletion requests honoured within 30 days.
+
+**Rough sizing**
+
+- 50 M × 1 KB ≈ **50 GB/day raw JSON** ≈ 18 TB/year.
+- As Parquet with ZSTD, roughly 8–10× smaller: **~5–6 GB/day**, ~2 TB/year.
+- Peak write 3,000 × 1 KB ≈ **3 MB/s**.
+
+## Architecture
+
+<Diagram
+  wide
+  caption="The clickstream platform. The batch path builds the lake and daily dashboards; the real-time path feeds the live view from the same stream."
+  chart={`architecture-beta
+    group platform(cloud)[Clickstream platform]
+    service collector(aws:ecs)[Node collector] in platform
+    service stream(aws:kinesis)[Kinesis stream] in platform
+    service hose(aws:kinesis)[Data Firehose] in platform
+    service lake(aws:s3)[S3 Iceberg tables] in platform
+    service sfn(aws:step-functions)[Daily pipeline] in platform
+    service athena(aws:athena)[Athena] in platform
+    service qs(aws:quicksight)[QuickSight] in platform
+    junction j1 in platform
+    junction j2 in platform
+    service flink(aws:kinesis)[Managed Flink] in platform
+    service ddb(aws:dynamodb)[Live metrics] in platform
+
+    collector:R --> L:stream
+    stream:R -- L:j1
+    j1:R --> L:hose
+    hose:R --> L:lake
+    lake:R --> L:sfn
+    sfn:R --> L:athena
+    athena:R --> L:qs
+    j1:B -- T:j2
+    j2:R --> L:flink
+    flink:R --> L:ddb`}
+/>
+
+## 1. Collection
+
+A small **Node collector** service (ECS Fargate behind an ALB, or API Gateway + Lambda at lower volume) receives batches of events from the SDKs.
+
+- **Validate** against the event schema; reject malformed events with a 400 so client bugs surface.
+- **Enrich** on the server: receive time, geo from IP (then drop the IP), user agent parsing.
+- **Pseudonymise**: replace the app's user ID with a keyed HMAC so analysts never see the real ID.
+- **Batch** into Kinesis with `PutRecords`, partition key = anonymous or user ID, retrying only failed records.
+- Clients batch and retry too, and every event carries a client-generated **`event_id`** (UUID) for deduplication.
+
+```json
+{
+  "event_id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
+  "event_name": "add_to_cart",
+  "schema_version": 3,
+  "user_key": "hmac:7f3a…",
+  "anonymous_id": "a-91c2…",
+  "session_hint": "s-5521…",
+  "client_ts": "2026-12-20T09:14:03.120Z",
+  "server_ts": "2026-12-20T09:14:04.002Z",
+  "platform": "web", "app_version": "5.12.0",
+  "country": "PT", "device": "mobile",
+  "page": "/product/sku-123",
+  "properties": { "sku": "sku-123", "price": 19.9, "currency": "EUR" }
+}
+```
+
+Event names and property schemas live in a **tracking plan** in Git, and the collector validates against it — a data contract with the app teams.
+
+## 2. Ingestion
+
+- **Kinesis Data Streams**, on-demand mode (3 MB/s peak is small, but traffic is spiky around launches), **7-day retention** so consumers can recover from a weekend outage.
+- **Data Firehose** reads the stream, converts JSON to **Parquet** using the Glue table schema, partitions by event date, and buffers to 128 MB or 5 minutes. Delivery to an **Iceberg table** (`raw.events`) keeps files and commits managed; failed conversions go to an error prefix with an alarm.
+- A copy of the original JSON goes to a raw bucket with a 90-day lifecycle, for reprocessing.
+
+## 3. Modelling in the lake
+
+A daily **Step Functions** pipeline, triggered at 02:00 UTC (a few hours of allowance for late mobile events), runs these steps as Athena SQL on Iceberg tables:
+
+1. **Deduplicate** into `clean.events` with `MERGE` on `event_id` for the last 3 days (late events and retries).
+2. **Sessionise**: assign session IDs — a new session after 30 minutes of inactivity per user.
+3. **Build marts**: `fact_sessions`, `fact_events` (wide, with common properties as columns), `dim_user` (first seen, acquisition channel), daily aggregates (`agg_daily_active`, `agg_funnel_daily`, `agg_retention_cohort`).
+4. **Run quality checks** (Glue Data Quality): volume against the same weekday, null rates, duplicate rate, freshness.
+5. **Refresh SPICE** via the QuickSight API only if checks pass.
+
+```sql
+-- Sessionisation: a new session starts after 30 minutes without events
+WITH ordered AS (
+  SELECT user_key, event_id, event_ts,
+         LAG(event_ts) OVER (PARTITION BY user_key ORDER BY event_ts) AS prev_ts
+  FROM clean.events
+  WHERE event_date = DATE '2026-12-19'
+),
+flagged AS (
+  SELECT *, CASE WHEN prev_ts IS NULL
+                   OR event_ts > prev_ts + INTERVAL '30' MINUTE THEN 1 ELSE 0 END AS is_new
+  FROM ordered
+)
+SELECT user_key, event_id, event_ts,
+       user_key || '-' || CAST(SUM(is_new) OVER (PARTITION BY user_key ORDER BY event_ts
+                                ROWS UNBOUNDED PRECEDING) AS varchar) AS session_id
+FROM flagged;
+```
+
+Sessions crossing midnight are handled by reading the previous day's last hour as well — the kind of detail interviewers like you to raise.
+
+```sql
+-- Funnel: of users who viewed a product, how many then added to cart, then purchased (same day)
+SELECT event_date,
+       count_if(v_ts IS NOT NULL)            AS viewed,
+       count_if(c_ts > v_ts)                 AS carted,      -- cart after the first view
+       count_if(c_ts > v_ts AND p_ts > c_ts) AS purchased    -- purchase after that cart
+FROM (
+  SELECT event_date, user_key,
+         MIN(CASE WHEN event_name = 'product_view' THEN event_ts END) AS v_ts,
+         MIN(CASE WHEN event_name = 'add_to_cart'  THEN event_ts END) AS c_ts,
+         MAX(CASE WHEN event_name = 'purchase'     THEN event_ts END) AS p_ts
+  FROM curated.fact_events
+  WHERE event_date >= DATE '2026-12-01'
+  GROUP BY event_date, user_key
+) u
+GROUP BY event_date;
+```
+
+## 4. Serving
+
+- **Dashboards** in QuickSight on **SPICE** datasets over the daily aggregate tables — small, fast, no S3 scan per viewer. Incremental refresh of the last 3 days.
+- **Ad-hoc SQL** for analysts in Athena, in their own workgroup with a 1 TB per-query limit; Lake Formation gives them `curated` and `clean` but not the raw bucket.
+- If concurrency or query complexity grows a lot, load the marts into **Redshift Serverless** and point QuickSight there — the model doesn't change.
+
+## 5. The real-time path
+
+A **Managed Service for Apache Flink** application reads the same stream with enhanced fan-out: deduplicate by `event_id` (keyed state with a 1-hour TTL), count events and distinct active users per minute in tumbling event-time windows with a 30-second watermark, and write results to **DynamoDB**. A small API reads the last 60 minutes for the live view. The real-time numbers are explicitly "approximate"; daily dashboards come from the lake.
+
+## 6. Deletion and privacy
+
+Analysts only ever see `user_key`, a keyed HMAC of the real ID. A deletion request adds the user to a deletion table, and a weekly job:
+
+- runs Iceberg `DELETE` for that `user_key` on every table that has it, including the raw copy;
+- expires snapshots older than 7 days and removes orphan files, so the old files are physically gone;
+- logs the request (without personal data) as evidence.
+
+A weekly job plus 7 days of snapshots stays well inside the 30-day deadline.
+
+## Cost estimate (order of magnitude)
+
+| Component | Assumption | Monthly |
+|---|---|---|
+| Kinesis on-demand | ~1.5 TB in, one standard consumer, one enhanced fan-out | low hundreds of USD |
+| Data Firehose | ~1.5 TB, Parquet conversion | low hundreds |
+| S3 | ~2 TB Parquet/year growing, 4.5 TB raw rolling | tens to low hundreds |
+| Athena pipeline + analysts | a few TB scanned per month on Parquet | tens to low hundreds |
+| Managed Flink | 2–4 KPUs running 24/7 | a few hundred |
+| QuickSight | authors + readers, SPICE GBs | depends on users |
+| Collector | 2–4 Fargate tasks | ~100 |
+
+The point in an interview isn't exact numbers; it's showing which parts scale with **data volume** (Kinesis, Firehose, S3), which with **queries** (Athena, QuickSight), and which are **always on** (Flink, collector). Then name the levers: provisioned shards once traffic is steady, Firehose buffering, pre-aggregated tables, SPICE.
+
+## What breaks first
+
+| Failure | Detection | Response |
+|---|---|---|
+| A mobile release sends malformed events | collector 4xx rate, Firehose error prefix | reject at collector, alert app team, fix by schema version |
+| Duplicate events after client retries | duplicate-rate check | dedup `MERGE` on `event_id` (already there) |
+| Daily pipeline late or failed | freshness alarm at 06:30 | SPICE keeps yesterday's data; rerun the idempotent pipeline |
+| Volume drop of 40% | volume anomaly check | investigate: SDK bug, collector deploy, ad blocker change |
+| Hot partition key from a bot | Kinesis throttling on one shard | WAF/bot filtering at the collector, key suffixing |
+| Analyst runs a 30 TB query | workgroup limit cancels it | it fails cheaply |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a product analytics pipeline for 50 million events a day with daily dashboards and a live view.">
+
+Clients batch events with a unique event ID to a small Node collector that validates them against a tracking plan, enriches them on the server and pseudonymises the user ID, then writes to a Kinesis stream keyed by user, with seven days' retention. Data Firehose lands the stream in S3 as Parquet in an Iceberg table, partitioned by event date with large buffered files, and keeps a 90-day raw copy for reprocessing. Every night a Step Functions pipeline runs Athena SQL: deduplicate on event ID across the last three days to catch late events, sessionise with a 30-minute gap, build session and event facts plus daily active users, funnel and retention aggregates, run quality checks, and only then refresh the QuickSight SPICE datasets, so dashboards are fast and never half-loaded. Analysts query the curated tables in Athena with per-workgroup limits under Lake Formation. For the live view, a Flink application reads the same stream, counts per minute by event time and writes to DynamoDB. At roughly 50 GB a day this costs a few thousand dollars a month at most, and the main levers are file layout, pre-aggregation and SPICE.
+
+<Fragment slot="deeper">
+
+- **Why not Redshift from day one?** Volume and concurrency don't need it yet; Athena plus SPICE is cheaper. The marts can move to Redshift later unchanged.
+- **How do you handle sessions crossing midnight?** Read the tail of the previous day when sessionising, and assign sessions to the day they started.
+- **How do you keep metrics consistent?** Define DAU, sessions and conversion once in the aggregate tables; dashboards only read those.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Collector", "The service that receives, validates and forwards client events."],
+  ["Tracking plan", "The agreed list of events and their properties, used to validate data."],
+  ["Sessionisation", "Grouping a user's events into sessions separated by inactivity gaps."],
+  ["Funnel", "The share of users completing a sequence of steps in order."],
+  ["Cohort retention", "The share of users from a starting group who return in later periods."],
+  ["DAU / MAU", "Daily and monthly active users."],
+]} />
