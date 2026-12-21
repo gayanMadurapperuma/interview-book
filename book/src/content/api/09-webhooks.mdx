@@ -1,0 +1,124 @@
+---
+title: Webhooks
+part: API operations
+order: 9
+level: core
+summary: Designing and consuming webhooks — event payload design, delivery with retries and backoff, signing and verification, idempotent receivers, ordering, replay and dead letters, subscription management, security pitfalls like SSRF, and receiving webhooks reliably in Node.js.
+---
+
+A **webhook** is an HTTP callback: when something happens in a system, it POSTs an event to a URL the subscriber registered. Stripe payment events, GitHub pushes and Shopify orders all work this way. Webhooks look simple, but reliable delivery across organisational boundaries brings the full set of distributed-systems problems: retries, duplicates, ordering and security.
+
+## Sending webhooks
+
+<Diagram
+  caption="A reliable webhook sender: events recorded transactionally, delivered by workers with retries, signed, and observable."
+  chart={`flowchart LR
+    APP["Business transaction<br/>(order paid)"] --> OB[("Outbox / events table")]
+    OB --> DQ["Delivery queue<br/>one job per subscription"]
+    DQ --> WK["Delivery workers<br/>sign, POST, timeout 10s"]
+    WK -- "2xx" --> OK["Mark delivered"]
+    WK -- "error / timeout" --> RT["Retry with exponential<br/>backoff + jitter (hours–days)"]
+    RT --> DQ
+    RT -- "attempts exhausted" --> DL["Failed: dashboard,<br/>manual replay, disable endpoint"]`}
+  steps={[
+    { nodes: ["APP", "OB"], text: "Record the event in the same transaction as the business change (transactional outbox), so an event is never lost or sent for a rolled-back change." },
+    { nodes: ["DQ", "WK"], text: "Workers deliver one job per subscribed endpoint, signing each request and enforcing short timeouts so slow receivers don't tie up workers." },
+    { nodes: ["OK", "RT"], text: "A 2xx response means delivered. Anything else retries with exponential backoff and jitter over hours or days." },
+    { nodes: ["DL"], text: "After the last attempt, mark it failed, show it in a dashboard with a replay button, and disable endpoints that keep failing (after notifying the owner)." },
+  ]}
+/>
+
+### Payload design
+
+```json
+{
+  "id": "evt_01JF3K2X9Q",
+  "type": "payment.succeeded",
+  "created": "2026-12-21T10:15:02Z",
+  "api_version": "2026-10-01",
+  "data": { "object": { "id": "pay_8812", "amount": 4999, "currency": "gbp", "status": "succeeded" } }
+}
+```
+
+- A unique **event ID** (for receiver dedup), a **type**, a timestamp and an API version.
+- Either a **full snapshot** of the object (convenient) or a **thin event** with just the ID, telling the receiver to fetch the latest state (always fresh, handles ordering naturally, avoids leaking data to stale endpoints).
+- Keep payloads backward compatible; version them like your API ([API versioning and evolution](/api/versioning-and-evolution/)).
+
+### Signing
+
+Sign every request so receivers can verify it came from you and wasn't altered or replayed:
+
+```text
+Webhook-Id: evt_01JF3K2X9Q
+Webhook-Timestamp: 1766312102
+Webhook-Signature: v1,base64(HMAC-SHA256(secret, id + "." + timestamp + "." + body))
+```
+
+Per-endpoint secrets with rotation support (two valid secrets during rotation). The Standard Webhooks specification describes this format.
+
+## Receiving webhooks
+
+```ts
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+app.post('/webhooks/payments', { config: { rawBody: true } }, async (req, reply) => {
+  const id = req.headers['webhook-id'] as string;
+  const ts = Number(req.headers['webhook-timestamp']);
+  const sig = (req.headers['webhook-signature'] as string).split(',')[1];
+
+  if (Math.abs(Date.now() / 1000 - ts) > 300) return reply.code(400).send();     // replay window
+  const expected = createHmac('sha256', SECRET).update(`${id}.${ts}.${req.rawBody}`).digest('base64');
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return reply.code(401).send();
+
+  // Store first (idempotently), acknowledge fast, process asynchronously
+  const inserted = await db.query(
+    'insert into inbound_events (id, type, payload) values ($1, $2, $3) on conflict (id) do nothing',
+    [id, req.body.type, req.body],
+  );
+  if (inserted.rowCount) await queue.send('process-inbound-event', { id });
+  return reply.code(200).send();
+});
+```
+
+Receiver rules:
+
+- **Verify the signature on the raw body** (re-serialised JSON won't match) with a constant-time comparison.
+- **Acknowledge quickly** (under a few seconds): store the event and process asynchronously, or the sender times out and retries.
+- **Deduplicate by event ID** — delivery is at-least-once ([Delivery and idempotency](/sd/delivery-idempotency/)).
+- **Don't rely on order**: events can arrive out of order; check object state or timestamps, or fetch the latest from the API.
+- **Reconcile**: periodically list recent objects from the provider's API to catch missed events.
+
+## Ordering
+
+Guaranteeing order across retries is expensive (one failing event blocks all later ones). Most providers don't guarantee it; design receivers to be order-independent: apply state transitions only forward, include versions or sequence numbers, or use thin events that trigger a fetch.
+
+## Subscription management and security
+
+- Let subscribers choose event types, manage endpoints and secrets, view delivery logs and replay events.
+- **SSRF**: subscribers choose the URL, so the sender could be tricked into calling internal addresses. Resolve the hostname and block private, loopback and link-local ranges (including cloud metadata `169.254.169.254`) at connection time; send from isolated egress infrastructure.
+- Require HTTPS; cap response sizes; don't follow redirects to internal hosts.
+- Publish static egress IPs if receivers need to allowlist.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you design a reliable webhook system?">
+
+On the sending side, events are written to an outbox in the same transaction as the business change, then a delivery worker sends one job per subscribed endpoint with a short timeout. Each request carries a unique event ID, a timestamp and an HMAC signature over the ID, timestamp and raw body, using per-endpoint secrets that can be rotated. Non-2xx responses retry with exponential backoff and jitter over hours or days, then land in a failed state with a dashboard and replay, and persistently failing endpoints get disabled after notifying the owner. Because subscribers choose URLs, I'd block private and metadata IP ranges to prevent SSRF. On the receiving side: verify the signature on the raw body with a constant-time compare and a replay window, store the event idempotently by ID, acknowledge fast and process asynchronously, never assume ordering, and reconcile periodically against the provider's API.
+
+<Fragment slot="deeper">
+
+- **Snapshot vs thin events?** Full object in the payload versus an ID that triggers a fetch of fresh state.
+- **Why verify the raw body?** Re-serialised JSON can differ byte-for-byte and fail verification.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Webhook", "An HTTP callback sent when an event occurs."],
+  ["HMAC signature", "A keyed hash proving a message's origin and integrity."],
+  ["Thin event", "An event carrying only identifiers, prompting the receiver to fetch details."],
+  ["At-least-once delivery", "Every event is delivered, possibly more than once."],
+  ["SSRF", "Server-side request forgery: tricking a server into calling internal addresses."],
+]} />

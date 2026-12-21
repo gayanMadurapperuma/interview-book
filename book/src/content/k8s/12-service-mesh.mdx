@@ -1,0 +1,106 @@
+---
+title: Service mesh
+part: Platform engineering
+order: 12
+level: advanced
+summary: What a service mesh adds to Kubernetes networking — mTLS and workload identity, traffic management (retries, timeouts, splitting), observability — data plane and control plane, sidecar versus sidecarless (ambient) designs, Istio and Linkerd, costs, and when a mesh is worth it.
+---
+
+As services multiply, every team re-implements the same networking concerns: encryption between services, retries and timeouts, traffic splitting for canaries, and request metrics. A **service mesh** moves them out of application code into the infrastructure, applied uniformly to all traffic.
+
+## What a mesh provides
+
+| Capability | Examples |
+|---|---|
+| **Security** | automatic mutual TLS between workloads, workload identities (SPIFFE), authorization policies ("only checkout may call payments") |
+| **Traffic management** | retries, timeouts, circuit breaking, weighted traffic splitting, header-based routing, fault injection |
+| **Observability** | golden metrics (requests, errors, latency) for every service pair, distributed trace spans, service graph |
+
+## Architecture
+
+<Diagram
+  caption="A sidecar mesh: proxies beside each workload carry all traffic; the control plane distributes configuration and certificates."
+  chart={`flowchart LR
+    CP["Control plane<br/>(istiod / Linkerd control plane)<br/>config, certificates, discovery"]
+    subgraph PA["Pod: checkout"]
+      A["app"] --> PXA["proxy"]
+    end
+    subgraph PB["Pod: payments"]
+      PXB["proxy"] --> B["app"]
+    end
+    PXA -- "mTLS, retries,<br/>metrics" --> PXB
+    CP -. "routes, policies,<br/>short-lived certs" .-> PXA
+    CP -. "routes, policies,<br/>short-lived certs" .-> PXB`}
+  steps={[
+    { nodes: ["A", "PXA"], text: "The app sends plain HTTP to localhost; traffic is transparently redirected to the proxy in its pod." },
+    { nodes: ["PXA", "PXB"], text: "Proxies establish mutual TLS with each other using workload certificates, apply retries, timeouts and routing rules, and emit metrics and trace spans." },
+    { nodes: ["PXB", "B"], text: "The receiving proxy verifies the caller's identity, checks authorization policy, and forwards to the app." },
+    { nodes: ["CP"], text: "The control plane watches Kubernetes, computes configuration and issues short-lived certificates to every proxy." },
+  ]}
+/>
+
+- **Data plane**: the proxies (Envoy in Istio, a Rust micro-proxy in Linkerd) that handle traffic.
+- **Control plane**: configuration, service discovery, certificate authority.
+
+### Sidecar vs sidecarless
+
+- **Sidecars** (a proxy in every pod): per-pod isolation and features, but extra CPU/memory per pod, added latency per hop, and lifecycle quirks (start-up ordering, jobs that never exit).
+- **Ambient / sidecarless** (Istio ambient mode, Cilium): a per-node proxy handles mTLS and layer-4 features; optional waypoint proxies add layer-7 features only where needed — lower overhead and simpler operations.
+
+## Example: canary traffic split and retries (Istio)
+
+```yaml
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata: { name: payments }
+spec:
+  hosts: [payments]
+  http:
+    - route:
+        - destination: { host: payments, subset: stable }
+          weight: 95
+        - destination: { host: payments, subset: canary }
+          weight: 5
+      timeout: 2s
+      retries: { attempts: 2, perTryTimeout: 500ms, retryOn: "5xx,reset,connect-failure" }
+```
+
+Mesh retries must still respect idempotency — retrying a non-idempotent POST can duplicate effects ([Resilience patterns](/sd/resilience-patterns/)).
+
+## Zero trust inside the cluster
+
+With mTLS everywhere and identity-based authorization policies, a compromised pod can't freely call other services, and network location stops implying trust — a key part of a [zero-trust](/sec/zero-trust/) architecture. NetworkPolicies (layer 3–4) and mesh policies (identity and layer 7) complement each other.
+
+## Costs and alternatives
+
+- Operational complexity: another critical system to upgrade, debug and secure.
+- Resource overhead and added latency (lower with ambient mode).
+- Alternatives: application libraries (gRPC interceptors, resilience libraries) for retries; ingress/gateway for edge concerns; Cilium with eBPF for networking, policy and observability without per-pod proxies; cloud service-to-service features (VPC Lattice).
+
+## When it's worth it
+
+Adopt a mesh when you have **many services and teams**, need **uniform mTLS and identity-based policy** (often for compliance), and want consistent traffic management and metrics without changing every codebase. For a handful of services, a good ingress, NetworkPolicies, TLS where needed, and libraries are usually simpler.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What does a service mesh give you, and when would you avoid one?">
+
+A mesh moves service-to-service networking concerns out of application code into infrastructure. Proxies beside each workload — or per node in sidecarless designs — carry all traffic, and a control plane gives them configuration and short-lived certificates. That provides automatic mutual TLS with workload identities and authorization policies like "only checkout can call payments", traffic management such as timeouts, retries, circuit breaking and weighted canary splits, and uniform request metrics and traces for every service pair. The costs are operational complexity, resource overhead and extra latency per hop, plus debugging another layer. I'd adopt one when there are many services and teams and a real need for uniform mTLS and policy, often for compliance; for a small system, an ingress, NetworkPolicies and good client libraries are simpler.
+
+<Fragment slot="deeper">
+
+- **Data plane vs control plane?** The proxies handling traffic versus the components configuring them.
+- **Danger of mesh retries?** Duplicating non-idempotent requests and amplifying load.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Service mesh", "Infrastructure that manages service-to-service traffic, security and telemetry."],
+  ["Sidecar proxy", "A proxy container deployed beside each application container."],
+  ["Ambient mesh", "A sidecarless mesh design using per-node proxies."],
+  ["Workload identity", "A cryptographic identity for a service, used for mTLS and authorization."],
+  ["Traffic splitting", "Routing percentages of traffic to different versions."],
+]} />

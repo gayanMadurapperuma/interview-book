@@ -1,0 +1,100 @@
+---
+title: Operators and custom resources
+part: Platform engineering
+order: 11
+level: advanced
+summary: Extending Kubernetes — custom resource definitions, the controller reconcile loop, the operator pattern for running stateful software like databases, writing operators with kubebuilder or other SDKs, common operators in production, and when building one is worth it.
+---
+
+Kubernetes is built from **controllers** that watch resources and drive the world towards their desired state — a Deployment controller creates ReplicaSets, which create Pods. **Custom resources** and **operators** extend that model to anything: databases, certificates, cloud resources, your own platform abstractions.
+
+## Custom resource definitions
+
+A **CRD** adds a new resource type to the Kubernetes API, with a schema:
+
+```yaml
+apiVersion: acme.io/v1
+kind: PostgresCluster
+metadata: { name: orders-db, namespace: orders }
+spec:
+  version: "17"
+  instances: 3
+  storage: { size: 200Gi, class: gp3 }
+  backups: { schedule: "0 2 * * *", retentionDays: 14 }
+status:
+  phase: Ready
+  primary: orders-db-1
+```
+
+Once the CRD exists, `kubectl get postgresclusters` works, RBAC applies, GitOps can manage it — but nothing happens until a **controller** acts on it.
+
+## The reconcile loop
+
+<Diagram
+  caption="A controller watches its resources and repeatedly reconciles actual state towards the desired spec, recording progress in status."
+  chart={`flowchart LR
+    W["Watch events<br/>(create, update, delete,<br/>owned resources change)"] --> Q["Work queue<br/>(by resource key)"]
+    Q --> R["Reconcile(key)"]
+    R --> READ["Read desired spec<br/>+ observe actual state"]
+    READ --> ACT["Act: create / update /<br/>delete child resources,<br/>call external APIs"]
+    ACT --> ST["Update status"]
+    ST --> REQ{"Done?"}
+    REQ -- "no / error: requeue<br/>with backoff" --> Q
+    REQ -- "yes" --> W`}
+  steps={[
+    { nodes: ["W", "Q"], text: "The controller watches its custom resources and the child resources it owns; any change enqueues the resource's key." },
+    { nodes: ["R", "READ"], text: "Reconcile reads the desired spec and observes what actually exists — it doesn't trust past events, only current state." },
+    { nodes: ["ACT"], text: "It takes the next step towards the desired state: create a StatefulSet, resize storage, trigger a failover, call a cloud API." },
+    { nodes: ["ST", "REQ"], text: "It records progress in status and requeues if more work remains or an error occurred. Reconcile must be idempotent — it runs many times." },
+  ]}
+/>
+
+Key properties: **level-triggered** (react to current state, not individual events), **idempotent**, and tolerant of crashes — a restarted controller simply reconciles everything again. **Owner references** make Kubernetes garbage-collect children when the parent is deleted; **finalizers** let the controller clean up external resources before deletion completes.
+
+## The operator pattern
+
+An **operator** is a controller that encodes the operational knowledge of a human operator for a specific piece of software: install, upgrade, scale, back up, fail over, restore.
+
+| Operator | Manages |
+|---|---|
+| CloudNativePG, Crunchy PGO, Zalando | PostgreSQL clusters with replication, failover, backups |
+| Strimzi | Kafka clusters, topics and users |
+| cert-manager | TLS certificates from ACME/Let's Encrypt and private CAs |
+| External Secrets Operator | syncing secrets from cloud secret managers |
+| Prometheus Operator | Prometheus, alert rules and scrape configs as resources |
+| AWS Controllers for Kubernetes, Crossplane | cloud resources (RDS, S3, SQS) declared as Kubernetes objects |
+
+## Writing an operator
+
+- Frameworks: **kubebuilder / controller-runtime** (Go, the most common), Operator SDK, and SDKs in other languages (Java Operator SDK, kopf for Python, JavaScript/TypeScript clients for simple controllers).
+- Design the API (spec and status) carefully — it's a public contract; version it (`v1alpha1` → `v1`) with conversion.
+- Handle partial failure: every step must be safe to retry; record conditions in status for visibility.
+- Test with envtest (a real API server without nodes) and end-to-end in kind clusters.
+
+## When to build one
+
+Build an operator when you have **repeated, stateful, operational workflows** across many instances that a platform team wants to offer as self-service ("give me a database" as a YAML file). Don't build one for a single app's deployment — Helm or Kustomize suffices — and prefer managed cloud services or mature community operators over writing your own for databases. Running stateful systems on Kubernetes is possible with good operators, but managed services often win on operational cost.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is a Kubernetes operator?">
+
+It's a custom controller that manages a piece of software using Kubernetes' own model. You define a custom resource — say a PostgresCluster with a version, instance count, storage and backup schedule — via a CRD, and the operator's reconcile loop watches those resources and continuously drives the actual state towards the spec: creating StatefulSets and Services, configuring replication, running backups, performing failovers and upgrades, and recording progress in the status field. Reconcile is level-triggered and idempotent, so it simply re-examines current state each time and is safe to run repeatedly or after crashes. Operators like cert-manager, Strimzi for Kafka or CloudNativePG encode operational expertise as code. I'd build one only for repeated stateful workflows a platform team offers as self-service; for a single application, Helm or Kustomize is enough.
+
+<Fragment slot="deeper">
+
+- **Level- vs edge-triggered?** React to current state rather than to each individual event.
+- **What's a finalizer?** A hook that lets a controller clean up before a resource is deleted.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["CRD", "Custom resource definition: adds a new resource type to the Kubernetes API."],
+  ["Controller", "A loop that reconciles actual state towards desired state."],
+  ["Operator", "A controller encoding operational knowledge for specific software."],
+  ["Reconcile", "One pass of observing state and acting to converge it."],
+  ["Finalizer", "A marker that delays deletion until cleanup is done."],
+]} />

@@ -1,0 +1,99 @@
+---
+title: API versioning and evolution
+part: API operations
+order: 11
+level: core
+summary: Changing APIs without breaking clients — what counts as a breaking change, evolving compatibly by default, versioning strategies (URL, header, date-based like Stripe), deprecation and sunset policies, detecting breaking changes in CI, and evolving GraphQL, gRPC and event schemas.
+---
+
+Once an API has clients you don't control — mobile apps that users never update, partners with quarterly release cycles — every change risks breaking someone. Good API evolution means **most changes need no new version at all**, and when breaking changes are unavoidable, clients get a clear, generous migration path.
+
+## Breaking vs non-breaking changes
+
+| Usually safe (additive) | Breaking |
+|---|---|
+| adding an optional request field or query parameter | removing or renaming a field, endpoint or parameter |
+| adding a response field | changing a field's type or format (`"42"` → `42`) |
+| adding a new endpoint or event type | making an optional field required |
+| adding a new enum value **if** clients were told to tolerate unknown values | changing error codes or status codes clients rely on |
+| relaxing validation | tightening validation; changing defaults or semantics |
+| | changing pagination, ordering or auth requirements |
+
+**Semantics count**: keeping the same field but changing what it means (amount in cents → amount in pounds) is the most dangerous break because nothing fails loudly.
+
+Clients must follow the **tolerant reader** principle: ignore unknown fields, handle unknown enum values gracefully. Document this explicitly.
+
+## Evolve compatibly by default
+
+- Add, don't change: introduce `shipping_address_v2` or a new endpoint rather than altering an existing one; migrate clients; remove the old one later.
+- Use **expand and contract**: add the new form, support both, migrate consumers, then remove the old ([Release strategies](/dlv/release-strategies/)).
+- Design for extension from the start: objects not bare values, enums documented as open, pagination from day one, consistent error format ([REST design](/api/rest-design/)).
+
+## Versioning strategies
+
+<Diagram
+  caption="Three common ways to version an HTTP API, from most visible to most flexible."
+  chart={`flowchart LR
+    URL["URL path<br/>/v1/orders → /v2/orders"] --> HDR["Header / media type<br/>Accept: application/vnd.acme.v2+json"]
+    HDR --> DATE["Date-based versions<br/>Stripe-Version: 2026-10-01<br/>pinned per account"]`}
+  steps={[
+    { nodes: ["URL"], text: "URL versioning: explicit, easy to route and cache, easy to see in logs. Major versions only; a new version often means a whole parallel API surface." },
+    { nodes: ["HDR"], text: "Header or media-type versioning keeps URLs stable and lets versions vary per resource, but is less visible and harder to test in a browser." },
+    { nodes: ["DATE"], text: "Date-based versioning (Stripe's model): each account is pinned to the version current when it integrated; breaking changes ship as new dated versions with small transformation layers translating responses for older versions." },
+  ]}
+/>
+
+Stripe-style versioning works by keeping one current implementation plus a chain of **version transformers** that downgrade requests and responses to each older version — so the core code doesn't fork, and clients upgrade on their own schedule by changing one header or account setting.
+
+Whichever you choose: version **rarely**, version the **whole API** consistently, and never break clients within a version.
+
+## Deprecation and sunset
+
+1. Announce with a timeline (months for public APIs; longer for mobile and enterprise clients).
+2. Mark responses: `Deprecation` and `Sunset` HTTP headers, a link to the migration guide.
+3. **Measure usage** of deprecated endpoints and fields per client; contact the remaining callers directly.
+4. Brownouts: temporarily fail deprecated calls for short windows before the sunset date to flush out forgotten integrations.
+5. Remove only when usage reaches (near) zero or the deadline passes.
+
+```http
+HTTP/1.1 200 OK
+Deprecation: @1767225600
+Sunset: Wed, 30 Jun 2027 00:00:00 GMT
+Link: <https://docs.acme.com/migrate/orders-v2>; rel="deprecation"
+```
+
+## Catching breaking changes automatically
+
+- Keep the **OpenAPI** spec in the repo; diff it in CI (oasdiff, openapi-diff) and fail on breaking changes without an explicit version bump.
+- Contract tests with consumers ([Contract and property-based testing](/dlv/contract-and-property-testing/)).
+- Generate SDKs from the spec so clients get types and changelogs.
+
+## Beyond REST
+
+- **GraphQL**: one evolving schema without versions — add fields freely, mark old ones `@deprecated(reason: ...)`, track field usage per client, remove when unused ([GraphQL in production](/api/graphql-in-production/)).
+- **gRPC / Protobuf**: never reuse or renumber field tags; mark removed fields `reserved`; add new fields as optional; new RPC methods are additive; package names carry major versions (`acme.orders.v1`) ([gRPC](/api/grpc/)).
+- **Events**: schema registry with compatibility rules (backward for consumers reading old events); new event types for incompatible changes ([Data encoding and serialization](/cs/data-encoding-and-serialization/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you change an API without breaking clients?">
+
+Mostly by not needing new versions. I make changes additive — new optional fields, new endpoints, new event types — and document that clients must ignore unknown fields and tolerate unknown enum values. When something must change shape, I use expand and contract: add the new form alongside the old, migrate clients, then remove the old one. The spec lives in the repo and CI diffs it to fail on unintended breaking changes. When a breaking change is truly needed, I'd version deliberately — URL major versions are simplest, while Stripe-style dated versions pin each client to the version they integrated against and translate responses through small transformers, so the core code doesn't fork. Deprecations get a clear timeline, Deprecation and Sunset headers, usage tracking per client, direct outreach and brownouts before removal.
+
+<Fragment slot="deeper">
+
+- **Is adding an enum value breaking?** It can be, unless clients were told to handle unknown values.
+- **Most dangerous break?** Changing a field's meaning while keeping its name and type.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Breaking change", "A change that can cause existing clients to fail or misbehave."],
+  ["Tolerant reader", "A client that ignores unknown fields and values."],
+  ["Expand and contract", "Adding a new form, migrating, then removing the old."],
+  ["Date-based versioning", "Versions identified by release date, pinned per client."],
+  ["Sunset header", "An HTTP header announcing when an endpoint will be removed."],
+]} />

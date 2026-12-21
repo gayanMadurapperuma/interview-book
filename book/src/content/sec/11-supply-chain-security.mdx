@@ -1,0 +1,92 @@
+---
+title: Software supply chain security
+part: Secure engineering
+order: 11
+level: advanced
+summary: Securing everything between source code and production — dependency risks (vulnerabilities, typosquatting, malicious updates), lockfiles and pinning, SBOMs, signing and provenance with Sigstore and SLSA, securing CI pipelines, container image hygiene, and verifying artifacts at deploy time.
+---
+
+Your production system runs far more code than your team wrote: hundreds of npm packages, base images, CI actions, build tools. Attackers increasingly target this **supply chain** — a single compromised package or build system reaches thousands of victims (event-stream, SolarWinds, the xz backdoor, compromised GitHub Actions). Supply chain security means knowing what you run and being able to trust how it was built.
+
+## Where attacks happen
+
+<Diagram
+  caption="The software supply chain, with an example attack at each stage."
+  chart={`flowchart LR
+    SRC["Source<br/>repo, commits"] --> DEP["Dependencies<br/>npm, base images"]
+    DEP --> BUILD["Build<br/>CI runners, actions"]
+    BUILD --> ART["Artifacts<br/>images, packages"]
+    ART --> REG[("Registry")]
+    REG --> DEPLOY["Deploy<br/>cluster, serverless"]
+    SRC -. "stolen credentials,<br/>malicious commit" .-> SRC
+    DEP -. "typosquatting, hijacked<br/>maintainer, malicious update" .-> DEP
+    BUILD -. "compromised action,<br/>poisoned cache" .-> BUILD
+    REG -. "tag overwritten with<br/>tampered image" .-> REG`}
+  steps={[
+    { nodes: ["SRC"], text: "Source: compromised developer accounts or unreviewed commits. Mitigate with branch protection, required review, MFA and signed commits." },
+    { nodes: ["DEP"], text: "Dependencies: known vulnerabilities, typosquatted names, hijacked maintainer accounts publishing malicious versions, install scripts that run on your machine." },
+    { nodes: ["BUILD"], text: "Build: CI runners with secrets are prime targets — a compromised third-party action can exfiltrate credentials or alter artifacts." },
+    { nodes: ["ART", "REG", "DEPLOY"], text: "Artifacts and registries: mutable tags can be overwritten; deploy only what you can verify was built by your pipeline." },
+  ]}
+/>
+
+## Dependencies
+
+- **Commit lockfiles** and install with `npm ci` so builds use exactly the reviewed versions ([npm and the supply chain](/node/npm-and-supply-chain/)).
+- **Scan** for known vulnerabilities (npm audit, Dependabot, Snyk, OSV-Scanner) and prioritise by reachability and exploitability, not raw count.
+- **Update deliberately**: automated PRs with tests, grouped and scheduled; consider a short **cooldown** before adopting brand-new versions, since many malicious releases are caught within days.
+- **Vet new dependencies**: maintenance, maintainers, download counts, install scripts, permissions needed — and whether you need it at all. AI tools sometimes suggest packages that don't exist ("slopsquatting") ([Reviewing AI-generated code](/ai/reviewing-ai-generated-code/)).
+- Disable or restrict **install scripts** (`npm ci --ignore-scripts` where possible); use a private registry proxy to control what can be installed.
+
+## SBOMs
+
+A **software bill of materials** (CycloneDX or SPDX) lists every component and version in an artifact. Generate it at build time (Syft, `npm sbom`), store it with the image, and use it to answer "are we affected?" within minutes when the next Log4Shell-scale vulnerability is announced.
+
+## Signing and provenance
+
+- **Sign artifacts** with Sigstore **cosign**, using keyless signing tied to the CI workload identity (OIDC) — no long-lived signing keys to steal.
+- **Provenance attestations** record how an artifact was built: source repo and commit, builder, build steps. npm supports provenance for published packages; container registries store attestations alongside images.
+- **SLSA** (Supply-chain Levels for Software Artifacts) defines increasing levels of build integrity: scripted builds, hosted builders with provenance, then hardened, isolated builds.
+
+## Securing CI
+
+- Least-privilege tokens (`permissions:` per job), OIDC federation instead of stored cloud keys ([CI/CD pipelines](/dlv/ci-cd-pipelines/)).
+- **Pin third-party actions to commit SHAs**, not tags; review and limit which actions are allowed.
+- Never expose secrets to untrusted pull requests from forks; isolate release jobs.
+- Ephemeral runners; protect caches; require review for workflow changes (CODEOWNERS on `.github/workflows`).
+
+## Container images
+
+- Minimal base images (distroless, Alpine, Chainguard/Wolfi), rebuilt regularly to pick up patches.
+- Multi-stage builds so compilers and dev dependencies don't ship ([Production images](/k8s/production-images/)).
+- Scan images in CI and continuously in the registry (Trivy, Grype).
+- Reference images by **digest** (`@sha256:...`) in deployments, not mutable tags.
+
+## Verify at deploy time
+
+Admission controllers (Kyverno, Sigstore policy-controller, OPA Gatekeeper) can **reject** pods whose images aren't signed by your pipeline, lack provenance, come from unapproved registries, or have critical vulnerabilities — turning supply chain policy into an enforced gate.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you protect a Node.js service against supply chain attacks?">
+
+I think about each stage from source to production. For dependencies: lockfiles committed and installs with npm ci, vulnerability scanning prioritised by reachability, automated but reviewed updates with a short cooldown for brand-new versions, vetting before adding packages, and restricting install scripts through a registry proxy. For the build: CI with least-privilege tokens, OIDC to the cloud instead of stored keys, third-party actions pinned to commit SHAs, and protected workflow files. For artifacts: minimal base images rebuilt regularly, an SBOM generated at build time, images signed keylessly with cosign plus provenance attestations, and deployments referencing image digests. Finally, an admission controller in the cluster rejects images that aren't signed by our pipeline or that fail vulnerability policy. When a big vulnerability lands, the SBOMs tell us where we're affected in minutes.
+
+<Fragment slot="deeper">
+
+- **What's typosquatting?** Publishing malicious packages with names similar to popular ones.
+- **Why pin actions to SHAs?** Tags can be moved to point at malicious code.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Supply chain attack", "Compromising software by attacking its dependencies or build process."],
+  ["SBOM", "Software bill of materials: a list of components in an artifact."],
+  ["Provenance", "Verifiable metadata about how and from what an artifact was built."],
+  ["SLSA", "A framework of levels for software build integrity."],
+  ["Sigstore / cosign", "Tools for signing and verifying artifacts, including keyless signing."],
+  ["Admission controller", "A Kubernetes component that can reject resources failing policy."],
+]} />

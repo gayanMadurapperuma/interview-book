@@ -1,0 +1,114 @@
+---
+title: Graph databases
+part: Specialised databases
+order: 18
+level: core
+summary: When relationships are the data — the property graph model, how native graph storage makes traversals fast, querying with Cypher and Gremlin, Neo4j, Amazon Neptune and graph features in relational databases, use cases like recommendations, fraud and access control, and when a graph database is the wrong choice.
+---
+
+Some questions are about **connections**: friends of friends, accounts sharing a device with known fraudsters, which permissions a user inherits through nested groups, how a supply chain disruption propagates. In SQL these become chains of self-joins that get slower with every hop. **Graph databases** store relationships as first-class data, making multi-hop traversals natural and fast.
+
+## The property graph model
+
+<Diagram
+  caption="A property graph: nodes with labels and properties, connected by typed, directed relationships that also carry properties."
+  chart={`flowchart LR
+    A["(:User {name: 'Ana'})"] -- "FRIEND_OF<br/>{since: 2021}" --> B["(:User {name: 'Ben'})"]
+    B -- "FRIEND_OF" --> C["(:User {name: 'Chen'})"]
+    A -- "PURCHASED" --> P1["(:Product {sku: 'A1'})"]
+    C -- "PURCHASED" --> P2["(:Product {sku: 'B7'})"]
+    A -- "USES" --> D["(:Device {id: 'd-91'})"]
+    C -- "USES" --> D`}
+  steps={[
+    { nodes: ["A", "B", "C"], text: "Nodes represent entities, with labels (User) and properties (name)." },
+    { nodes: ["P1", "P2"], text: "Relationships are typed and directed (PURCHASED) and can have properties (since)." },
+    { nodes: ["D"], text: "Queries traverse patterns: Ana and Chen share a device — a pattern fraud detection looks for — and Chen is a friend of a friend whose purchases could be recommended to Ana." },
+  ]}
+/>
+
+RDF triple stores (subject–predicate–object, queried with SPARQL) are the other graph model, common in knowledge graphs and linked data.
+
+## Why traversals are fast
+
+In a relational database, following a relationship means an index lookup per hop; a 4-hop query over a big table multiplies joins. Native graph databases use **index-free adjacency**: each node stores direct references to its relationships, so following an edge costs the same regardless of total graph size. Cost grows with the part of the graph you **touch**, not the size of the database.
+
+## Querying
+
+```cypher
+// Cypher (Neo4j, Neptune openCypher, Memgraph): products bought by friends of friends, not by me
+MATCH (me:User {id: $userId})-[:FRIEND_OF*1..2]-(fof:User)-[:PURCHASED]->(p:Product)
+WHERE NOT (me)-[:PURCHASED]->(p) AND fof <> me
+RETURN p.sku, count(DISTINCT fof) AS score
+ORDER BY score DESC
+LIMIT 10;
+```
+
+```cypher
+// Fraud ring: accounts linked through shared devices or cards within 3 hops of a known fraudster
+MATCH path = (f:Account {flagged: true})-[:USES_DEVICE|USES_CARD*1..3]-(other:Account)
+RETURN other.id, length(path) AS distance;
+```
+
+Gremlin (Apache TinkerPop) is the imperative traversal language supported by Neptune, JanusGraph and Cosmos DB; GQL is the newer ISO standard graph query language.
+
+Equivalent SQL needs recursive CTEs — workable for trees and modest depth, but painful for variable-length, multi-relationship patterns:
+
+```sql
+WITH RECURSIVE reach(id, depth) AS (
+  SELECT friend_id, 1 FROM friendships WHERE user_id = $1
+  UNION
+  SELECT f.friend_id, r.depth + 1 FROM friendships f JOIN reach r ON f.user_id = r.id WHERE r.depth < 2
+)
+SELECT DISTINCT id FROM reach;
+```
+
+## Options
+
+| System | Notes |
+|---|---|
+| Neo4j | most popular native graph DB; Cypher; graph data science library |
+| Amazon Neptune | managed; property graph (Gremlin, openCypher) and RDF (SPARQL); Neptune Analytics for algorithms |
+| Memgraph, TigerGraph, JanusGraph | in-memory speed, analytics at scale, open-source distributed |
+| Postgres (recursive CTEs, Apache AGE extension) | good enough for hierarchies and occasional traversals |
+| Authorization graph systems (SpiceDB, OpenFGA) | Zanzibar-style relationship-based access control |
+
+## Use cases
+
+- **Recommendations**: collaborative filtering over user–item–user paths ([Recommendation system](/ai/design-recommendation-system/)).
+- **Fraud detection**: rings of accounts sharing devices, cards, addresses; graph features fed into ML models.
+- **Access control**: relationship-based authorization ("can Ana edit this doc via team membership via folder inheritance?") ([Authorization](/sec/authorization/)).
+- **Knowledge graphs**: entities and relations for search and, increasingly, **GraphRAG** — retrieving connected facts for LLMs ([Advanced RAG](/ai/advanced-rag/)).
+- **Network and dependency analysis**: IT infrastructure, supply chains, microservice dependencies, impact analysis.
+- Graph algorithms: shortest path, PageRank, community detection, centrality ([Graphs: BFS and DFS](/dsa/graphs-bfs-dfs/)).
+
+## When not to use one
+
+- Mostly simple lookups, aggregations and transactions on independent records — a relational or document database is simpler and faster.
+- Analytics scanning everything (aggregate over all nodes) — use a warehouse or a graph analytics engine.
+- Graphs are harder to shard than key-value data: partitioning cuts edges, and cross-partition traversals are slow. Many production graphs live on a single large node with read replicas.
+
+A common architecture keeps the system of record in Postgres and **projects** relationship data into a graph database (via CDC) for the queries that need it ([CDC and the outbox pattern](/db/cdc-outbox/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="When would you use a graph database?">
+
+When the important questions are about multi-hop relationships with variable depth — friends of friends, fraud rings linked by shared devices and cards, permissions inherited through nested groups and folders, or dependency impact analysis. Graph databases store relationships as first-class data with index-free adjacency, so a traversal costs roughly the size of the neighbourhood it touches rather than growing with the whole dataset, and query languages like Cypher express patterns that would need deep recursive CTEs or chains of joins in SQL. I wouldn't use one for simple lookups, transactions on independent records or full-scan analytics, and graphs are hard to shard. Often the right design keeps Postgres as the system of record and projects relationship data via CDC into a graph store for the queries that need it.
+
+<Fragment slot="deeper">
+
+- **What's index-free adjacency?** Nodes directly reference their relationships, so following an edge needs no index lookup.
+- **Graph vs recursive CTE?** CTEs suit hierarchies and shallow traversals; graphs handle complex variable-length patterns.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Property graph", "A graph of labelled nodes and typed relationships, both with properties."],
+  ["Index-free adjacency", "Storing direct pointers from nodes to their relationships."],
+  ["Cypher", "A declarative pattern-matching query language for property graphs."],
+  ["Traversal", "Following relationships from node to node."],
+  ["Knowledge graph", "A graph of entities and their relationships used for reasoning and search."],
+]} />

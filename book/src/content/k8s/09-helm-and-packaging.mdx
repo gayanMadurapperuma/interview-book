@@ -1,0 +1,126 @@
+---
+title: Helm and packaging Kubernetes apps
+part: Platform engineering
+order: 9
+level: core
+summary: Packaging Kubernetes manifests for many environments — the problem with raw YAML, Helm charts, templates and values, releases, upgrades and rollbacks, chart dependencies and repositories, Kustomize overlays as the alternative, and good practice for both.
+---
+
+A real service needs a Deployment, Service, Ingress, ConfigMap, HorizontalPodAutoscaler, PodDisruptionBudget, ServiceAccount and more — and slightly different values in dev, staging and production. Copy-pasting YAML per environment drifts quickly. **Helm** and **Kustomize** are the two standard ways to package and customise manifests.
+
+## Helm: charts, values and releases
+
+A **chart** is a package of templated manifests plus default values:
+
+```text
+orders-chart/
+  Chart.yaml            # name, version, appVersion, dependencies
+  values.yaml           # defaults
+  values-prod.yaml      # environment overrides (often kept outside the chart)
+  templates/
+    deployment.yaml
+    service.yaml
+    hpa.yaml
+    _helpers.tpl        # reusable template snippets
+```
+
+```yaml
+# templates/deployment.yaml (excerpt)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orders.fullname" . }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  template:
+    spec:
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+```
+
+```yaml
+# values-prod.yaml
+replicaCount: 6
+image: { repository: 123456789012.dkr.ecr.eu-west-1.amazonaws.com/orders, tag: "3f9c2a1" }
+resources: { requests: { cpu: 500m, memory: 512Mi }, limits: { memory: 768Mi } }
+```
+
+<Diagram
+  caption="Helm renders templates with values into manifests, applies them as a versioned release, and can roll back to any previous revision."
+  chart={`flowchart LR
+    CH["Chart<br/>templates + defaults"] --> R["helm upgrade --install<br/>orders -f values-prod.yaml"]
+    V["Environment values"] --> R
+    R --> M["Rendered manifests"]
+    M --> K8S["Kubernetes API"]
+    R --> REV[("Release history<br/>revision 1, 2, 3…<br/>(stored as Secrets)")]
+    REV -- "helm rollback orders 2" --> K8S`}
+  steps={[
+    { nodes: ["CH", "V", "R"], text: "Helm merges the chart's defaults with environment values and renders the Go templates." },
+    { nodes: ["M", "K8S"], text: "The rendered manifests are applied to the cluster as one release." },
+    { nodes: ["REV"], text: "Each upgrade creates a new revision stored in the cluster, so helm rollback can restore a previous one." },
+  ]}
+/>
+
+- `helm upgrade --install --atomic --wait` makes deploys idempotent and rolls back automatically if the release doesn't become healthy.
+- `helm template` renders locally — use it in CI to lint and diff manifests ([CI/CD pipelines](/dlv/ci-cd-pipelines/)).
+- **Dependencies** let a chart pull in others (e.g. a Redis subchart); public charts come from repositories or OCI registries.
+- Version charts (`version`) separately from the app (`appVersion`).
+
+## Kustomize: patches instead of templates
+
+Kustomize (built into `kubectl apply -k`) starts from plain YAML and applies **overlays**:
+
+```text
+base/            deployment.yaml  service.yaml  kustomization.yaml
+overlays/prod/   kustomization.yaml  replicas-patch.yaml
+```
+
+```yaml
+# overlays/prod/kustomization.yaml
+resources: [../../base]
+images: [{ name: orders, newName: 123456789012.dkr.ecr.eu-west-1.amazonaws.com/orders, newTag: "3f9c2a1" }]
+patches: [{ path: replicas-patch.yaml }]
+```
+
+| | Helm | Kustomize |
+|---|---|---|
+| Approach | templates + values | plain YAML + patches/overlays |
+| Strengths | packaging and distributing apps, dependencies, release history and rollback | no templating language, easy to read, great for your own services |
+| Weaknesses | templates get complex; YAML-in-Go-templates is error-prone | less suited to distributing configurable third-party packages |
+| Common use | installing third-party software (ingress controllers, Prometheus), shared internal charts | per-environment overlays of in-house services |
+
+Many teams use **both**: Helm for third-party components, Kustomize (or Helm with a small shared chart) for their own services, with GitOps applying either ([GitOps](/k8s/gitops/)).
+
+## Good practice
+
+- Keep charts **simple**: expose the values people need, not every field.
+- Provide sane defaults: resource requests, probes, security context (non-root, read-only file system), PodDisruptionBudget ([Deploying Node on Kubernetes](/k8s/deploying-node-on-kubernetes/)).
+- Validate rendered output with schema checks (kubeconform) and policy (Kyverno, OPA Gatekeeper) in CI.
+- Pin chart versions; review upstream chart upgrades like code.
+- Don't put secrets in values files — reference external secrets ([Config and storage](/k8s/config-and-storage/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you manage Kubernetes manifests across environments?">
+
+I avoid copying YAML per environment. For our own services, either Kustomize — a plain-YAML base with small overlays per environment for image tags, replicas and resources — or a small shared Helm chart with per-environment values files. For third-party software like ingress controllers or monitoring, Helm charts are the standard, pinned to versions. Helm renders templates with values into a versioned release, so upgrades with the atomic flag roll back automatically if the release isn't healthy and any revision can be restored. In CI I render the manifests, validate them against schemas and policies like non-root containers and required resource requests, and show the diff; then GitOps tooling applies the result from Git rather than people running commands against clusters.
+
+<Fragment slot="deeper">
+
+- **Helm vs Kustomize?** Templates and values with release history, versus plain YAML with patches.
+- **Where do secrets go?** External secret managers referenced by the manifests, not values files.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Helm chart", "A package of templated Kubernetes manifests with default values."],
+  ["Release", "An installed instance of a chart, with versioned revisions."],
+  ["Values file", "Configuration overriding a chart's defaults for an environment."],
+  ["Kustomize", "A tool that customises plain YAML manifests with overlays and patches."],
+  ["Overlay", "An environment-specific set of patches on top of a base."],
+]} />

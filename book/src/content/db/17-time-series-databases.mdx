@@ -1,0 +1,110 @@
+---
+title: Time-series databases
+part: Specialised databases
+order: 17
+level: core
+summary: What makes time-series data different, how time-series databases store it — time partitioning, columnar compression, downsampling and retention — TimescaleDB, InfluxDB, Prometheus and ClickHouse compared, data modelling with tags and the cardinality trap, and typical queries.
+---
+
+Metrics, IoT sensor readings, prices, application events, energy usage: data where every record has a **timestamp**, arrives roughly in time order, is rarely updated, and is queried by time range and aggregated. General-purpose databases can store it, but at millions of points per second, specialised **time-series databases** (TSDBs) are dramatically cheaper and faster.
+
+## What makes time-series data different
+
+| Property | Consequence |
+|---|---|
+| append-mostly, in time order | optimise for fast sequential writes; updates are rare |
+| huge volume | compression and retention policies are essential |
+| queries by time range | partition and index by time |
+| aggregation over windows | precompute rollups (downsampling) |
+| recent data is hot, old data cold | tiered storage; drop or downsample old data |
+
+## How TSDBs store data
+
+<Diagram
+  caption="A time-series database partitions by time, compresses columns, downsamples old data and drops it after the retention period."
+  chart={`flowchart LR
+    IN["Writes<br/>(series, timestamp, value)"] --> HEAD["Recent chunk<br/>in memory + WAL"]
+    HEAD --> C1["Chunk: today<br/>row or columnar"]
+    C1 --> C2["Chunks: last 30 days<br/>compressed columnar"]
+    C2 --> RU["Rollups<br/>1-min → 1-hour aggregates"]
+    RU --> OLD["Older than retention:<br/>drop raw, keep rollups<br/>or move to object storage"]`}
+  steps={[
+    { nodes: ["IN", "HEAD"], text: "New points land in an in-memory head block backed by a write-ahead log, so writes are fast and durable." },
+    { nodes: ["C1", "C2"], text: "Data is stored in time-based chunks. Older chunks are compressed column by column — timestamps with delta-of-delta encoding, values with XOR or dictionary encoding — often 10× or more." },
+    { nodes: ["RU"], text: "Continuous aggregates precompute rollups (per minute, per hour) so dashboards over months don't scan raw points." },
+    { nodes: ["OLD"], text: "Retention policies drop whole old chunks cheaply (no row-by-row deletes) or move them to cheaper storage." },
+  ]}
+/>
+
+Dropping a whole time partition is instant compared to `DELETE ... WHERE ts < x` on a giant table — the same reason to partition Postgres tables by time ([Partitioning and sharding](/db/partitioning-sharding/)).
+
+## The main options
+
+| System | Model | Strengths | Watch out for |
+|---|---|---|---|
+| **TimescaleDB** | Postgres extension: hypertables auto-partitioned by time | full SQL, joins with relational data, continuous aggregates, compression | single-node write scaling limits (multi-node is complex) |
+| **InfluxDB** | purpose-built TSDB (v3 built on columnar Apache Arrow/Parquet) | high ingest, IoT and metrics, SQL and InfluxQL | product changes between major versions |
+| **Prometheus** (+ Thanos, Mimir, VictoriaMetrics) | pull-based metrics TSDB with PromQL | Kubernetes monitoring standard, alerting | not for events or long-term high-cardinality data on its own |
+| **ClickHouse** | columnar OLAP database | very fast aggregations over billions of rows, logs, analytics | not optimised for frequent updates; operational learning curve |
+| Cloud managed (Amazon Timestream, Azure Data Explorer) | managed | no ops | cost model, vendor features |
+
+## Modelling: measurements, tags and fields
+
+```text
+measurement: http_requests
+tags (indexed, low cardinality): service=checkout, region=eu-west-1, status=200
+fields (values): count=1532, latency_p99_ms=184
+timestamp: 2026-12-21T10:15:00Z
+```
+
+A **series** is one unique combination of measurement and tags. Each series costs memory and index space, so:
+
+- **Cardinality is the main scaling enemy**: putting `user_id`, `request_id` or full URLs in tags creates millions of series and can bring a TSDB (especially Prometheus) down.
+- Keep tags to bounded dimensions (service, region, status class, endpoint template); put high-cardinality data in logs or traces, or in a columnar store built for it ([Observability](/ai/observability/)).
+
+## Typical queries
+
+```sql
+-- TimescaleDB: p95 latency per service in 5-minute buckets over the last day
+SELECT time_bucket('5 minutes', ts) AS bucket, service,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95
+FROM requests
+WHERE ts > now() - interval '1 day'
+GROUP BY bucket, service
+ORDER BY bucket;
+```
+
+```text
+# PromQL: request rate per service over 5-minute windows
+sum by (service) (rate(http_requests_total[5m]))
+```
+
+Common operations: time bucketing, rates of counters, percentiles (better from histograms than averages), gap filling, last value per series, and comparisons against previous periods.
+
+## When to use one
+
+Use a TSDB when you have high-volume timestamped data queried mostly by time ranges and aggregates — metrics, IoT, financial ticks, usage metering. For modest volumes, Postgres with time-partitioned tables and BRIN indexes is often enough; TimescaleDB is a natural upgrade path. For ad-hoc analytics over huge event logs, a columnar OLAP store fits better ([Choosing a datastore](/db/choosing-a-datastore/)).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="When would you choose a time-series database over Postgres?">
+
+When the data is high-volume, timestamped, append-mostly and queried by time ranges and aggregates — metrics, IoT readings or usage events at hundreds of thousands of points per second. Time-series databases partition by time, compress columns heavily with techniques like delta encoding, precompute rollups so long-range dashboards stay fast, and drop whole old partitions for retention instead of expensive deletes. For moderate volumes I'd start with Postgres using time-partitioned tables, or the TimescaleDB extension, which keeps full SQL and joins. Prometheus is the standard for Kubernetes metrics, and ClickHouse for analytics over billions of events. The key modelling rule is to keep tag cardinality bounded — user IDs or request IDs as tags create millions of series and kill performance.
+
+<Fragment slot="deeper">
+
+- **What's a series?** One unique combination of measurement name and tag values.
+- **Why drop partitions?** Removing a whole chunk is near-instant compared with row deletes.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Time-series data", "Records indexed by time, typically appended in order."],
+  ["Downsampling", "Aggregating raw points into coarser time buckets."],
+  ["Retention policy", "Rules for how long data at each resolution is kept."],
+  ["Cardinality", "The number of unique series, driven by tag combinations."],
+  ["Hypertable", "TimescaleDB's automatically time-partitioned table."],
+]} />

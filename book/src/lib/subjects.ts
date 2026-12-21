@@ -47,7 +47,7 @@ export const SUBJECTS: Subject[] = [
     key: 'db', name: 'Databases', short: 'DB', volume: 'IV', shelf: 'backend',
     tagline: 'SQL, transactions, indexes and scaling data.',
     blurb: 'Relational fundamentals, transactions and isolation, indexes and query plans, and how data stores scale.',
-    parts: ['Fundamentals', 'Transactions', 'Performance', 'Scale', 'Data platform'],
+    parts: ['Fundamentals', 'Transactions', 'Performance', 'Scale', 'Data platform', 'Specialised databases'],
   },
   {
     key: 'sd', name: 'System Design', short: 'SD', volume: 'V', shelf: 'backend',
@@ -59,19 +59,19 @@ export const SUBJECTS: Subject[] = [
     key: 'api', name: 'APIs', short: 'API', volume: 'VI', shelf: 'backend',
     tagline: 'HTTP, REST, GraphQL, gRPC and real-time.',
     blurb: 'HTTP from the ground up, REST and GraphQL done properly, and when gRPC, WebSockets or server-sent events fit better.',
-    parts: ['HTTP', 'REST', 'GraphQL', 'Beyond request–response'],
+    parts: ['HTTP', 'REST', 'GraphQL', 'Beyond request–response', 'API operations'],
   },
   {
     key: 'sec', name: 'Security', short: 'Sec', volume: 'VII', shelf: 'infra',
     tagline: 'Auth, OAuth, web vulnerabilities and secrets.',
     blurb: 'Authentication, OAuth and tokens, authorisation, the classic web vulnerabilities, and keeping secrets and infrastructure safe.',
-    parts: ['Foundations', 'Identity', 'Web security', 'Infrastructure security'],
+    parts: ['Foundations', 'Identity', 'Web security', 'Infrastructure security', 'Secure engineering'],
   },
   {
     key: 'k8s', name: 'Kubernetes', short: 'K8s', volume: 'VIII', shelf: 'infra',
     tagline: 'Containers, Kubernetes and running in production.',
     blurb: 'Containers and Docker, how Kubernetes schedules and connects them, and running a production Node service on a cluster.',
-    parts: ['Containers', 'Kubernetes core', 'Running in production'],
+    parts: ['Containers', 'Kubernetes core', 'Running in production', 'Platform engineering'],
   },
   {
     key: 'aws', name: 'AWS', short: 'AWS', volume: 'IX', shelf: 'infra',
