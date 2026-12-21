@@ -5,6 +5,7 @@
  * its output in src/data/sql/expected.json (regenerated and checked by the tests).
  */
 import ResultTable from './ResultTable.astro';
+import { highlight } from '../lib/sql-highlight';
 import { sqlItem, expectedFor } from '../data/sql';
 
 interface Props { id: string; title?: string }
@@ -17,7 +18,10 @@ const title = Astro.props.title ?? item.title;
     <span class="sql-kind">Query</span>
     <span class="sql-title">{title}</span>
   </header>
-  <textarea class="sql-editor" spellcheck="false" aria-label={`SQL: ${title}`}>{item.sql}</textarea>
+  <div class="sql-code">
+    <pre class="sql-hl" aria-hidden="true" set:html={highlight(item.sql)} />
+    <textarea class="sql-editor" spellcheck="false" aria-label={`SQL: ${title}`}>{item.sql}</textarea>
+  </div>
   <div class="sql-bar" data-pagefind-ignore>
     <button type="button" class="sql-run" data-run>Run ▸</button>
     <button type="button" class="sql-ghost" data-reset>Reset</button>

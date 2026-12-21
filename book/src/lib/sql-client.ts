@@ -4,6 +4,7 @@
  * by every editor on the page. Every run is rolled back, so the data never changes.
  */
 import { run, sameRows, type Db, type Result } from './sql-runner';
+import { highlight } from './sql-highlight';
 
 /** One shared connection: queue runs so two blocks' BEGIN … ROLLBACK never interleave. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -49,6 +50,7 @@ function setup(block: HTMLElement) {
   if (block.dataset.ready) return;
   block.dataset.ready = '1';
   const editor = block.querySelector<HTMLTextAreaElement>('.sql-editor')!;
+  const hl = block.querySelector<HTMLElement>('.sql-hl');
   const out = block.querySelector<HTMLElement>('.sql-out')!;
   const status = block.querySelector<HTMLElement>('.sql-status')!;
   const initial = editor.value;
@@ -86,9 +88,15 @@ function setup(block: HTMLElement) {
 
   block.querySelector('[data-run]')?.addEventListener('click', () => go(false));
   block.querySelector('[data-check]')?.addEventListener('click', () => go(true));
-  block.querySelector('[data-reset]')?.addEventListener('click', () => { editor.value = initial; status.textContent = ''; });
+  const syncScroll = () => { if (hl) { hl.scrollTop = editor.scrollTop; hl.scrollLeft = editor.scrollLeft; } };
+  const grow = () => { editor.style.height = 'auto'; editor.style.height = `${Math.min(editor.scrollHeight + 2, 520)}px`; };
+  /** Re-colour after any change, including ones made from code (Reset, Load, Tab). */
+  const refresh = () => { if (hl) hl.innerHTML = highlight(editor.value); grow(); syncScroll(); };
+
+  block.querySelector('[data-reset]')?.addEventListener('click', () => { editor.value = initial; status.textContent = ''; refresh(); });
   block.querySelector('[data-load]')?.addEventListener('click', () => {
     editor.value = block.dataset.solution ?? editor.value;
+    refresh();
     editor.focus();
   });
   editor.addEventListener('keydown', (e) => {
@@ -97,11 +105,12 @@ function setup(block: HTMLElement) {
       e.preventDefault();
       const { selectionStart: a, selectionEnd: b } = editor;
       editor.setRangeText('  ', a, b, 'end');
+      refresh();
     }
   });
-  const grow = () => { editor.style.height = 'auto'; editor.style.height = `${Math.min(editor.scrollHeight + 2, 520)}px`; };
-  editor.addEventListener('input', grow);
-  grow();
+  editor.addEventListener('input', refresh);
+  editor.addEventListener('scroll', syncScroll);
+  refresh();
 }
 
 export function initSql() {
