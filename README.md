@@ -34,7 +34,7 @@ npm run build      # static site + search index in book/dist
 
 ## Writing
 
-- Chapters are MDX files in `book/src/content/<volume>/NN-slug.mdx`. The frontmatter is `title`, `part`, `order`, `level` and `summary`. Volumes and their parts are defined in `book/src/lib/subjects.ts`.
+- Chapters are MDX files in `book/src/content/<volume>/NN-slug.mdx`. The frontmatter is `title`, `part`, `order`, `level` and `summary`. Volumes and their parts are defined in `book/src/lib/subjects.ts`. Each volume also declares a `shelf` (the group it appears under in the Library menu and on the home page) and a one-line `tagline`.
 - Components available in every chapter: `<Diagram>`, `<Analogy>`, `<Callout>`, `<InterviewAnswer>`, `<KeyTerms>`, `<Output>`, `<DemoLink>`, `<Scenario>`.
 - `<Scenario>` is for the Scenarios volume: a production question with a folded model answer (**What's going on / The fix / How you'd prove it**), optional `followups` slot, `difficulty` (`core`, `hard`, `staff`), `common`, `tags` and `see` cross-links. `npm test` checks that every `see` link points at a real chapter and that no question is repeated.
 - Link to another chapter with a normal Markdown link from the site root, like `[Athena in depth](/de/athena-in-depth/)`. The base path is added when the page is built, and `npm test` checks that every such link points at a real chapter.

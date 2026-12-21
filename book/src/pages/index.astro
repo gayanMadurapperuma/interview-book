@@ -1,6 +1,6 @@
 ---
 import Base from '../layouts/Base.astro';
-import { SUBJECTS, withBase } from '../lib/subjects';
+import { SHELVES, SUBJECTS, withBase } from '../lib/subjects';
 import { allChapters, subjectOf, slugOf } from '../lib/chapters';
 import { SCENARIOS } from '../demos/catalog';
 
@@ -34,12 +34,14 @@ const vols = SUBJECTS.map((s) => {
 
     <section class="contents" aria-labelledby="contents-h">
       <h2 id="contents-h" class="caps">Contents</h2>
-      <ol class="vol-list">
-        {vols.map((v) => (
+      {SHELVES.map((sh) => (
+      <h3 class="caps shelf-h" id={`home-shelf-${sh.key}`}>{sh.name}</h3>
+      <ol class="vol-list" aria-labelledby={`home-shelf-${sh.key}`}>
+        {vols.filter((v) => v.shelf === sh.key).map((v) => (
           <li class="vol" data-subject={v.key}>
             <span class="vol-roman">{v.volume}</span>
             <div class="vol-main">
-              <h3><a href={withBase(`/${v.key}/`)}>{v.name}</a></h3>
+              <h4><a href={withBase(`/${v.key}/`)}>{v.name}</a></h4>
               <p class="vol-blurb">{v.blurb}</p>
               <p class="vol-parts">{v.parts.join(' · ')}</p>
             </div>
@@ -50,6 +52,7 @@ const vols = SUBJECTS.map((s) => {
           </li>
         ))}
       </ol>
+      ))}
     </section>
 
     <section class="lab-band" aria-labelledby="lab-h">
@@ -90,9 +93,11 @@ const vols = SUBJECTS.map((s) => {
   }
   .vol:last-child { border-bottom: 1px solid var(--rule); }
   .vol-roman { font-family: var(--font-read); font-style: italic; font-size: 34px; line-height: 1; color: var(--subj); font-weight: 400; }
-  .vol h3 { margin: 0 0 6px; font-family: var(--font-read); font-size: 26px; font-weight: 600; letter-spacing: -0.015em; }
-  .vol h3 a { color: var(--ink); text-decoration: none; }
-  .vol h3 a:hover { color: var(--subj); }
+  .shelf-h { margin: 30px 0 4px; color: var(--faint); }
+  .shelf-h:first-of-type { margin-top: 0; }
+  .vol h4 { margin: 0 0 6px; font-family: var(--font-read); font-size: 26px; font-weight: 600; letter-spacing: -0.015em; }
+  .vol h4 a { color: var(--ink); text-decoration: none; }
+  .vol h4 a:hover { color: var(--subj); }
   .vol-blurb { margin: 0 0 8px; font-family: var(--font-read); font-size: 16.5px; line-height: 1.55; color: var(--text); max-width: 36em; }
   .vol-parts { margin: 0; font-size: 12.5px; color: var(--muted); letter-spacing: 0.01em; }
   .vol-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding-top: 6px; }

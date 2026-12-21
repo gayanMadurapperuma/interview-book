@@ -1,67 +1,92 @@
 export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de';
 
+export type ShelfKey = 'lang' | 'backend' | 'infra' | 'data-ai' | 'practice';
+
+/** Shelves group volumes in the Library menu and on the home page. A new volume only declares its shelf. */
+export const SHELVES: { key: ShelfKey; name: string }[] = [
+  { key: 'lang', name: 'Languages' },
+  { key: 'backend', name: 'Backend' },
+  { key: 'infra', name: 'Infrastructure' },
+  { key: 'data-ai', name: 'Data & AI' },
+  { key: 'practice', name: 'Practice' },
+];
+
 export interface Subject {
   key: SubjectKey;
   name: string;
   short: string;
   volume: string;
+  shelf: ShelfKey;
+  /** One line for the Library menu. */
+  tagline: string;
   blurb: string;
   parts: string[];
 }
 
 export const SUBJECTS: Subject[] = [
   {
-    key: 'js', name: 'JavaScript', short: 'JS', volume: 'I',
+    key: 'js', name: 'JavaScript', short: 'JS', volume: 'I', shelf: 'lang',
+    tagline: 'Values, scope, prototypes and the event loop.',
     blurb: 'How the language really works: values, scope, objects, and the event loop that makes asynchronous code possible.',
     parts: ['Foundations', 'Engine & memory', 'Scope & functions', 'Objects & prototypes', 'Asynchrony', 'Modern JavaScript'],
   },
   {
-    key: 'node', name: 'Node.js', short: 'Node', volume: 'II',
+    key: 'node', name: 'Node.js', short: 'Node', volume: 'II', shelf: 'lang',
+    tagline: 'libuv, streams, scaling and production services.',
     blurb: 'JavaScript on the server: libuv, the six-phase event loop, streams, scaling across cores, and running services in production.',
     parts: ['Runtime', 'Core APIs', 'Building services', 'Production'],
   },
   {
-    key: 'ts', name: 'TypeScript', short: 'TS', volume: 'III',
+    key: 'ts', name: 'TypeScript', short: 'TS', volume: 'III', shelf: 'lang',
+    tagline: 'A type system that makes wrong code hard to write.',
     blurb: 'A type system that exists only at compile time — how to use it to make wrong code impossible to write.',
     parts: ['Foundations', 'Classes & OOP', 'Type-level programming', 'Config & practice'],
   },
   {
-    key: 'db', name: 'Databases', short: 'DB', volume: 'IV',
+    key: 'db', name: 'Databases', short: 'DB', volume: 'IV', shelf: 'backend',
+    tagline: 'SQL, transactions, indexes and scaling data.',
     blurb: 'Relational fundamentals, transactions and isolation, indexes and query plans, and how data stores scale.',
     parts: ['Fundamentals', 'Transactions', 'Performance', 'Scale', 'Data platform'],
   },
   {
-    key: 'sd', name: 'System Design', short: 'SD', volume: 'V',
+    key: 'sd', name: 'System Design', short: 'SD', volume: 'V', shelf: 'backend',
+    tagline: 'Distributed fundamentals and designing out loud.',
     blurb: 'The theory behind large systems, and a repeatable way to design one out loud in an interview.',
     parts: ['The interview', 'Distributed fundamentals', 'Guarantees & data flow', 'Performance & reliability', 'Architecture', 'Core components', 'Case studies'],
   },
   {
-    key: 'api', name: 'APIs', short: 'API', volume: 'VI',
+    key: 'api', name: 'APIs', short: 'API', volume: 'VI', shelf: 'backend',
+    tagline: 'HTTP, REST, GraphQL, gRPC and real-time.',
     blurb: 'HTTP from the ground up, REST and GraphQL done properly, and when gRPC, WebSockets or server-sent events fit better.',
     parts: ['HTTP', 'REST', 'GraphQL', 'Beyond request–response'],
   },
   {
-    key: 'sec', name: 'Security', short: 'Sec', volume: 'VII',
+    key: 'sec', name: 'Security', short: 'Sec', volume: 'VII', shelf: 'infra',
+    tagline: 'Auth, OAuth, web vulnerabilities and secrets.',
     blurb: 'Authentication, OAuth and tokens, authorisation, the classic web vulnerabilities, and keeping secrets and infrastructure safe.',
     parts: ['Foundations', 'Identity', 'Web security', 'Infrastructure security'],
   },
   {
-    key: 'k8s', name: 'Kubernetes', short: 'K8s', volume: 'VIII',
+    key: 'k8s', name: 'Kubernetes', short: 'K8s', volume: 'VIII', shelf: 'infra',
+    tagline: 'Containers, Kubernetes and running in production.',
     blurb: 'Containers and Docker, how Kubernetes schedules and connects them, and running a production Node service on a cluster.',
     parts: ['Containers', 'Kubernetes core', 'Running in production'],
   },
   {
-    key: 'aws', name: 'AWS', short: 'AWS', volume: 'IX',
+    key: 'aws', name: 'AWS', short: 'AWS', volume: 'IX', shelf: 'infra',
+    tagline: 'IAM, networking, compute, storage and messaging.',
     blurb: 'The AWS services interviews keep coming back to: IAM, networking, compute from EC2 to ECS, EKS and Lambda, S3, RDS, DynamoDB, messaging, edge security with WAF and Shield, and a full production platform end to end.',
     parts: ['Foundations', 'Compute', 'Storage & data', 'Integration & operations'],
   },
   {
-    key: 'scn', name: 'Scenarios', short: 'Scn', volume: 'X',
+    key: 'scn', name: 'Scenarios', short: 'Scn', volume: 'X', shelf: 'practice',
+    tagline: 'Production problems with model answers.',
     blurb: 'Hard production scenarios of the kind senior backend interviews ask: something broke, or is about to. For each one: the likely cause, the redesign, and how you would prove the fix works. Includes data pipeline and analytics scenarios.',
     parts: ['How to answer', 'Data', 'Async work', 'Node runtime', 'Scale & reliability', 'Security & tenancy', 'Design & code', 'Platform', 'Data platform'],
   },
   {
-    key: 'de', name: 'Data Engineering', short: 'DE', volume: 'XI',
+    key: 'de', name: 'Data Engineering', short: 'DE', volume: 'XI', shelf: 'data-ai',
+    tagline: 'Lakes, warehouses, pipelines and BI on AWS.',
     blurb: 'Analytics on AWS from the ground up: modelling, ingestion and streaming, the S3 lake with Glue and Iceberg, Athena and Redshift, orchestration, data quality, QuickSight, and two pipelines built end to end.',
     parts: ['Foundations', 'Ingestion', 'Storage & lake', 'Processing', 'Warehouse & query', 'Operations', 'Serving & BI', 'Case studies'],
   },

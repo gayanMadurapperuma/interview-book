@@ -3,9 +3,10 @@ import '../styles/base.css';
 import '../styles/prose.css';
 import '../styles/chrome.css';
 import '../styles/components.css';
-import { SUBJECTS, withBase, type SubjectKey } from '../lib/subjects';
+import { subjectByKey, withBase, type SubjectKey } from '../lib/subjects';
 import Settings from '../components/Settings.astro';
 import Search from '../components/Search.astro';
+import Library from '../components/Library.astro';
 
 interface Props {
   title: string;
@@ -15,6 +16,7 @@ interface Props {
   bodyClass?: string;
 }
 const { title, description = 'A plain-English book for JavaScript, Node.js, TypeScript, databases, system design, APIs, security, Kubernetes and AWS interviews.', subject, active, bodyClass = '' } = Astro.props;
+const current = active && active !== 'home' && active !== 'demos' ? subjectByKey[active] : undefined;
 const pageTitle = title === 'The Interview Book' ? title : `${title} — The Interview Book`;
 const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : undefined;
 ---
@@ -54,14 +56,16 @@ const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : un
     <a class="wordmark" href={withBase('/')}>
       <span class="wm-the">The</span> Interview Book
     </a>
-    <nav class="volumes" aria-label="Volumes">
-      {SUBJECTS.map((s) => (
-        <a href={withBase(`/${s.key}/`)} data-subject={s.key} aria-current={active === s.key ? 'page' : undefined}>
-          <span class="vol-num">{s.volume}</span>{s.name}
+    <nav class="masthead-nav" aria-label="Volumes">
+      <Library active={active} />
+      {current && (
+        <a class="current-vol" href={withBase(`/${current.key}/`)} data-subject={current.key}>
+          <span class="cv-num">{current.volume}</span>{current.name}
         </a>
-      ))}
-      <span class="vol-sep" aria-hidden="true"></span>
-      <a href={withBase('/demos/')} class="lab-link" aria-current={active === 'demos' ? 'page' : undefined}>Demo Lab</a>
+      )}
+      {active === 'demos' && (
+        <a class="current-vol lab" href={withBase('/demos/')}>Demo Lab</a>
+      )}
     </nav>
     <div class="masthead-tools">
       <Search />
@@ -90,12 +94,21 @@ const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : un
     onScroll();
 
     const menuBtn = document.getElementById('menuBtn');
-    menuBtn?.addEventListener('click', () => {
+    menuBtn?.addEventListener('click', (e) => {
+      // pages without a contents sidebar (home, Demo Lab) open the Library instead
+      if (!document.querySelector('.toc')) {
+        e.stopPropagation();
+        document.dispatchEvent(new Event('library:open'));
+        return;
+      }
       const open = document.body.classList.toggle('toc-open');
       menuBtn.setAttribute('aria-expanded', String(open));
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') document.body.classList.remove('toc-open');
+      if (e.key === 'Escape' && document.body.classList.contains('toc-open')) {
+        document.body.classList.remove('toc-open');
+        menuBtn?.setAttribute('aria-expanded', 'false');
+      }
     });
   </script>
 </body>
