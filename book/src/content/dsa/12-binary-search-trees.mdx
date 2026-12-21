@@ -1,0 +1,122 @@
+---
+title: Binary search trees and balanced trees
+part: Trees & heaps
+order: 12
+level: core
+summary: The BST ordering property, search, insert and delete, validating a BST with ranges, in-order tricks like k-th smallest, and why real systems use balanced trees, B-trees and skip lists.
+---
+
+A **binary search tree (BST)** keeps every node's left subtree smaller and right subtree larger. That ordering makes search, insert and delete O(h) — O(log n) when the tree is balanced — and an in-order traversal yields sorted output. It's the structure behind ordered maps, and B-trees (its many-children cousin) are behind database indexes.
+
+<Analogy>
+  A guessing game: "is the number higher or lower than 50?" Each answer rules out half the remaining possibilities. A BST bakes those questions into its shape.
+</Analogy>
+
+## Search and insert
+
+```ts
+function search(n: TreeNode | null, x: number): TreeNode | null {
+  while (n && n.val !== x) n = x < n.val ? n.left : n.right;
+  return n;
+}
+
+function insert(n: TreeNode | null, x: number): TreeNode {
+  if (!n) return new TreeNode(x);
+  if (x < n.val) n.left = insert(n.left, x); else n.right = insert(n.right, x);
+  return n;
+}
+```
+
+## Delete
+
+Three cases: a leaf (remove it), one child (replace the node with its child), two children (copy the **in-order successor** — the smallest value in the right subtree — into the node, then delete that successor).
+
+<Diagram
+  caption="Deleting 5, which has two children: replace it with its in-order successor 6, then delete the old 6."
+  chart={`flowchart TB
+    N5((5)) --> N3((3))
+    N5 --> N8((8))
+    N3 --> N2((2))
+    N3 --> N4((4))
+    N8 --> N6((6))
+    N8 --> N9((9))
+    N6 --> N7((7))`}
+  steps={[
+    { nodes: ["N5"], text: "5 has two children, so we can't just remove it without breaking the tree." },
+    { nodes: ["N8", "N6"], text: "The in-order successor is the smallest value in the right subtree: go right once, then left as far as possible — 6." },
+    { nodes: ["N5", "N6"], text: "Copy 6 into the root. The ordering still holds: everything left is smaller, everything right is larger." },
+    { nodes: ["N6", "N7"], text: "Delete the old 6 node, which has at most one child (7) — the easy case: its parent adopts 7." },
+  ]}
+/>
+
+## Validate a BST
+
+Checking only `left < node < right` locally is a classic bug: a value deep in the left subtree must also be less than every ancestor it's left of. Pass a valid **range** down:
+
+```ts
+function isValidBST(n: TreeNode | null, lo = -Infinity, hi = Infinity): boolean {
+  if (!n) return true;
+  if (n.val <= lo || n.val >= hi) return false;
+  return isValidBST(n.left, lo, n.val) && isValidBST(n.right, n.val, hi);
+}
+```
+
+(Or: an in-order traversal must be strictly increasing.)
+
+## In-order tricks
+
+- **k-th smallest**: in-order traversal, stop at the k-th visit. With frequent queries, store subtree sizes in each node for O(h).
+- **BST iterator**: the iterative in-order stack, yielding one node per `next()` — amortised O(1), O(h) memory.
+- **Two Sum in a BST**: in-order into a sorted array then two pointers, or two iterators (ascending and descending).
+- **Convert sorted array to balanced BST**: middle element as root, recurse on halves.
+- **Lowest common ancestor in a BST**: walk from the root; split point where p and q go different ways.
+
+## Why balance matters
+
+Inserting sorted data into a plain BST makes a linked list — O(n) per operation. **Self-balancing trees** restore O(log n) with rotations:
+
+| Structure | Idea | Used in |
+|---|---|---|
+| AVL tree | heights differ by ≤ 1; strict balance, fast reads | in-memory indexes |
+| Red-black tree | colouring rules; looser balance, fewer rotations | Java `TreeMap`, C++ `std::map`, Linux scheduler |
+| B-tree / B+ tree | many keys per node, shallow and disk-friendly | database and file-system indexes (see [Indexing](/db/indexing/)) |
+| Skip list | layered linked lists with random promotion | Redis sorted sets, LevelDB memtables |
+
+JavaScript has no built-in ordered map. In interviews, say you'd use a sorted structure (or a heap if you only need the min/max) and write the core logic around it.
+
+## Recognising it
+
+"Sorted order with inserts and deletes", "k-th smallest", "floor/ceiling of a value", "closest value", "range queries", validating ordering.
+
+| Problem | Technique |
+|---|---|
+| Validate BST | range passing |
+| Kth Smallest Element in a BST | in-order, stop early |
+| BST Iterator | stack-based in-order |
+| Insert / Delete Node in a BST | recursive cases |
+| LCA of a BST | split point |
+| Convert Sorted Array to BST | middle as root |
+| Recover BST (two swapped nodes) | in-order, find the two inversions |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you check whether a binary tree is a valid binary search tree?">
+
+Each node must be greater than everything in its left subtree and less than everything in its right subtree, not just its direct children. So I recurse with an allowed range: the root can be anything; going left, the upper bound becomes the current node's value; going right, the lower bound becomes the current value. If any node falls outside its range, it's invalid. That visits each node once: O(n) time and O(h) stack space. An equivalent approach is an in-order traversal checking that values strictly increase.
+
+<Fragment slot="deeper">
+
+- **Duplicates?** Decide a rule (for example, equal goes right) and adjust the comparisons.
+- **Why do databases use B-trees, not BSTs?** Many keys per node keep the tree shallow, so a lookup reads few disk pages.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["BST property", "Left subtree values are smaller and right subtree values larger than the node."],
+  ["In-order successor", "The next larger value: the leftmost node of the right subtree."],
+  ["Self-balancing tree", "A BST that rotates nodes to keep height O(log n)."],
+  ["B-tree", "A balanced tree with many keys per node, designed for disk storage."],
+]} />

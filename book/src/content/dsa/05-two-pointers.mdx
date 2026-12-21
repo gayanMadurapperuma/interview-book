@@ -1,0 +1,134 @@
+---
+title: Two pointers
+part: Linear structures
+order: 5
+level: core
+summary: Opposite-end pointers on sorted input, fast and slow pointers, and merging two sequences — why each is correct, the templates in TypeScript, and the classic problems from Two Sum II to Trapping Rain Water.
+---
+
+**Two pointers** replaces a nested loop with two indices that each move in one direction, so the total work is O(n) instead of O(n²). It works when the structure of the input (usually **sorted order**) tells you which pointer to move.
+
+<Analogy>
+  Finding two people whose heights add up to exactly 3.5 m in a line sorted by height. Start with the shortest and the tallest. Too tall together? The tallest can't pair with anyone, so send them away. Too short? The shortest can't either. Every comparison eliminates someone.
+</Analogy>
+
+## Variant 1: opposite ends
+
+```ts
+// Two Sum II: sorted input, return 1-based indices.
+function twoSumSorted(a: number[], target: number): [number, number] | null {
+  let i = 0, j = a.length - 1;
+  while (i < j) {
+    const sum = a[i] + a[j];
+    if (sum === target) return [i + 1, j + 1];
+    if (sum < target) i++; else j--;
+  }
+  return null;
+}
+```
+
+**Why it's correct**: if `a[i] + a[j]` is too small, `a[i]` paired with anything left of `j` is even smaller, so `a[i]` can't be in any answer — discard it. The symmetric argument discards `a[j]`. No valid pair is ever skipped.
+
+<Diagram
+  caption="Opposite-end pointers on [1, 3, 4, 6, 8, 11] with target 10. Each step discards one element that cannot be part of the answer."
+  chart={`flowchart LR
+    S1["i=1, j=11 → 12 too big → j--"] --> S2["i=1, j=8 → 9 too small → i++"]
+    S2 --> S3["i=3, j=8 → 11 too big → j--"]
+    S3 --> S4["i=3, j=6 → 9 too small → i++"]
+    S4 --> S5["i=4, j=6 → 10 ✓"]`}
+  steps={[
+    { nodes: ["S1"], text: "11 plus the smallest value is already too big, so 11 can't be in any pair. Move j left." },
+    { nodes: ["S2"], text: "1 plus the largest remaining value is too small, so 1 can't be in any pair. Move i right." },
+    { nodes: ["S3", "S4"], text: "Keep discarding: each step removes one candidate, so at most n steps." },
+    { nodes: ["S5"], text: "Found 4 + 6 = 10 in O(n) time and O(1) space." },
+  ]}
+/>
+
+**3Sum** extends this: sort, fix each `a[k]`, run two pointers on the rest for `−a[k]`, and skip duplicate values to avoid repeated triples. O(n²).
+
+**Container With Most Water**: area = `min(h[i], h[j]) × (j − i)`. Move the **shorter** side inward — moving the taller one can never increase the area because the width shrinks and the height is capped by the shorter side.
+
+## Variant 2: fast and slow (same direction)
+
+- **Read/write compaction** (see [Arrays and strings](/dsa/arrays-and-strings/)).
+- **Linked lists**: the fast pointer moves two steps, the slow one step.
+  - Middle of a list: when fast reaches the end, slow is in the middle.
+  - Cycle detection (Floyd): if they ever meet, there's a cycle; reset one to the head and move both one step to find the cycle's start.
+
+```ts
+function hasCycle(head: ListNode | null): boolean {
+  let slow = head, fast = head;
+  while (fast && fast.next) {
+    slow = slow!.next; fast = fast.next.next;
+    if (slow === fast) return true;
+  }
+  return false;
+}
+```
+
+## Variant 3: one pointer per sequence
+
+Merging two sorted arrays, intersecting sorted lists, or checking a subsequence: advance whichever pointer has the smaller value.
+
+```ts
+function isSubsequence(s: string, t: string): boolean {
+  let i = 0;
+  for (let j = 0; j < t.length && i < s.length; j++) if (s[i] === t[j]) i++;
+  return i === s.length;
+}
+```
+
+Merge Sorted Array in place: fill from the **back** so you never overwrite unread values.
+
+## Trapping Rain Water
+
+Water above index i = `min(maxLeft, maxRight) − h[i]`. With two pointers, process whichever side has the smaller running maximum — that side's water level is already determined.
+
+```ts
+function trap(h: number[]): number {
+  let i = 0, j = h.length - 1, lMax = 0, rMax = 0, water = 0;
+  while (i < j) {
+    if (h[i] < h[j]) { lMax = Math.max(lMax, h[i]); water += lMax - h[i]; i++; }
+    else             { rMax = Math.max(rMax, h[j]); water += rMax - h[j]; j--; }
+  }
+  return water;
+}
+```
+
+## Recognising it
+
+- Input is **sorted** (or you can sort it) and you need pairs or triples.
+- "In place", "O(1) extra space", "palindrome", "reverse".
+- Linked list middle, cycle, or k-th from the end.
+
+| Problem | Variant |
+|---|---|
+| Valid Palindrome | opposite ends |
+| Two Sum II, 3Sum, 4Sum | opposite ends after sorting |
+| Container With Most Water | opposite ends, move shorter |
+| Trapping Rain Water | opposite ends with running maxima |
+| Remove Duplicates, Move Zeroes | read/write |
+| Linked List Cycle (I and II), Middle of List | fast/slow |
+| Merge Sorted Array, Is Subsequence | one per sequence |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Why is the two-pointer solution to Two Sum on a sorted array correct?">
+
+I put one pointer at each end. If the sum is too small, the left element paired with any element to the left of the right pointer would be even smaller, so the left element can't be part of any valid pair and I can safely move past it. If the sum is too large, the same argument rules out the right element. Each step discards one element without ever skipping a valid pair, so it finds the answer if one exists, in O(n) time and O(1) space.
+
+<Fragment slot="deeper">
+
+- **Unsorted input?** Sort first (O(n log n)) or use a hash map (O(n) time, O(n) space).
+- **Find the cycle start?** After the meeting point, move one pointer to the head and step both by one; they meet at the start.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Two pointers", "Two indices moving through data to avoid nested loops."],
+  ["Fast and slow pointers", "Pointers moving at different speeds, used for cycles and midpoints."],
+  ["Floyd's cycle detection", "The tortoise-and-hare method for finding a cycle and its start."],
+]} />

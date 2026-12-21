@@ -1,0 +1,152 @@
+---
+title: Graphs, BFS and DFS
+part: Graphs
+order: 15
+level: core
+summary: Representing graphs as adjacency lists, matrices and implicit grids, breadth-first search for shortest unweighted paths, depth-first search for connectivity and cycles, multi-source BFS, and the grid problems that are graphs in disguise.
+---
+
+A **graph** is nodes connected by edges — directed or undirected, weighted or not. Many interview problems are graphs in disguise: a grid of islands, words that differ by one letter, course prerequisites, a social network. Recognising the graph is half the solution; BFS and DFS are the other half.
+
+<Analogy>
+  Exploring a cave system. **BFS** sends a search party that sweeps every tunnel one step from the entrance, then two steps, and so on — so the first time it reaches the exit, that's the shortest route. **DFS** follows one tunnel as deep as it goes, backtracks, and tries the next — good for mapping everything that's connected.
+</Analogy>
+
+## Representations
+
+| Representation | Space | Check edge | Iterate neighbours | Use when |
+|---|---|---|---|---|
+| Adjacency list (`Map` or array of arrays) | O(V + E) | O(degree) | O(degree) | almost always |
+| Adjacency matrix | O(V²) | O(1) | O(V) | small dense graphs |
+| Edge list | O(E) | O(E) | — | Kruskal, Bellman-Ford |
+| Implicit (grid, word ladder) | none stored | compute | compute | grids, state spaces |
+
+```ts
+function buildGraph(n: number, edges: [number, number][], directed = false): number[][] {
+  const g: number[][] = Array.from({ length: n }, () => []);
+  for (const [u, v] of edges) { g[u].push(v); if (!directed) g[v].push(u); }
+  return g;
+}
+```
+
+## Breadth-first search
+
+BFS visits nodes in order of distance from the start, so in an **unweighted** graph the first time you reach a node is via a shortest path.
+
+```ts
+function bfs(g: number[][], start: number): number[] {
+  const dist = new Array(g.length).fill(-1);
+  dist[start] = 0;
+  const q = [start];
+  for (let head = 0; head < q.length; head++) {
+    const u = q[head];
+    for (const v of g[u]) if (dist[v] === -1) { dist[v] = dist[u] + 1; q.push(v); }
+  }
+  return dist;
+}
+```
+
+Mark nodes visited **when you enqueue them**, not when you dequeue — otherwise the same node is queued many times.
+
+<Diagram
+  caption="BFS from A explores in rings: distance 1, then 2, then 3. The first visit to each node is along a shortest path."
+  chart={`flowchart LR
+    A((A)) --> B((B))
+    A --> C((C))
+    B --> D((D))
+    C --> D
+    C --> E((E))
+    D --> F((F))
+    E --> F`}
+  steps={[
+    { nodes: ["A"], text: "Start at A with distance 0. The queue holds [A]." },
+    { nodes: ["B", "C"], text: "Dequeue A and enqueue its unvisited neighbours B and C at distance 1." },
+    { nodes: ["D", "E"], text: "From B and C, reach D and E at distance 2. D is reached via B first and isn't queued again from C." },
+    { nodes: ["F"], text: "F is reached at distance 3. Every node and edge is processed once: O(V + E)." },
+  ]}
+/>
+
+## Depth-first search
+
+DFS goes deep first. It answers reachability, counts connected components, detects cycles, and powers topological sort and backtracking.
+
+```ts
+function countComponents(n: number, edges: [number, number][]): number {
+  const g = buildGraph(n, edges), seen = new Array(n).fill(false);
+  const dfs = (u: number) => { seen[u] = true; for (const v of g[u]) if (!seen[v]) dfs(v); };
+  let count = 0;
+  for (let u = 0; u < n; u++) if (!seen[u]) { count++; dfs(u); }
+  return count;
+}
+```
+
+**Cycle detection**: in an undirected graph, a visited neighbour that isn't your parent means a cycle. In a directed graph, use three colours — unvisited, **in progress** (on the current path), done; reaching an in-progress node is a back edge, so a cycle.
+
+## Grids are graphs
+
+Each cell is a node; its 4 (or 8) neighbours are edges. Mark visited in place or with a `Set` of `"r,c"` strings.
+
+```ts
+function numIslands(grid: string[][]): number {
+  const R = grid.length, C = grid[0].length; let islands = 0;
+  const sink = (r: number, c: number): void => {
+    if (r < 0 || r >= R || c < 0 || c >= C || grid[r][c] !== '1') return;
+    grid[r][c] = '0';
+    sink(r + 1, c); sink(r - 1, c); sink(r, c + 1); sink(r, c - 1);
+  };
+  for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) if (grid[r][c] === '1') { islands++; sink(r, c); }
+  return islands;
+}
+```
+
+## Multi-source BFS
+
+Start BFS from **all sources at once** (distance 0 for each). Rotting Oranges: every rotten orange is a source; the number of BFS levels is the time. Walls and Gates, 01 Matrix, and "distance to the nearest X" all work the same way.
+
+## Bidirectional BFS and state spaces
+
+- **Word Ladder**: nodes are words, edges connect words differing by one letter. Generate neighbours by changing each position to a–z and checking a set. BFS from both ends meeting in the middle cuts the search drastically.
+- **Open the Lock**, **Sliding Puzzle**: nodes are states (strings), edges are moves. BFS gives the minimum number of moves.
+
+## BFS or DFS?
+
+| Need | Use |
+|---|---|
+| Shortest path, unweighted | BFS |
+| Minimum steps / levels / spreading over time | BFS (multi-source if many starts) |
+| Connectivity, components, flood fill | either (DFS is shorter to write) |
+| Cycle detection, topological order | DFS (or Kahn's BFS) |
+| All paths, combinations | DFS / backtracking |
+| Weighted shortest path | Dijkstra — see [Shortest paths](/dsa/shortest-paths/) |
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Marking visited on dequeue in BFS, causing duplicates and blow-ups.
+- Recursive DFS on a 1000×1000 grid overflows the stack in JS; use an explicit stack or BFS.
+- Forgetting disconnected components — loop over all nodes as start points.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Rotting Oranges: how long until all oranges rot, or −1 if some never do?">
+
+It's a shortest-time spreading problem on a grid, so I use breadth-first search with multiple sources. I put every initially rotten orange in the queue at time zero and count the fresh ones. Then I process the queue level by level: each level is one minute, and for every rotten orange I rot its fresh neighbours, decrement the fresh count, and enqueue them. When the queue empties, if fresh oranges remain they're unreachable, so I return −1; otherwise I return the number of levels processed. Each cell is enqueued at most once, so it's O(rows × columns) time and space.
+
+<Fragment slot="deeper">
+
+- **Why BFS, not DFS?** BFS processes cells in order of time, so the level count is the minimum time.
+- **Why multi-source?** Running BFS from each rotten orange separately would repeat work.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Adjacency list", "For each node, the list of its neighbours."],
+  ["BFS", "Breadth-first search; explores by distance and finds shortest unweighted paths."],
+  ["DFS", "Depth-first search; explores one path fully before backtracking."],
+  ["Multi-source BFS", "BFS seeded with several start nodes at distance zero."],
+  ["Connected component", "A maximal set of nodes reachable from each other."],
+]} />

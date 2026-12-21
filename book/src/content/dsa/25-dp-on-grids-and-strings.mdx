@@ -1,0 +1,128 @@
+---
+title: DP on grids and strings
+part: Dynamic programming
+order: 25
+level: advanced
+summary: Two-dimensional dynamic programming — unique paths and minimum path sums on grids, longest common subsequence, edit distance, palindromic substrings and subsequences, and regular-expression matching — with rolling arrays to save memory.
+---
+
+When a problem involves **two indices** — a position in a grid, or positions in two strings — the state becomes `dp[i][j]`. The recipe from [DP fundamentals](/dsa/dp-fundamentals/) is unchanged: define the state, find the last choice, set base cases, fill in order.
+
+<Analogy>
+  Comparing two versions of a document line by line. At every pair of positions you ask: do these lines match (move on in both), or was a line deleted, inserted or changed? Filling a table of "best answer so far for these two prefixes" builds the full diff.
+</Analogy>
+
+## Grid DP
+
+**Unique Paths** (moving only right or down): `dp[r][c] = dp[r-1][c] + dp[r][c-1]`. With obstacles, set blocked cells to 0. **Minimum Path Sum**: `grid[r][c] + min(top, left)`.
+
+```ts
+function minPathSum(g: number[][]): number {
+  const C = g[0].length, dp = new Array(C).fill(Infinity);
+  dp[0] = 0;
+  for (const row of g)
+    for (let c = 0; c < C; c++)
+      dp[c] = row[c] + Math.min(dp[c], c > 0 ? dp[c - 1] : Infinity);   // dp[c] = top, dp[c-1] = left
+  return dp[C - 1];
+}
+```
+
+The **rolling array** keeps only one row: `dp[c]` still holds the cell above before it's overwritten.
+
+Also: **Maximal Square** (`1 + min(top, left, top-left)`), **Dungeon Game** (fill from the bottom-right backwards), **Cherry Pickup** (two walkers moving together: state with both positions).
+
+## Longest common subsequence
+
+`dp[i][j]` = LCS of the first i characters of `a` and the first j of `b`.
+
+```ts
+function lcs(a: string, b: string): number {
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      dp[i][j] = a[i - 1] === b[j - 1] ? dp[i - 1][j - 1] + 1 : Math.max(dp[i - 1][j], dp[i][j - 1]);
+  return dp[a.length][b.length];
+}
+```
+
+<Diagram
+  caption="LCS table for 'ace' vs 'abcde'. A match extends the diagonal; otherwise take the better of dropping a character from either string."
+  chart={`flowchart LR
+    A["row a: a matches a → 1<br/>stays 1 across"] --> C["row c: c matches c<br/>diag 1 + 1 = 2"]
+    C --> E["row e: e matches e<br/>diag 2 + 1 = 3"]
+    E --> R["dp[3][5] = 3 → 'ace'"]`}
+  steps={[
+    { nodes: ["A"], text: "Row 'a': the first column match gives 1, and without further matches the value carries right (max of left and top)." },
+    { nodes: ["C"], text: "Row 'c': at column 'c', characters match, so take the diagonal (LCS of 'a' and 'ab' = 1) plus one." },
+    { nodes: ["E"], text: "Row 'e': matching 'e' extends the diagonal to 3." },
+    { nodes: ["R"], text: "The bottom-right cell is the answer. Walk back through the table to recover the subsequence itself. O(m·n)." },
+  ]}
+/>
+
+## Edit distance
+
+`dp[i][j]` = minimum operations to turn the first i characters of `a` into the first j of `b`. Last operation: match (free), replace, delete or insert.
+
+```ts
+function minDistance(a: string, b: string): number {
+  const m = a.length, n = b.length;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);         // row for i = 0
+  for (let i = 1; i <= m; i++) {
+    const cur = [i, ...new Array(n).fill(0)];
+    for (let j = 1; j <= n; j++)
+      cur[j] = a[i - 1] === b[j - 1]
+        ? prev[j - 1]
+        : 1 + Math.min(prev[j - 1], prev[j], cur[j - 1]);       // replace, delete, insert
+    prev = cur;
+  }
+  return prev[n];
+}
+```
+
+Edit distance powers spell checkers, DNA alignment and diff tools.
+
+## Palindromes
+
+- **Palindromic substrings** (count or longest): expand around each centre — O(n²) time, O(1) space — simpler than a DP table.
+- **Longest Palindromic Subsequence**: `dp[i][j]` over the interval `i..j`: if `s[i] === s[j]` then `2 + dp[i+1][j-1]`, else `max(dp[i+1][j], dp[i][j-1])`. Fill by increasing interval length. (It's also LCS of s and its reverse.)
+- **Palindrome Partitioning II** (min cuts): precompute `isPal[i][j]`, then 1D DP over cut positions.
+
+## Matching problems
+
+- **Regular Expression Matching** (`.` and `*`): `dp[i][j]` = does `s[0..i)` match `p[0..j)`? A `*` either matches zero of the previous element (`dp[i][j-2]`) or one more (`dp[i-1][j]` if the character matches).
+- **Wildcard Matching** (`?` and `*`): `*` matches empty (`dp[i][j-1]`) or one more character (`dp[i-1][j]`).
+- **Distinct Subsequences**, **Interleaving String**, **Shortest Common Supersequence** follow the same two-prefix shape.
+
+## Template for two strings
+
+| Choice at (i, j) | Typical transition |
+|---|---|
+| characters match | `dp[i-1][j-1]` (+1 for LCS) |
+| skip a character of a | `dp[i-1][j]` |
+| skip a character of b | `dp[i][j-1]` |
+| replace | `dp[i-1][j-1] + 1` |
+
+Base cases: an empty prefix (row 0 and column 0). Answer: `dp[m][n]`. Space: keep two rows.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Compute the edit distance between two words.">
+
+I define dp of i, j as the minimum number of operations to turn the first i characters of the first word into the first j characters of the second. If the last characters match, it costs nothing extra: dp of i minus 1, j minus 1. Otherwise I take one plus the minimum of three options: replace the last character, which is dp of i minus 1, j minus 1; delete from the first word, dp of i minus 1, j; or insert into it, dp of i, j minus 1. The base cases are converting to or from an empty string, which take i or j operations. I fill the table row by row and the answer is the bottom-right cell: O(m·n) time, and O(n) space if I keep only two rows.
+
+<Fragment slot="deeper">
+
+- **Recover the operations?** Keep the full table and trace back from the bottom-right corner.
+- **Why two rows suffice?** Each cell depends only on the current and previous rows.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["2D DP", "Dynamic programming with states indexed by two values, such as two string prefixes."],
+  ["Rolling array", "Keeping only the rows of the table that the next row needs."],
+  ["Edit distance", "Minimum inserts, deletes and replacements to turn one string into another."],
+  ["LCS", "Longest common subsequence of two sequences."],
+]} />

@@ -1,0 +1,143 @@
+---
+title: Bit manipulation and math
+part: Techniques
+order: 23
+level: core
+summary: Binary representation and two's complement, the bit tricks interviewers ask for, XOR puzzles, bitmasks as sets, JavaScript's 32-bit and BigInt quirks, and the number theory that appears in coding rounds — GCD, primes, modular arithmetic and fast power.
+---
+
+A few problems are best solved by thinking in **bits** or with a little **number theory**. They're short once you know the trick and nearly impossible if you don't, so it's worth learning the dozen tricks that cover most of them.
+
+<Analogy>
+  A row of light switches. Each switch is a bit; a number is the pattern of switches that are on. Bit operations flip, test and combine switches all at once — a single instruction for the processor.
+</Analogy>
+
+## Operators and representation
+
+| Operator | Meaning | Example (5 = 101, 3 = 011) |
+|---|---|---|
+| `a & b` | AND: both bits set | `5 & 3 = 1` (001) |
+| `a \| b` | OR: either bit set | `5 \| 3 = 7` (111) |
+| `a ^ b` | XOR: bits differ | `5 ^ 3 = 6` (110) |
+| `~a` | NOT: flip all bits | `~5 = -6` |
+| `a << k` | shift left (× 2ᵏ) | `5 << 1 = 10` |
+| `a >> k` | arithmetic shift right (÷ 2ᵏ, keeps sign) | `-8 >> 1 = -4` |
+| `a >>> k` | logical shift right (fills with 0) | `-1 >>> 0 = 4294967295` |
+
+**Two's complement**: negative numbers are stored as `~x + 1`, so `-x` equals `~x + 1` and the top bit is the sign.
+
+**JavaScript quirk**: numbers are 64-bit floats, but bitwise operators convert to **32-bit signed integers**. Values above 2³¹ − 1 wrap. Use `>>> 0` to view as unsigned, and `BigInt` (`1n << 40n`) for larger bit widths.
+
+## The essential tricks
+
+```ts
+const isSet    = (x: number, i: number) => ((x >> i) & 1) === 1;
+const set      = (x: number, i: number) => x | (1 << i);
+const clear    = (x: number, i: number) => x & ~(1 << i);
+const toggle   = (x: number, i: number) => x ^ (1 << i);
+const lowBit   = (x: number) => x & -x;            // lowest set bit (Fenwick trees use this)
+const dropLow  = (x: number) => x & (x - 1);       // clear lowest set bit
+const isPow2   = (x: number) => x > 0 && (x & (x - 1)) === 0;
+
+function popcount(x: number): number {             // number of 1 bits
+  let c = 0;
+  while (x) { x &= x - 1; c++; }                   // Kernighan: one loop per set bit
+  return c;
+}
+```
+
+**Counting Bits** for 0..n with DP: `bits[i] = bits[i >> 1] + (i & 1)`.
+
+## XOR puzzles
+
+XOR's properties — `x ^ x = 0`, `x ^ 0 = x`, commutative and associative — make pairs cancel out.
+
+```ts
+const singleNumber = (nums: number[]) => nums.reduce((a, b) => a ^ b, 0);  // every other number appears twice
+
+function missingNumber(nums: number[]): number {     // 0..n with one missing
+  let x = nums.length;
+  nums.forEach((v, i) => (x ^= i ^ v));
+  return x;
+}
+```
+
+- **Two single numbers**: XOR everything to get `a ^ b`; split numbers by any set bit of that result (it differs between a and b) and XOR each group.
+- **Single Number II** (others appear three times): count each bit position mod 3.
+
+<Diagram
+  caption="Single Number with XOR: duplicate values cancel, leaving the one that appears once."
+  chart={`flowchart LR
+    A["4 ^ 1 ^ 2 ^ 1 ^ 2"] --> B["regroup: 4 ^ (1 ^ 1) ^ (2 ^ 2)"]
+    B --> C["4 ^ 0 ^ 0"]
+    C --> D["4"]`}
+  steps={[
+    { nodes: ["A"], text: "XOR all values together in any order." },
+    { nodes: ["B"], text: "XOR is commutative and associative, so equal values can be paired up." },
+    { nodes: ["C", "D"], text: "x ^ x = 0 and x ^ 0 = x, so only the single number survives. O(n) time, O(1) space." },
+  ]}
+/>
+
+## Bitmasks as sets
+
+An integer with n bits represents a subset of n items: bit i set means item i is included. Iterating `mask` from 0 to `2ⁿ − 1` enumerates all subsets; this powers **bitmask DP** (Travelling Salesman for n ≤ 20, Shortest Path Visiting All Nodes, Partition to K Equal Sum Subsets).
+
+```ts
+for (let mask = 0; mask < 1 << n; mask++) {
+  for (let i = 0; i < n; i++) if (mask & (1 << i)) { /* item i in subset */ }
+}
+// iterate submasks of mask: for (let s = mask; s; s = (s - 1) & mask)
+```
+
+## Math for coding rounds
+
+```ts
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : Math.abs(a));
+const lcm = (a: number, b: number) => (a / gcd(a, b)) * b;
+
+function sieve(n: number): boolean[] {             // primes up to n in O(n log log n)
+  const p = new Array(n + 1).fill(true); p[0] = p[1] = false;
+  for (let i = 2; i * i <= n; i++) if (p[i]) for (let j = i * i; j <= n; j += i) p[j] = false;
+  return p;
+}
+
+function powMod(base: bigint, exp: bigint, mod: bigint): bigint {   // fast exponentiation, O(log exp)
+  let r = 1n; base %= mod;
+  while (exp > 0n) { if (exp & 1n) r = (r * base) % mod; base = (base * base) % mod; exp >>= 1n; }
+  return r;
+}
+```
+
+- **Modulo 10⁹ + 7**: apply `%` after every addition and multiplication. In JS, a product of two numbers near 10⁹ exceeds 2⁵³ and loses precision — use `BigInt` or split the multiplication.
+- **Negative modulo**: `-1 % 5` is `-1` in JS; normalise with `((x % m) + m) % m`.
+- **Overflow checks**: Reverse Integer must return 0 outside the 32-bit range.
+- **Integer division**: `Math.trunc(a / b)` (rounds towards zero), not `Math.floor` for negatives.
+- **Combinatorics**: nCr via Pascal's triangle or factorials with modular inverses.
+- **Geometry basics**: cross product for orientation; squared distances to avoid floating point.
+
+## Recognising it
+
+"Without using + or −" (Sum of Two Integers: XOR for the sum, AND shifted for the carry), "appears once/twice", "power of two/four", "count set bits", "all subsets of n ≤ 20", "modulo 10⁹ + 7", "reverse bits".
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Every number appears twice except one. Find it in O(1) extra space.">
+
+XOR all the numbers together. XOR of a number with itself is zero, XOR with zero leaves a number unchanged, and XOR is commutative and associative, so every pair cancels regardless of order and only the number that appears once remains. That's a single pass, O(n) time and O(1) space. A hash set would also work but needs O(n) space.
+
+<Fragment slot="deeper">
+
+- **Two numbers appear once?** XOR all to get a ^ b, pick a set bit, and split the numbers into two groups by it.
+- **JS caveat?** Bitwise operators work on 32-bit signed integers; use BigInt beyond that.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Two's complement", "The binary encoding of negative integers as ~x + 1."],
+  ["Bitmask", "An integer whose bits represent membership of items in a set."],
+  ["XOR", "Exclusive or; equal bits give 0, so pairs cancel."],
+  ["Fast exponentiation", "Computing powers in O(log n) by squaring."],
+]} />

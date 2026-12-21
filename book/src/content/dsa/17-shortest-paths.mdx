@@ -1,0 +1,121 @@
+---
+title: Shortest paths
+part: Graphs
+order: 17
+level: advanced
+summary: Choosing the right shortest-path algorithm — BFS, 0-1 BFS, Dijkstra, Bellman-Ford, Floyd-Warshall and A* — with Dijkstra implemented in TypeScript, why it fails with negative edges, and modelling extra state such as stops or fuel.
+---
+
+Once edges have **weights** (distances, costs, times), BFS no longer finds the shortest path. The right algorithm depends on the weights: non-negative → Dijkstra; negative → Bellman-Ford; all pairs on a small graph → Floyd-Warshall. Interviewers mostly want Dijkstra, and the judgement to pick it.
+
+<Analogy>
+  Water spreading from a source through pipes of different lengths. It reaches the nearest junction first, then the next nearest, and the first time water reaches any junction is along the shortest route. Dijkstra simulates that spreading with a priority queue.
+</Analogy>
+
+## Which algorithm?
+
+| Graph | Algorithm | Time |
+|---|---|---|
+| Unweighted | BFS | O(V + E) |
+| Weights 0 or 1 | 0-1 BFS (deque) | O(V + E) |
+| Non-negative weights | **Dijkstra** with a heap | O((V + E) log V) |
+| Negative weights, no negative cycles; or "at most k edges" | Bellman-Ford | O(V · E) |
+| All pairs, V ≤ ~400 | Floyd-Warshall | O(V³) |
+| One target, good heuristic (maps, games) | A* | depends on heuristic |
+| DAG | relax in topological order | O(V + E) |
+
+## Dijkstra's algorithm
+
+Keep tentative distances; repeatedly settle the unsettled node with the smallest distance and **relax** its edges.
+
+```ts
+function dijkstra(n: number, edges: [number, number, number][], src: number): number[] {
+  const g: [number, number][][] = Array.from({ length: n }, () => []);
+  for (const [u, v, w] of edges) g[u].push([v, w]);
+  const dist = new Array(n).fill(Infinity); dist[src] = 0;
+  const pq = new MinHeap<[number, number]>((a, b) => a[0] < b[0]);   // [distance, node]
+  pq.push([0, src]);
+  while (pq.size) {
+    const [d, u] = pq.pop()!;
+    if (d > dist[u]) continue;                       // stale entry: already settled better
+    for (const [v, w] of g[u]) {
+      if (d + w < dist[v]) { dist[v] = d + w; pq.push([dist[v], v]); }
+    }
+  }
+  return dist;
+}
+```
+
+(`MinHeap` is from [Heaps and priority queues](/dsa/heaps-and-priority-queues/).) Instead of a decrease-key operation, push duplicates and **skip stale entries** — simpler and just as fast in practice.
+
+<Diagram
+  caption="Dijkstra from S. The node with the smallest tentative distance is settled next; relaxing its edges can lower its neighbours' distances."
+  chart={`flowchart LR
+    S((S)) -- "4" --> A((A))
+    S -- "1" --> B((B))
+    B -- "2" --> A
+    A -- "1" --> C((C))
+    B -- "5" --> C`}
+  steps={[
+    { nodes: ["S"], text: "dist(S) = 0. Relax S's edges: A = 4, B = 1." },
+    { nodes: ["B"], text: "B has the smallest tentative distance (1), so it's settled. Relax: A = min(4, 1 + 2) = 3, C = 1 + 5 = 6." },
+    { nodes: ["A"], text: "A (3) is next. Relax: C = min(6, 3 + 1) = 4." },
+    { nodes: ["C"], text: "C is settled at 4 via S → B → A → C. Once settled, a node's distance never changes — because no edge is negative." },
+  ]}
+/>
+
+**Why negative edges break it**: Dijkstra assumes that once a node is the closest unsettled one, no later path can be shorter. A negative edge discovered later can undercut a settled distance.
+
+## Extra state: modelling the problem
+
+Many "shortest path with a constraint" problems become Dijkstra or BFS on **(node, state)** pairs:
+
+- **Cheapest Flights Within K Stops**: state = (city, stops used). Bellman-Ford limited to k + 1 rounds also works neatly.
+- **Path With Minimum Effort**: cost of a path = max edge on it; Dijkstra works with `max` instead of `+`. (Binary search on the answer + BFS also works.)
+- **Network Delay Time**: Dijkstra from the source; answer = max distance (or −1 if unreachable).
+- **Swim in Rising Water**: minimise the maximum elevation on the path — Dijkstra with max, or union-find adding cells in height order.
+- **Shortest path visiting all nodes**: BFS over (node, visited-bitmask).
+
+## Bellman-Ford
+
+Relax **every edge** V − 1 times. If a V-th round still improves something, there's a negative cycle.
+
+```ts
+function bellmanFord(n: number, edges: [number, number, number][], src: number, maxEdges = n - 1): number[] {
+  let dist = new Array(n).fill(Infinity); dist[src] = 0;
+  for (let i = 0; i < maxEdges; i++) {
+    const next = dist.slice();                       // copy → at most i+1 edges per path
+    for (const [u, v, w] of edges) if (dist[u] + w < next[v]) next[v] = dist[u] + w;
+    dist = next;
+  }
+  return dist;
+}
+```
+
+## Floyd-Warshall and A*
+
+- **Floyd-Warshall**: `d[i][j] = min(d[i][j], d[i][k] + d[k][j])` for every intermediate k. All pairs in three loops; good for small graphs and transitive closure.
+- **A***: Dijkstra ordered by `distance so far + heuristic estimate to target`. With an admissible heuristic (never overestimates, like straight-line distance), it's still optimal and explores far fewer nodes — the basis of route planning (see [Uber deep dives](/sdi/uber-deep-dives/) for ETA routing).
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does Dijkstra's algorithm work, and when can't you use it?">
+
+Dijkstra finds shortest paths from one source when all edge weights are non-negative. It keeps a tentative distance for every node, starting at zero for the source and infinity elsewhere, and a min-heap of nodes by distance. It repeatedly takes the closest unsettled node — whose distance is now final — and relaxes its outgoing edges, lowering a neighbour's distance if going through this node is shorter and pushing it onto the heap. Stale heap entries are skipped. With a binary heap it runs in O((V + E) log V). It fails with negative edges, because a later negative edge could undercut a distance already treated as final; then I'd use Bellman-Ford, and for unweighted graphs plain BFS is enough.
+
+<Fragment slot="deeper">
+
+- **Reconstruct the path?** Store each node's predecessor when relaxing, then walk back from the target.
+- **At most k stops?** Bellman-Ford limited to k + 1 rounds, or Dijkstra over (node, stops) states.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Relaxation", "Updating a node's distance if a path through another node is shorter."],
+  ["Dijkstra", "Greedy single-source shortest paths for non-negative weights using a priority queue."],
+  ["Bellman-Ford", "Relaxes all edges repeatedly; handles negative weights and detects negative cycles."],
+  ["A*", "Dijkstra guided by a heuristic estimate of the remaining distance."],
+]} />

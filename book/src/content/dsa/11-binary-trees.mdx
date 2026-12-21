@@ -1,0 +1,164 @@
+---
+title: Binary trees and traversals
+part: Trees & heaps
+order: 11
+level: core
+summary: Tree vocabulary, depth-first traversals (pre-, in-, post-order) recursively and iteratively, breadth-first level-order traversal, and the two ways to think about tree recursion — passing information down and returning it up.
+---
+
+A **binary tree** is a set of nodes where each node has at most two children. Trees are the gateway to recursion: almost every tree problem is "solve it for the left subtree, solve it for the right subtree, combine".
+
+<Analogy>
+  A family tree read in reverse, or a company org chart. To count everyone in a department, each manager asks their two deputies for their headcount, adds them, and adds one for themselves.
+</Analogy>
+
+## Vocabulary
+
+- **Root**, **leaf** (no children), **height** (longest root-to-leaf path), **depth** (distance from the root).
+- **Balanced**: heights of subtrees differ by at most 1 everywhere, so height is O(log n). A skewed tree has height O(n).
+- **Complete**: every level full except possibly the last, filled left to right (the shape of a heap).
+
+```ts
+class TreeNode {
+  constructor(public val: number, public left: TreeNode | null = null, public right: TreeNode | null = null) {}
+}
+```
+
+## Depth-first traversals
+
+<Diagram
+  caption="The three DFS orders differ only in when the node itself is visited relative to its subtrees."
+  chart={`flowchart TB
+    A((1)) --> B((2))
+    A --> C((3))
+    B --> D((4))
+    B --> E((5))
+    C --> F((6))`}
+  steps={[
+    { nodes: ["A", "B", "D", "E", "C", "F"], text: "**Pre-order** (node, left, right): 1, 2, 4, 5, 3, 6. Used to copy or serialise a tree — parents before children." },
+    { nodes: ["D", "B", "E", "A", "C", "F"], text: "**In-order** (left, node, right): 4, 2, 5, 1, 3, 6. On a binary search tree this gives sorted order." },
+    { nodes: ["D", "E", "B", "F", "C", "A"], text: "**Post-order** (left, right, node): 4, 5, 2, 6, 3, 1. Used when a node needs its children's results first — heights, deleting a tree." },
+  ]}
+/>
+
+```ts
+function inorder(root: TreeNode | null, out: number[] = []): number[] {
+  if (!root) return out;
+  inorder(root.left, out); out.push(root.val); inorder(root.right, out);
+  return out;
+}
+
+// Iterative in-order with an explicit stack (no recursion depth limits).
+function inorderIter(root: TreeNode | null): number[] {
+  const out: number[] = [], st: TreeNode[] = [];
+  let cur = root;
+  while (cur || st.length) {
+    while (cur) { st.push(cur); cur = cur.left; }
+    cur = st.pop()!; out.push(cur.val); cur = cur.right;
+  }
+  return out;
+}
+```
+
+## Breadth-first: level order
+
+```ts
+function levelOrder(root: TreeNode | null): number[][] {
+  if (!root) return [];
+  const out: number[][] = []; let level = [root];
+  while (level.length) {
+    out.push(level.map((n) => n.val));
+    const next: TreeNode[] = [];
+    for (const n of level) { if (n.left) next.push(n.left); if (n.right) next.push(n.right); }
+    level = next;
+  }
+  return out;
+}
+```
+
+Variants: zigzag order, right side view (last of each level), average of levels, minimum depth (first leaf found), connect next pointers.
+
+## Two ways to think recursively
+
+**1. Return information up (bottom-up)** — the function returns something about the subtree:
+
+```ts
+const maxDepth = (n: TreeNode | null): number => (n ? 1 + Math.max(maxDepth(n.left), maxDepth(n.right)) : 0);
+
+// Diameter: longest path between any two nodes. Return height; track the best path through each node.
+function diameter(root: TreeNode | null): number {
+  let best = 0;
+  const height = (n: TreeNode | null): number => {
+    if (!n) return 0;
+    const l = height(n.left), r = height(n.right);
+    best = Math.max(best, l + r);
+    return 1 + Math.max(l, r);
+  };
+  height(root);
+  return best;
+}
+```
+
+The same "return one thing, track a global best" shape solves **Binary Tree Maximum Path Sum** and **Balanced Binary Tree** (return −1 for unbalanced).
+
+**2. Pass information down (top-down)** — carry state from the root, like a running sum or valid range:
+
+```ts
+function hasPathSum(n: TreeNode | null, remaining: number): boolean {
+  if (!n) return false;
+  if (!n.left && !n.right) return remaining === n.val;
+  return hasPathSum(n.left, remaining - n.val) || hasPathSum(n.right, remaining - n.val);
+}
+```
+
+## More classics
+
+| Problem | Approach |
+|---|---|
+| Invert Binary Tree | swap children recursively |
+| Same Tree / Symmetric Tree | compare two trees in lockstep |
+| Subtree of Another Tree | same-tree check at each node (or serialise + string search) |
+| Lowest Common Ancestor | return the node if found in both subtrees |
+| Construct from Preorder + Inorder | root = first of preorder; split inorder at root (index map) |
+| Serialize and Deserialize | pre-order with null markers |
+| Count Good Nodes, Path Sum II | top-down with running max / path |
+| Binary Tree Maximum Path Sum | bottom-up gain + global best |
+
+```ts
+function lowestCommonAncestor(root: TreeNode | null, p: TreeNode, q: TreeNode): TreeNode | null {
+  if (!root || root === p || root === q) return root;
+  const l = lowestCommonAncestor(root.left, p, q), r = lowestCommonAncestor(root.right, p, q);
+  return l && r ? root : l ?? r;
+}
+```
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Forgetting the null base case.
+- Confusing height (counts nodes or edges?) — say which you mean.
+- Recursion depth on skewed trees with 10⁵ nodes can overflow the JS stack; use an iterative traversal.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Find the diameter of a binary tree.">
+
+The longest path between two nodes either passes through the root or lies entirely in one subtree, and at any node the longest path through it is the height of its left subtree plus the height of its right subtree. So I write a post-order helper that returns the height of a subtree, and at each node, after getting the left and right heights, I update a running best with their sum. The helper returns one plus the larger height. Each node is visited once, so it's O(n) time and O(h) space for the recursion, where h is the height.
+
+<Fragment slot="deeper">
+
+- **Why post-order?** A node needs both children's heights before it can compute its own value.
+- **Iterative version?** Post-order with a stack and a map of computed heights.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Height", "Length of the longest path from a node down to a leaf."],
+  ["Pre/in/post-order", "DFS orders visiting the node before, between, or after its subtrees."],
+  ["Level order", "Breadth-first traversal, one depth at a time."],
+  ["Lowest common ancestor", "The deepest node that has both target nodes as descendants."],
+]} />

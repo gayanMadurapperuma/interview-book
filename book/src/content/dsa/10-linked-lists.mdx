@@ -1,0 +1,147 @@
+---
+title: Linked lists
+part: Linear structures
+order: 10
+level: core
+summary: Singly and doubly linked lists, the dummy-head trick, reversing a list iteratively and recursively, merging, finding the k-th from the end, and building an LRU cache from a hash map plus a doubly linked list.
+---
+
+A **linked list** stores each value in a node that points to the next. Insertion and deletion at a known node are O(1) — no shifting — but finding the i-th element is O(n). Interview questions test careful pointer manipulation more than anything else.
+
+<Analogy>
+  A treasure hunt. Each clue tells you where the next clue is. Inserting a new stop is easy — change one clue to point to it — but to reach stop 10 you must follow the first nine.
+</Analogy>
+
+## The node and the dummy head
+
+```ts
+class ListNode {
+  constructor(public val: number, public next: ListNode | null = null) {}
+}
+```
+
+A **dummy (sentinel) head** before the real head removes special cases when the head itself might change (deleting it, merging into an empty list):
+
+```ts
+function removeElements(head: ListNode | null, val: number): ListNode | null {
+  const dummy = new ListNode(0, head);
+  let cur = dummy;
+  while (cur.next) {
+    if (cur.next.val === val) cur.next = cur.next.next;
+    else cur = cur.next;
+  }
+  return dummy.next;
+}
+```
+
+## Reversing a list
+
+The most-asked linked-list operation. Keep three pointers: previous, current, next.
+
+```ts
+function reverseList(head: ListNode | null): ListNode | null {
+  let prev: ListNode | null = null, cur = head;
+  while (cur) {
+    const next = cur.next;     // 1. remember the rest
+    cur.next = prev;           // 2. reverse this link
+    prev = cur;                // 3. advance prev
+    cur = next;                //    and cur
+  }
+  return prev;
+}
+```
+
+<Diagram
+  caption="Reversing 1 → 2 → 3. Each step flips one link; prev ends up at the new head."
+  chart={`flowchart LR
+    S0["null ← · 1 → 2 → 3"] --> S1["null ← 1 · 2 → 3"]
+    S1 --> S2["null ← 1 ← 2 · 3"]
+    S2 --> S3["null ← 1 ← 2 ← 3 · (prev = 3)"]`}
+  steps={[
+    { nodes: ["S0"], text: "prev is null, cur is 1. Save next = 2 before changing anything." },
+    { nodes: ["S1"], text: "Point 1 back at null; move prev to 1 and cur to 2." },
+    { nodes: ["S2"], text: "Point 2 back at 1; advance." },
+    { nodes: ["S3"], text: "Point 3 back at 2. cur is null, so stop: prev (3) is the new head. O(n) time, O(1) space." },
+  ]}
+/>
+
+Recursive version (O(n) stack):
+
+```ts
+function reverseRec(head: ListNode | null): ListNode | null {
+  if (!head || !head.next) return head;
+  const newHead = reverseRec(head.next);
+  head.next.next = head; head.next = null;
+  return newHead;
+}
+```
+
+Variants: **Reverse Linked List II** (reverse between positions), **Reverse Nodes in k-Group**, **Palindrome Linked List** (find middle, reverse second half, compare), **Reorder List** (middle + reverse + interleave).
+
+## Other core techniques
+
+- **Merge two sorted lists**: dummy head, attach the smaller node each step. **Merge k lists**: a min-heap of the k heads, O(N log k).
+- **k-th from the end**: move a lead pointer k steps ahead, then move both until the lead reaches the end.
+- **Middle and cycles**: fast/slow pointers (see [Two pointers](/dsa/two-pointers/)).
+- **Intersection of two lists**: walk A then B, and B then A; the pointers meet at the intersection (or both reach null) after at most a + b steps.
+- **Copy List with Random Pointer**: map old node → new node, or interleave copies into the list.
+
+## LRU cache: hash map + doubly linked list
+
+A **Least Recently Used** cache needs O(1) `get` and `put` and must evict the least recently used entry. A `Map` finds nodes in O(1); a **doubly linked list** keeps usage order and lets you move or remove any node in O(1).
+
+```ts
+class LRUCache {
+  private map = new Map<number, DNode>();
+  private head = new DNode(0, 0); private tail = new DNode(0, 0);  // sentinels
+  constructor(private cap: number) { this.head.next = this.tail; this.tail.prev = this.head; }
+
+  get(key: number): number {
+    const n = this.map.get(key);
+    if (!n) return -1;
+    this.remove(n); this.addFront(n);
+    return n.val;
+  }
+  put(key: number, val: number): void {
+    const old = this.map.get(key);
+    if (old) this.remove(old);
+    const n = new DNode(key, val);
+    this.addFront(n); this.map.set(key, n);
+    if (this.map.size > this.cap) {
+      const lru = this.tail.prev!;
+      this.remove(lru); this.map.delete(lru.key);
+    }
+  }
+  private remove(n: DNode) { n.prev!.next = n.next; n.next!.prev = n.prev; }
+  private addFront(n: DNode) { n.next = this.head.next; n.prev = this.head; this.head.next!.prev = n; this.head.next = n; }
+}
+class DNode { prev: DNode | null = null; next: DNode | null = null; constructor(public key: number, public val: number) {} }
+```
+
+In JavaScript, a `Map` alone also works because it iterates in insertion order: on access, delete and re-insert; evict `map.keys().next().value`. Interviewers often want the explicit list to see you understand the mechanics.
+
+## Recognising it
+
+Pointer re-wiring, O(1) insert/delete at known positions, ordering by recency (LRU), merging sorted sequences.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design an LRU cache with O(1) get and put.">
+
+I'd combine a hash map with a doubly linked list. The list keeps entries in order of use, most recent at the front, least recent at the back, with sentinel head and tail nodes so there are no edge cases. The map goes from key to list node. On get, I look up the node, unlink it and move it to the front, and return its value. On put, I remove any existing node for the key, insert a new node at the front and record it in the map; if that takes us over capacity, I remove the node just before the tail and delete its key from the map. Every step is pointer changes or map operations, so both get and put are O(1).
+
+<Fragment slot="deeper">
+
+- **Why doubly linked?** Removing a node needs its predecessor, which a singly linked list can't give in O(1).
+- **Thread safety?** Guard operations with a lock, or shard the cache by key.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Dummy head", "A placeholder node before the real head that removes edge cases."],
+  ["Doubly linked list", "Nodes with next and previous pointers, allowing O(1) removal of a known node."],
+  ["LRU cache", "A cache that evicts the least recently used entry when full."],
+]} />

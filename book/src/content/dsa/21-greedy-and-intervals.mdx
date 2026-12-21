@@ -1,0 +1,136 @@
+---
+title: Greedy algorithms and intervals
+part: Techniques
+order: 21
+level: core
+summary: When taking the locally best choice is globally optimal, how to argue it with an exchange argument, the interval patterns — merge, insert, schedule, meeting rooms — and classic greedy problems like jump game and gas station.
+---
+
+A **greedy** algorithm makes the choice that looks best right now and never reconsiders. When it works it's simple and fast — usually a sort plus one pass — but it only works when you can show a local choice never hurts the global answer. Interval problems are the most common greedy family in interviews.
+
+<Analogy>
+  Giving change with coins of 100, 50, 20, 10, 5 and 1: always hand over the largest coin that fits. For these denominations it's optimal. With coins of 1, 3 and 4, greedy gives 4 + 1 + 1 for 6 while 3 + 3 is better — greedy needs a reason to be trusted.
+</Analogy>
+
+## Proving greedy: the exchange argument
+
+Take any optimal solution that differs from the greedy one at the first choice. Show you can **swap** in the greedy choice without making it worse. Then greedy is optimal too. If you can't find a counter-example with small cases *and* can sketch this swap, greedy is likely right; if a small example breaks it, switch to DP.
+
+## Intervals: sort first
+
+Almost every interval problem starts by sorting — by **start** for merging, by **end** for scheduling.
+
+```ts
+function merge(intervals: [number, number][]): [number, number][] {
+  intervals.sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const [s, e] of intervals) {
+    const last = out[out.length - 1];
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);   // overlap: extend
+    else out.push([s, e]);
+  }
+  return out;
+}
+```
+
+<Diagram
+  caption="Merging intervals sorted by start: each interval either extends the last merged one or starts a new one."
+  chart={`flowchart LR
+    I["[1,3] [2,6] [8,10] [9,12] [15,18]"] --> A["[1,3] + [2,6] overlap → [1,6]"]
+    A --> B["[8,10] starts after 6 → new"]
+    B --> C["[9,12] overlaps → [8,12]"]
+    C --> D["[15,18] → new"]
+    D --> O["[1,6] [8,12] [15,18]"]`}
+  steps={[
+    { nodes: ["I"], text: "Sort by start time so overlapping intervals sit next to each other. O(n log n)." },
+    { nodes: ["A"], text: "2 ≤ 3, so [2,6] overlaps [1,3]: extend the end to max(3, 6)." },
+    { nodes: ["B", "C"], text: "8 > 6 starts a new group; [9,12] overlaps it and extends it to 12." },
+    { nodes: ["O"], text: "One pass after sorting. Use max for the end — a long interval can contain later ones." },
+  ]}
+/>
+
+### Scheduling: sort by end
+
+**Non-overlapping Intervals** (remove the fewest to make the rest disjoint) and **Maximum number of meetings**: sort by **end** time and always keep the interval that finishes first — it leaves the most room for the rest (exchange argument: swapping any first choice for the earliest-ending one can't cause a conflict).
+
+```ts
+function eraseOverlapIntervals(iv: [number, number][]): number {
+  iv.sort((a, b) => a[1] - b[1]);
+  let end = -Infinity, kept = 0;
+  for (const [s, e] of iv) if (s >= end) { kept++; end = e; }
+  return iv.length - kept;
+}
+```
+
+**Minimum Number of Arrows to Burst Balloons** is the same: one arrow at each kept interval's end.
+
+### Meeting rooms
+
+- **Can one person attend all?** Sort by start; any overlap between neighbours → no.
+- **How many rooms?** Either a min-heap of end times (see [Heaps](/dsa/heaps-and-priority-queues/)), or a **sweep line**: +1 at each start, −1 at each end, process events in time order (ends before starts at equal times), track the maximum.
+
+```ts
+function minMeetingRooms(iv: [number, number][]): number {
+  const starts = iv.map((x) => x[0]).sort((a, b) => a - b);
+  const ends = iv.map((x) => x[1]).sort((a, b) => a - b);
+  let rooms = 0, best = 0, j = 0;
+  for (let i = 0; i < starts.length; i++) {
+    while (ends[j] <= starts[i]) { j++; rooms--; }
+    rooms++; best = Math.max(best, rooms);
+  }
+  return best;
+}
+```
+
+Also: **Insert Interval** (add before / merge overlapping / add after), **Interval List Intersections** (two pointers, advance the one that ends first), **Employee Free Time** (merge all, gaps are free time).
+
+## Classic greedy problems
+
+| Problem | Greedy choice |
+|---|---|
+| Jump Game | track the farthest reachable index |
+| Jump Game II | BFS-like levels: jumps = times you pass the current reach |
+| Gas Station | if total gas ≥ total cost, start after the point where the running tank went negative |
+| Best Time to Buy and Sell Stock II | take every positive day-to-day gain |
+| Partition Labels | extend the part to the last occurrence of every char in it |
+| Task Scheduler | most frequent task determines the frame: `(maxCount − 1)(n + 1) + numMax` |
+| Candy | two passes: left-to-right and right-to-left |
+| Boats to Save People | sort; pair heaviest with lightest if they fit |
+| Assign Cookies | sort both; smallest cookie that satisfies each child |
+
+```ts
+function canJump(nums: number[]): boolean {
+  let reach = 0;
+  for (let i = 0; i < nums.length; i++) {
+    if (i > reach) return false;
+    reach = Math.max(reach, i + nums[i]);
+  }
+  return true;
+}
+```
+
+## Recognising it
+
+"Minimum number of…", "maximum number of non-overlapping…", intervals and schedules, "is it possible to reach", and a sort that makes the best choice obvious. If a small counter-example defeats the obvious choice, it's DP instead.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Given meetings with start and end times, what's the minimum number of rooms needed?">
+
+The answer is the maximum number of meetings happening at the same moment. I sort the start times and end times separately and sweep through the starts: before placing a meeting, I release every meeting that has ended by its start time, then allocate a room and update the maximum. Equivalently I could keep a min-heap of end times and reuse the earliest-finishing room if it's free. Sorting dominates, so it's O(n log n) time and O(n) space.
+
+<Fragment slot="deeper">
+
+- **Equal end and start times?** Process the end first, so a room freed at 10:00 can be reused at 10:00.
+- **Why is the sweep correct?** At each start, the rooms in use equal the meetings started minus the meetings ended.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Greedy algorithm", "Makes the locally best choice at each step without revisiting it."],
+  ["Exchange argument", "A proof that swapping an optimal solution's choice for the greedy one doesn't make it worse."],
+  ["Sweep line", "Processing start and end events in sorted order to track overlaps."],
+]} />

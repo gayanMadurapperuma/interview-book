@@ -1,0 +1,143 @@
+---
+title: Tries (prefix trees)
+part: Trees & heaps
+order: 14
+level: core
+summary: Storing strings character by character for fast prefix queries, insert and search in O(length), autocomplete, word search on a grid with a trie, wildcard matching, and binary tries for maximum XOR.
+---
+
+A **trie** stores a set of strings as a tree where each edge is a character and each path from the root spells a prefix. Lookup cost depends on the **length of the word**, not the number of words — ideal for prefix search, autocomplete and searching many words at once.
+
+<Analogy>
+  A paper dictionary's thumb index. To find "cart", you open at C, then the A section, then R — each letter narrows the search, and every word beginning "car" sits together.
+</Analogy>
+
+## Structure
+
+<Diagram
+  caption="A trie holding car, cart, care and cat. Shared prefixes share nodes; a flag marks where a complete word ends."
+  chart={`flowchart TB
+    R(("root")) --> C(("c"))
+    C --> A(("a"))
+    A --> RR(("r ✓"))
+    A --> T(("t ✓"))
+    RR --> T2(("t ✓"))
+    RR --> E(("e ✓"))`}
+  steps={[
+    { nodes: ["R", "C", "A"], text: "All four words start with 'ca', so they share those nodes. Storage is proportional to total characters, minus shared prefixes." },
+    { nodes: ["RR"], text: "The node for 'car' is marked as the end of a word, but it also continues to 'cart' and 'care'." },
+    { nodes: ["T2", "E"], text: "A prefix query like 'car' walks three nodes, then everything below is a completion." },
+    { nodes: ["T"], text: "'cat' branches off at 'ca'. Searching any word costs O(word length) regardless of how many words are stored." },
+  ]}
+/>
+
+```ts
+class TrieNode {
+  children = new Map<string, TrieNode>();
+  isWord = false;
+}
+
+class Trie {
+  root = new TrieNode();
+  insert(word: string): void {
+    let n = this.root;
+    for (const c of word) {
+      if (!n.children.has(c)) n.children.set(c, new TrieNode());
+      n = n.children.get(c)!;
+    }
+    n.isWord = true;
+  }
+  private walk(s: string): TrieNode | null {
+    let n: TrieNode | undefined = this.root;
+    for (const c of s) { n = n.children.get(c); if (!n) return null; }
+    return n;
+  }
+  search(word: string) { return this.walk(word)?.isWord ?? false; }
+  startsWith(prefix: string) { return this.walk(prefix) !== null; }
+}
+```
+
+For lowercase-only input, an array of 26 children is faster than a `Map`.
+
+## Autocomplete
+
+Walk to the prefix node, then DFS below it to collect words. For "top 3 suggestions", store at each node the best few completions (precomputed by popularity) so a query is O(prefix length). That's the core of a typeahead system design.
+
+## Word Search II: many words on a grid
+
+Searching each word separately with DFS is slow. Put all words in a trie and run **one** DFS from each cell, following trie edges; prune as soon as the path isn't a prefix of any word.
+
+```ts
+function findWords(board: string[][], words: string[]): string[] {
+  const root = new TrieNode() as TrieNode & { word?: string };
+  for (const w of words) {
+    let n: any = root;
+    for (const c of w) n = n.children.get(c) ?? (n.children.set(c, new TrieNode()), n.children.get(c));
+    n.word = w;
+  }
+  const out: string[] = [], R = board.length, C = board[0].length;
+  const dfs = (r: number, c: number, parent: any) => {
+    const ch = board[r][c], node = parent.children.get(ch);
+    if (!node) return;
+    if (node.word) { out.push(node.word); node.word = undefined; }   // avoid duplicates
+    board[r][c] = '#';
+    for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nr < R && nc >= 0 && nc < C && board[nr][nc] !== '#') dfs(nr, nc, node);
+    }
+    board[r][c] = ch;
+    if (!node.children.size && !node.word) parent.children.delete(ch);   // prune finished branches
+  };
+  for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) dfs(r, c, root);
+  return out;
+}
+```
+
+## Wildcards
+
+**Design Add and Search Words** with `.` matching any letter: on `.`, try every child recursively. Worst case explores many branches, but real inputs prune quickly.
+
+## Binary tries: maximum XOR
+
+Insert numbers bit by bit from the most significant bit. To maximise `x XOR y`, walk the trie choosing the **opposite** bit at each level when it exists. O(32) per query — Maximum XOR of Two Numbers in O(32n).
+
+## Trade-offs
+
+- Memory heavy (a node per character); compress chains of single-child nodes into a **radix tree** (used in routers and HTTP path matching).
+- A hash set is simpler when you only need exact lookup.
+- Sorted arrays with binary search also answer prefix queries, with less memory but slower updates.
+
+## Recognising it
+
+"Prefix", "starts with", "autocomplete", "dictionary of words", "many words searched in a grid", "replace words with roots", "maximum XOR".
+
+| Problem | Technique |
+|---|---|
+| Implement Trie | basic insert/search/startsWith |
+| Design Add and Search Words | trie + DFS on wildcards |
+| Word Search II | trie-guided grid DFS with pruning |
+| Replace Words | shortest root on the path |
+| Search Suggestions System | trie or sort + binary search |
+| Maximum XOR of Two Numbers | binary trie |
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Find all dictionary words that appear in a letter grid. How do you make it fast?">
+
+Searching for each word separately repeats the same grid exploration many times. Instead I insert all words into a trie, then run a single depth-first search from each cell, moving to a neighbouring cell only if the next letter is a child of the current trie node. That prunes paths as soon as they stop being a prefix of any word. When I reach a node that ends a word, I record it and clear the flag so it isn't reported twice, and I delete trie branches once they're exhausted to prune even more. I mark visited cells in place and restore them on the way back.
+
+<Fragment slot="deeper">
+
+- **Complexity?** Roughly O(cells × 4 × 3^(L−1)) worst case for maximum word length L, but pruning makes it far smaller in practice.
+- **Memory?** Proportional to the total characters across words.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Trie", "A tree of characters where each path from the root is a prefix."],
+  ["Radix tree", "A compressed trie that merges chains of single-child nodes."],
+  ["Binary trie", "A trie over the bits of numbers, used for XOR problems."],
+]} />

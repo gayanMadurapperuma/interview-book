@@ -1,10 +1,11 @@
-export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi';
+export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi' | 'dsa' | 'lld' | 'beh' | 'cs' | 'dlv';
 
-export type ShelfKey = 'lang' | 'backend' | 'infra' | 'data-ai' | 'practice';
+export type ShelfKey = 'lang' | 'cs' | 'backend' | 'infra' | 'data-ai' | 'practice';
 
 /** Shelves group volumes in the Library menu and on the home page. A new volume only declares its shelf. */
 export const SHELVES: { key: ShelfKey; name: string }[] = [
   { key: 'lang', name: 'Languages' },
+  { key: 'cs', name: 'Computer Science' },
   { key: 'backend', name: 'Backend' },
   { key: 'infra', name: 'Infrastructure' },
   { key: 'data-ai', name: 'Data & AI' },
@@ -101,6 +102,36 @@ export const SUBJECTS: Subject[] = [
     tagline: 'Five full interview designs, one per pattern family.',
     blurb: 'What top companies ask in the system design round, grouped into pattern families, and five designs worked end to end the way you would in the interview: requirements, estimates, APIs and data, the high-level design, algorithm deep dives, failure handling, and how to adapt each pattern to related questions.',
     parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator'],
+  },
+  {
+    key: 'dsa', name: 'Algorithms & Data Structures', short: 'DSA', volume: 'XIV', shelf: 'cs',
+    tagline: 'The coding round: patterns, proofs and TypeScript.',
+    blurb: 'Everything the coding round tests, in TypeScript: complexity, the core data structures, graph and tree algorithms, the problem-solving patterns that cover most interview questions, dynamic programming, and how to work through a problem out loud.',
+    parts: ['Foundations', 'Linear structures', 'Trees & heaps', 'Graphs', 'Techniques', 'Dynamic programming', 'Interview practice'],
+  },
+  {
+    key: 'lld', name: 'Low-Level Design & Architecture', short: 'LLD', volume: 'XV', shelf: 'backend',
+    tagline: 'SOLID, patterns, clean architecture, LLD rounds.',
+    blurb: 'Designing code that lasts: SOLID and the design patterns backends actually use, clean and hexagonal architecture, domain-driven design, refactoring, and the low-level design interview worked end to end on six classic problems.',
+    parts: ['Principles', 'Design patterns', 'Architecture', 'LLD interviews'],
+  },
+  {
+    key: 'beh', name: 'Behavioural & Career', short: 'Beh', volume: 'XVI', shelf: 'practice',
+    tagline: 'Stories, seniority signals, offers and growth.',
+    blurb: 'The rounds that decide the level: building STAR stories, leadership-principle questions, conflict and failure, what senior and staff signals look like, the resume, negotiating an offer, a prep plan, and staying relevant as AI changes the job.',
+    parts: ['The behavioural round', 'Stories', 'Seniority', 'Career'],
+  },
+  {
+    key: 'cs', name: 'Computer Science Foundations', short: 'CS', volume: 'XVII', shelf: 'cs',
+    tagline: 'OS, concurrency, networking and how code runs.',
+    blurb: 'The theory under every backend: processes, threads, memory and file systems; concurrency, locks and memory models; how networks deliver a request from DNS to TCP, TLS and HTTP/3; and how code is compiled, run and encoded.',
+    parts: ['Operating systems', 'Concurrency', 'Networking', 'Runtimes & data'],
+  },
+  {
+    key: 'dlv', name: 'Testing & Delivery', short: 'Dlv', volume: 'XVIII', shelf: 'infra',
+    tagline: 'Tests, CI/CD, IaC, releases and on-call.',
+    blurb: 'Getting changes to production safely: the testing strategy from unit to contract and property-based tests, TDD, Git workflows, CI/CD pipelines, infrastructure as code with Terraform and CDK, release strategies, SRE practice and incident management.',
+    parts: ['Testing', 'Delivery', 'Infrastructure as code', 'Reliability'],
   },
 ];
 

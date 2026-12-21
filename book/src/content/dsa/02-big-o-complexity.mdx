@@ -1,0 +1,111 @@
+---
+title: Big-O, time and space complexity
+part: Foundations
+order: 2
+level: foundation
+summary: What Big-O measures, the common complexity classes, analysing loops and recursion, amortised cost, space complexity including the call stack, and the costs of JavaScript's built-in operations.
+---
+
+**Big-O** describes how the cost of an algorithm grows as the input grows, ignoring constants and smaller terms. It's the shared language for comparing solutions in an interview: "this is O(n²), we can get to O(n log n) by sorting".
+
+<Analogy>
+  Fuel use on a road trip. Whether your car does 6 or 8 litres per 100 km matters, but what matters far more is whether the trip is 100 km or 10,000 km. Big-O ignores the car (constants) and describes how the trip grows with distance (n).
+</Analogy>
+
+## The common classes
+
+| Big-O | Name | Example | n = 10⁶ |
+|---|---|---|---|
+| O(1) | constant | array index, hash lookup | 1 |
+| O(log n) | logarithmic | binary search | ~20 |
+| O(n) | linear | one pass over an array | 10⁶ |
+| O(n log n) | linearithmic | good sorting | ~2·10⁷ |
+| O(n²) | quadratic | all pairs | 10¹² (too slow) |
+| O(2ⁿ) | exponential | all subsets | impossible |
+| O(n!) | factorial | all permutations | impossible |
+
+<Diagram
+  caption="How the classes compare as n grows: the gap between n log n and n² is what most optimisations close."
+  chart={`flowchart LR
+    A["O(1)"] --> B["O(log n)"] --> C["O(n)"] --> D["O(n log n)"] --> E["O(n²)"] --> F["O(2ⁿ)"] --> G["O(n!)"]
+    C -. "fast enough for n = 10⁶" .- D
+    E -. "fine only for n ≈ 5,000" .- E`}
+/>
+
+## Analysing code
+
+- **Sequential steps add**: O(n) then O(n log n) is O(n log n) — keep the dominant term.
+- **Nested loops multiply**: a loop over n inside a loop over n is O(n²). Over different inputs: O(n · m), not O(n²).
+- **Halving** the problem each step gives O(log n).
+- **Recursion**: cost = (number of calls) × (work per call). A recursion that branches twice to depth n makes ~2ⁿ calls.
+
+```ts
+// O(n²): every pair
+for (let i = 0; i < n; i++)
+  for (let j = i + 1; j < n; j++) check(a[i], a[j]);
+
+// O(n log n): sort, then one pass
+a.sort((x, y) => x - y);
+for (let i = 1; i < n; i++) if (a[i] === a[i - 1]) return true;
+```
+
+### The master theorem, informally
+
+For divide-and-conquer of the form T(n) = a·T(n/b) + O(nᵈ):
+
+- merge sort: 2 halves + linear merge → **O(n log n)**
+- binary search: 1 half + constant work → **O(log n)**
+- tree traversal: visit each node once → **O(n)**
+
+## Amortised cost
+
+Some operations are occasionally expensive but cheap **on average over a sequence**. A dynamic array (JavaScript `Array.push`) doubles its capacity when full: a single push can copy n items, but n pushes cost O(n) total, so each push is **amortised O(1)**.
+
+## Space complexity
+
+Count the extra memory you allocate — and **the call stack**: a recursive DFS on a path-shaped tree of n nodes uses O(n) stack. Say whether the output counts (usually it doesn't).
+
+## JavaScript built-in costs
+
+| Operation | Cost |
+|---|---|
+| `arr[i]`, `arr.push`, `arr.pop` | O(1) (push amortised) |
+| `arr.shift`, `arr.unshift`, `splice` in the middle | **O(n)** — avoid in loops; use an index or a deque |
+| `arr.includes`, `indexOf`, `find` | O(n) |
+| `arr.slice`, spread `[...arr]`, `concat` | O(k) for k items copied |
+| `arr.sort` | O(n log n) (TimSort); pass a comparator for numbers |
+| `Map`/`Set` `get`, `set`, `has`, `delete` | O(1) average |
+| string concatenation in a loop | can be O(n²) — collect parts and `join` |
+| `str.slice`, `str.split` | O(k) |
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Calling `shift()` in a BFS loop — O(n²) overall. Use a head index.
+- Forgetting the cost of `slice` or spread inside recursion.
+- Saying O(n) for two different inputs — it's O(n + m).
+- Ignoring recursion stack space.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What does Big-O tell you, and what's the complexity of your solution?">
+
+Big-O describes how running time or memory grows with input size, keeping only the dominant term and dropping constants, so it compares how solutions scale rather than their exact speed. For my solution, sorting costs O(n log n) and the single pass afterwards is O(n), so the total is O(n log n) time; I sort in place, so extra space is O(1) apart from what the sort uses internally. If we used a hash set instead we'd get O(n) time but O(n) extra space — a classic time-for-space trade-off.
+
+<Fragment slot="deeper">
+
+- **Average vs worst case?** Hash maps are O(1) average but O(n) worst case with many collisions.
+- **What's amortised?** The average cost per operation over a sequence, like dynamic array growth.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Big-O", "An upper bound on how cost grows with input size, ignoring constants."],
+  ["Amortised cost", "Average cost per operation over a worst-case sequence of operations."],
+  ["Space complexity", "Extra memory used, including the recursion stack."],
+  ["Dominant term", "The fastest-growing term, which determines the Big-O."],
+]} />

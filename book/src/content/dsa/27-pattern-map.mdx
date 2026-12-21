@@ -1,0 +1,120 @@
+---
+title: The pattern map
+part: Interview practice
+order: 27
+level: core
+summary: Turning a problem statement into a pattern — the cues in the wording and constraints that point to hashing, two pointers, sliding window, heaps, graphs, binary search, backtracking or DP — plus a 75-problem practice list grouped by pattern and a study plan.
+---
+
+Most coding questions are variations of about fifteen patterns. The fastest way to an approach is to read the statement for **cues** — wording, input shape and constraints — that point to a pattern, then adapt that pattern's template. This chapter is the index for the whole volume.
+
+## Cue → pattern
+
+<Diagram
+  caption="A decision path for choosing a pattern. Start from the input shape, then the question asked."
+  chart={`flowchart TB
+    Q{"What's the input?"} --> AR["Array / string"]
+    Q --> TR["Tree"]
+    Q --> GR["Graph / grid"]
+    AR --> S{"Sorted, or<br/>pairs needed?"}
+    S -- "yes" --> TP["Two pointers /<br/>binary search"]
+    S -- "no" --> CT{"Contiguous<br/>range?"}
+    CT -- "yes" --> SW["Sliding window /<br/>prefix sums"]
+    CT -- "no" --> OP{"Count / best /<br/>possible?"}
+    OP -- "all solutions" --> BT["Backtracking"]
+    OP -- "best, choices repeat" --> DP["Dynamic programming"]
+    OP -- "seen before?" --> HM["Hash map"]
+    TR --> DFS["DFS (return up /<br/>pass down) or BFS levels"]
+    GR --> SP{"Shortest?"}
+    SP -- "unweighted" --> BFS["BFS"]
+    SP -- "weighted" --> DJ["Dijkstra"]
+    SP -- "order / deps" --> TS["Topological sort"]
+    SP -- "groups" --> UF["Union-find / DFS"]`}
+  steps={[
+    { nodes: ["Q", "AR", "S", "TP"], text: "Arrays first: if the input is sorted or you're looking for pairs and triples, think **two pointers** or **binary search**." },
+    { nodes: ["CT", "SW"], text: "'Contiguous subarray/substring' with a condition points to a **sliding window**; with negative numbers or many range queries, **prefix sums**." },
+    { nodes: ["OP", "BT", "DP", "HM"], text: "'All combinations' → **backtracking**. 'Min/max/count' with repeated subproblems → **DP**. 'Have I seen the complement/duplicate?' → **hash map**." },
+    { nodes: ["TR", "DFS"], text: "Trees: decide whether information flows **up** (heights, sums) or **down** (ranges, paths), or whether you need **levels** (BFS)." },
+    { nodes: ["GR", "SP", "BFS", "DJ", "TS", "UF"], text: "Graphs: unweighted shortest → **BFS**; weighted → **Dijkstra**; dependencies → **topological sort**; grouping as edges arrive → **union-find**." },
+  ]}
+/>
+
+| Cue in the problem | Pattern | Chapter |
+|---|---|---|
+| "two numbers that sum to", duplicates, anagrams, frequency | hash map | [Hashing](/dsa/hashing/) |
+| sorted array, pairs/triples, palindrome, in place | two pointers | [Two pointers](/dsa/two-pointers/) |
+| longest/shortest contiguous substring/subarray with a condition | sliding window | [Sliding window](/dsa/sliding-window/) |
+| subarray sum equals k, range sum queries, negatives | prefix sums | [Prefix sums](/dsa/prefix-sums/) |
+| brackets, nesting, next greater/smaller, histogram | stack / monotonic stack | [Stacks](/dsa/stacks-and-monotonic-stacks/) |
+| max in every window, recent N | deque / queue | [Queues and deques](/dsa/queues-and-deques/) |
+| reverse, merge, cycle, LRU | linked list | [Linked lists](/dsa/linked-lists/) |
+| tree height, paths, LCA, serialise | tree DFS/BFS | [Binary trees](/dsa/binary-trees/) |
+| sorted order with updates, k-th smallest in a BST | BST | [BSTs](/dsa/binary-search-trees/) |
+| top/k-th largest, merge k sorted, running median, scheduling | heap | [Heaps](/dsa/heaps-and-priority-queues/) |
+| prefixes, autocomplete, many words in a grid | trie | [Tries](/dsa/tries/) |
+| islands, flood fill, minimum steps, spreading | BFS/DFS | [Graphs](/dsa/graphs-bfs-dfs/) |
+| prerequisites, build order | topological sort | [Topological sort](/dsa/topological-sort/) |
+| weighted cheapest path, network delay | Dijkstra | [Shortest paths](/dsa/shortest-paths/) |
+| connect components as edges arrive, redundant edge, MST | union-find | [Union-find](/dsa/union-find-and-mst/) |
+| sorted search, minimise the maximum, "at least/at most" with a check | binary search | [Binary search](/dsa/binary-search/) |
+| all subsets/permutations/combinations, N-Queens | backtracking | [Backtracking](/dsa/backtracking/) |
+| intervals, meetings, minimum number of… with an obvious best choice | greedy | [Greedy and intervals](/dsa/greedy-and-intervals/) |
+| appears once, power of two, n ≤ 20 subsets | bits | [Bits and math](/dsa/bits-and-math/) |
+| number of ways, min cost, longest…, choices that repeat | DP | [DP fundamentals](/dsa/dp-fundamentals/) |
+
+## Constraints are hints
+
+| Constraint | Expect |
+|---|---|
+| n ≤ 20 | exponential: backtracking or bitmask DP |
+| n ≤ 10³ | O(n²): 2D DP, nested loops |
+| n ≤ 10⁵ – 10⁶ | O(n log n) or O(n): sort, heap, hash, two pointers, window |
+| values up to 10⁹, "minimum possible maximum" | binary search on the answer |
+| "O(1) extra space" | two pointers, in-place, bit tricks |
+| "stream of data" | heap, two heaps, sliding window, reservoir sampling |
+
+## A 75-problem practice list
+
+Solve these in order within each group; the first two in each group are warm-ups.
+
+- **Hashing (6)**: Two Sum, Contains Duplicate, Valid Anagram, Group Anagrams, Top K Frequent Elements, Longest Consecutive Sequence.
+- **Two pointers (5)**: Valid Palindrome, Two Sum II, 3Sum, Container With Most Water, Trapping Rain Water.
+- **Sliding window (5)**: Best Time to Buy and Sell Stock, Longest Substring Without Repeating Characters, Longest Repeating Character Replacement, Permutation in String, Minimum Window Substring.
+- **Prefix sums (3)**: Range Sum Query, Subarray Sum Equals K, Product of Array Except Self.
+- **Stack (6)**: Valid Parentheses, Min Stack, Evaluate RPN, Daily Temperatures, Car Fleet, Largest Rectangle in Histogram.
+- **Binary search (6)**: Binary Search, Search a 2D Matrix, Koko Eating Bananas, Find Minimum in Rotated Sorted Array, Search in Rotated Sorted Array, Median of Two Sorted Arrays.
+- **Linked list (6)**: Reverse Linked List, Merge Two Sorted Lists, Linked List Cycle, Reorder List, Remove Nth Node From End, LRU Cache.
+- **Trees (9)**: Invert Binary Tree, Maximum Depth, Same Tree, Level Order Traversal, Validate BST, Kth Smallest in a BST, LCA of a BST, Construct Tree from Preorder and Inorder, Binary Tree Maximum Path Sum.
+- **Heap (4)**: Kth Largest Element, K Closest Points to Origin, Task Scheduler, Find Median from Data Stream.
+- **Backtracking (5)**: Subsets, Combination Sum, Permutations, Word Search, N-Queens.
+- **Trie (2)**: Implement Trie, Word Search II.
+- **Graphs (8)**: Number of Islands, Clone Graph, Rotting Oranges, Pacific Atlantic Water Flow, Course Schedule, Course Schedule II, Redundant Connection, Word Ladder.
+- **Advanced graphs (2)**: Network Delay Time, Min Cost to Connect All Points.
+- **Greedy and intervals (5)**: Jump Game, Merge Intervals, Insert Interval, Non-overlapping Intervals, Meeting Rooms II.
+- **DP (9)**: Climbing Stairs, House Robber, Coin Change, Longest Increasing Subsequence, Word Break, Unique Paths, Longest Common Subsequence, Edit Distance, Partition Equal Subset Sum.
+- **Bits (4)**: Single Number, Number of 1 Bits, Counting Bits, Missing Number.
+
+## A six-week plan
+
+1. **Week 1** — Big-O, arrays, hashing, two pointers. 15 problems.
+2. **Week 2** — sliding window, prefix sums, stacks, binary search.
+3. **Week 3** — linked lists, trees, heaps.
+4. **Week 4** — graphs, topological sort, union-find, tries.
+5. **Week 5** — backtracking, greedy, intervals, DP fundamentals.
+6. **Week 6** — 2D and knapsack DP, then mixed timed sessions and [mock interviews](/dsa/mock-interviews/).
+
+Each day: one new problem with the full six-step method out loud, one re-solve from a week earlier without looking.
+
+<Callout type="tip" title="Spaced repetition beats volume">
+
+Keep a list of problems you couldn't solve unaided. Re-attempt each after 3 days, 1 week and 3 weeks. Writing a one-line "key insight" per problem ("move the shorter wall", "seed the prefix map with 0") makes the patterns stick.
+
+</Callout>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Pattern recognition", "Mapping a problem's cues to a known technique."],
+  ["Constraint analysis", "Using input limits to infer the expected complexity."],
+  ["Spaced repetition", "Reviewing material at increasing intervals to retain it."],
+]} />
