@@ -28,6 +28,32 @@ export interface Reservations {
 }
 ```
 
+### Design by contract
+
+**Design by contract** makes those promises explicit. It has three parts:
+
+- **Precondition:** what the caller must guarantee before the call.
+- **Postcondition:** what the function guarantees afterwards.
+- **Invariant:** what is always true for the object, before and after every public method.
+
+```ts
+class Account {
+  #balance = 0;
+  get balance() { return this.#balance; }
+
+  withdraw(amount: number) {
+    if (!(amount > 0)) throw new RangeError('amount must be positive'); // precondition: a caller bug
+    if (amount > this.#balance) return { ok: false as const, reason: 'insufficient' as const }; // expected case
+    this.#balance -= amount; // invariant: the balance never goes below zero
+    return { ok: true as const, balance: this.#balance }; // postcondition: the new balance
+  }
+}
+```
+
+The contract also tells you **who is at fault**. A broken precondition is a bug in the caller, so fail loudly. A broken postcondition or invariant is a bug in this module. An expected business case is neither, so return it as a value. Let types carry as much of the contract as they can, and check the rest at the boundary.
+
+It connects to substitution as well: a subtype may accept more and promise more, but never demand more or promise less. See the [Liskov principle](/lld/solid-principles/).
+
 ## Expected vs unexpected errors
 
 <Diagram
@@ -119,6 +145,7 @@ I separate expected failures from unexpected ones. Expected outcomes are part of
 ## Key terms
 
 <KeyTerms terms={[
+  ["Design by contract", "Stating preconditions, postconditions and invariants explicitly."],
   ["Result type", "A return type that is either a success value or a typed error."],
   ["Branded type", "A nominal wrapper over a primitive so IDs can't be mixed up."],
   ["Error mapping", "Translating errors into the vocabulary of each boundary."],

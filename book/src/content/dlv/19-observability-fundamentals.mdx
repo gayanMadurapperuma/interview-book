@@ -1,0 +1,179 @@
+---
+title: "Observability from zero: logs, metrics, traces and percentiles"
+part: Observability & platforms
+order: 19
+level: core
+summary: How to see what a running system is doing. Structured logs, the RED and USE methods, distributed tracing with OpenTelemetry, why averages mislead, and how to alert on what users feel.
+---
+
+**Monitoring** tells you *that* something is wrong. **Observability** is being able to find out *why*, including for problems nobody predicted, without shipping new code first. It rests on three kinds of data, logs, metrics and traces, and on connecting them, so that you can move from "checkout is slow" to "this query, for this customer" in minutes.
+
+<Analogy>
+  A car's warning light is monitoring: something is wrong. **Metrics** are the gauges: speed, temperature, fuel over time. **Logs** are the diary of events: "08:14 brake pressure low". A **trace** is the route of one journey on a map, showing where the time went. You need all three to explain why Tuesday's trip took two hours.
+</Analogy>
+
+## Why it matters
+
+When AI tools help teams ship more changes, more of the unexpected reaches production, and the time to understand it becomes the limit. In interviews, "how would you know?" is the follow-up to almost every design.
+
+## The three signals
+
+| | Metrics | Logs | Traces |
+|---|---|---|---|
+| What | Numbers over time | Individual events | One request across services |
+| Answers | Is something wrong? How bad? | What exactly happened? | Where did the time go? |
+| Cost | Low, and steady | Grows with traffic | Grows with traffic, so usually sampled |
+| Weakness | No detail about one request | Hard to see trends | Needs instrumentation in every service |
+
+A typical investigation uses all of them: a metric raises the alert, a trace shows the slow part, and the logs for that trace explain it.
+
+## Structured logs
+
+Write logs for a machine to search, not only for a person to read.
+
+```ts
+// hard to search
+console.log(`Order ${'o-1'} failed for ${'t-9'} after 1200ms`);
+
+// easy to search, group and count
+console.log(JSON.stringify({
+  level: 'error', msg: 'order failed', orderId: 'o-1', tenantId: 't-9', durationMs: 1200, traceId: 'abc123',
+}));
+```
+
+- Give every line a **trace ID**, so that one request can be followed through all services.
+- Keep the message constant and put the changing parts into fields. Then "order failed" can be counted.
+- Never log passwords, tokens or personal data. Redact in the logger, not by remembering.
+- Consider one rich event per request, with user, route, duration, result and important decisions, instead of twenty small lines.
+
+## Metrics: RED and USE
+
+You can measure thousands of things. Two short lists keep you focused.
+
+**RED**, for anything that serves requests:
+
+- **Rate:** requests per second
+- **Errors:** how many fail
+- **Duration:** how long they take, as a distribution
+
+**USE**, for every resource such as CPU, disk or a connection pool:
+
+- **Utilisation:** how busy it is
+- **Saturation:** how much work is waiting
+- **Errors**
+
+RED tells you that users are suffering. USE tells you which resource is the cause. Saturation is the one people forget: a connection pool at 100% with nobody waiting is fine, and at 100% with 200 requests queued it is your outage.
+
+### Watch the labels
+
+Each different combination of labels is stored as a separate time series. A `route` label with 50 values is fine. A `userId` label with a million values can take down your metrics system or your budget. This is called **high cardinality**. Put such details into logs and traces.
+
+## Percentiles
+
+Averages hide pain. Here 98 requests are fast and two are terrible:
+
+```ts
+const durations = [...Array(98).fill(50), 4000, 5000];
+
+const mean = durations.reduce((a, b) => a + b, 0) / durations.length;
+const percentile = (values: number[], p: number) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil((p / 100) * sorted.length) - 1];
+};
+
+console.log(mean);                      // 139
+console.log(percentile(durations, 50)); // 50
+console.log(percentile(durations, 99)); // 4000
+```
+
+The average, 139 ms, describes nobody. **p50** is the typical experience, and **p99** is what the slowest one in a hundred gets.
+
+Two facts to remember:
+
+- **Slow requests are common for real users.** If a page makes 100 calls, and each has a 1% chance of being slow, about 63% of page loads meet at least one slow call.
+- **You cannot average percentiles.** The p99 of ten servers is not the average of their ten p99 values. Record **histograms**, which count requests per duration range. Those can be added together, and the percentile is calculated afterwards.
+
+## Traces and OpenTelemetry
+
+A **trace** is a tree of **spans**. Each span is one piece of work, with a start, an end and attributes.
+
+<Diagram
+  sequence
+  caption="One trace ID travels with the request, so every service adds its spans to the same story."
+  chart={`sequenceDiagram
+    participant G as Gateway
+    participant O as Orders
+    participant D as Database
+    participant Q as Queue
+    participant E as Email worker
+    G->>O: POST /orders (traceparent)
+    O->>D: INSERT order
+    D-->>O: 12 ms
+    O->>Q: publish (traceparent in message)
+    O-->>G: 201 in 40 ms
+    Q->>E: deliver message
+    E-->>Q: done after 900 ms`}
+  notes={[
+    "The gateway starts a trace and passes its ID in the `traceparent` header.",
+    "Orders creates a child span for the database call.",
+    "The database part took 12 ms.",
+    "The ID is placed in the **message** too. Forgetting this is why many traces stop at a queue.",
+    "The customer has an answer after 40 ms.",
+    "Later, the worker continues the **same trace**.",
+    "The slow email step is visible, although no user waited for it.",
+  ]}
+/>
+
+**OpenTelemetry** is the shared open standard for producing this data. You instrument once and can send it to any compatible backend. For Node, automatic instrumentation covers HTTP, common databases and queues; you add spans for your own important steps.
+
+Storing every trace is expensive, so you **sample**. *Head* sampling decides at the start and is cheap, but it throws away most errors. *Tail* sampling decides once the trace is complete, so it can keep all errors and slow requests and 1% of the rest. It needs a collector that holds spans for a short time.
+
+## Alert on symptoms
+
+Page a person only when users are affected and someone must act now.
+
+- **Good:** "2% of checkouts have failed for ten minutes."
+- **Poor:** "CPU is at 85%." Perhaps that is fine.
+
+The most reliable approach is to alert on how quickly you are using up an error budget, described in [SRE fundamentals](/dlv/sre-fundamentals/). Every alert should link to a dashboard and a short runbook. If an alert repeatedly needs no action, delete it.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Dashboards full of averages.
+- User IDs or full URLs as metric labels.
+- Traces that end at the first queue, because the context was not passed on.
+- Logging everything at `info`, then paying more for logs than for servers.
+- Alerting on causes, so that the team learns to ignore the pager.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you make a new service observable?">
+
+I start from what users feel: request rate, error rate and duration as a histogram, so I can read the p50 and p99 for each route. Then utilisation and saturation for the resources it depends on, such as the connection pool and the event loop. Logs are structured JSON with a trace ID on every line and no personal data. I use OpenTelemetry for tracing and pass the context through HTTP calls and queue messages, with tail sampling so that errors and slow requests are kept. Finally I define a service level objective and alert on how fast the error budget burns, not on CPU. The test is whether someone who did not write the service can explain a slow request from the telemetry alone.
+
+<Fragment slot="deeper">
+
+- **RED or USE?** RED is for services: rate, errors, duration. USE is for resources: utilisation, saturation, errors.
+- **What is high cardinality?** A label with very many different values, which creates very many time series.
+- **Why not average percentiles?** The result has no meaning. Combine histograms and calculate from those.
+
+For AI features there is more to record; see [Observability for LLM applications](/ai/observability/).
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Observability", "Being able to explain a system’s behaviour from the data it emits."],
+  ["Structured logging", "Writing log entries as fields that can be searched and counted."],
+  ["RED method", "Rate, errors and duration: the core measurements for a service."],
+  ["USE method", "Utilisation, saturation and errors: the core measurements for a resource."],
+  ["Cardinality", "The number of different label combinations of a metric."],
+  ["p99", "The value that 99% of measurements do not exceed."],
+  ["Span", "One timed piece of work within a trace."],
+  ["OpenTelemetry", "The open standard for producing and exporting traces, metrics and logs."],
+  ["Tail sampling", "Deciding whether to keep a trace after it has finished."],
+]} />

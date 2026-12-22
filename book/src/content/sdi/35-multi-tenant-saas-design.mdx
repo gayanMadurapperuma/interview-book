@@ -1,0 +1,162 @@
+---
+title: "Multi-tenant SaaS platform"
+part: Multi-tenant SaaS
+order: 35
+level: advanced
+summary: Designing one product for thousands of companies. Pool, bridge and silo isolation, carrying tenant identity through every layer, noisy neighbours, large customers, per-tenant features and billing, and AI features that respect tenant boundaries.
+---
+
+**Design a multi-tenant SaaS platform**: one product used by thousands of companies, or **tenants**, from two-person teams to banks. It tests **isolation**. A tenant must never see another tenant's data, and must not be slowed down by another tenant's work, while you still share enough to make money.
+
+<Analogy>
+  An apartment building shares its foundations, roof and lifts, and every flat has its own lock and its own meter. A few customers want a detached house, and will pay for one. Your design must offer both without becoming two different businesses.
+</Analogy>
+
+## Clarifying questions
+
+- **How many tenants, and how different are they?** 10,000 tenants; the largest is 1,000 times bigger than the median.
+- **Special demands?** Some need their data in the EU, single sign-on, or a dedicated database.
+- **What happens in the product?** Users manage orders, with reports, an API and an AI assistant.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Tenant **sign-up and set-up** without manual work',
+    'Users, **roles** and single sign-on for each tenant',
+    '**Plans, limits and usage-based billing**',
+    'Export and complete **deletion** of a tenant’s data',
+  ]}
+  nonFunctional={[
+    '**Strict data isolation**, even when a developer makes a mistake',
+    '**Performance isolation** from noisy neighbours',
+    'Data residency for some tenants',
+    'Cost per small tenant close to zero',
+  ]}
+  outOfScope={[
+    'The business features themselves',
+    'Mobile applications',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Tenants and load" rows={[
+  ['Users', '10,000 tenants × 50 users', '**500,000 users**'],
+  ['Requests', '10% active, 1 request per 5 s', '≈ **10,000/s** at peak'],
+  ['Data', 'median 1 GB, largest 1 TB', 'mostly small, with a **long tail of giants**'],
+  ['Dedicated databases for all', '10,000 × ~$50/month', '≈ **$500k/month**, too expensive for small plans'],
+]} note="The average tenant does not exist. Design for thousands of tiny tenants sharing, plus a few that need their own space." />
+
+## Isolation models
+
+| | Pool | Bridge | Silo |
+|---|---|---|---|
+| Data | Shared tables with a `tenant_id` | A schema for each tenant | A database or stack for each tenant |
+| Isolation | By code and policy | Medium | Strong |
+| Cost per tenant | Lowest | Medium | Highest |
+| Schema changes | One | Thousands | Thousands, but can be done in stages |
+| Suits | Most tenants | Rarely; it has the drawbacks of both | Regulated or very large tenants |
+
+I would use the **pool by default and offer silo as a paid option**. The same code runs in both; only the placement differs.
+
+## High-level design
+
+<Diagram
+  caption="A control plane decides where a tenant lives. The data plane serves requests."
+  chart={`flowchart TB
+    U["Tenant users"] --> G["Gateway<br/>authenticate, find tenant"]
+    G --> T["Tenant catalogue<br/>plan, region, placement"]
+    G --> P
+    G --> S
+    subgraph P["Shared pool"]
+      A1["App"] --> D1[("Postgres<br/>tenant_id + RLS")]
+    end
+    subgraph S["Dedicated silo"]
+      A2["App"] --> D2[("Own database")]
+    end
+    CP["Control plane<br/>sign-up, billing, moves"] --> T`}
+  steps={[
+    { nodes: ["U", "G"], text: "The gateway authenticates the user and reads the **tenant from the verified token**, never from a request parameter." },
+    { nodes: ["T"], text: "The catalogue says where this tenant lives: region, and pool or silo. It is cached heavily." },
+    { nodes: ["P"], text: "Most tenants share a pool. Every row carries a `tenant_id`." },
+    { nodes: ["S"], text: "Large or regulated tenants get their own stack, running the same code." },
+    { nodes: ["CP"], text: "The **control plane** creates, moves, bills and deletes tenants. If it is down, existing tenants keep working." },
+  ]}
+/>
+
+## Deep dive: isolation that survives mistakes
+
+Relying on every developer to remember `WHERE tenant_id = ?` will fail one day. Let the database enforce it with **row-level security**:
+
+```sql
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE orders FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY tenant_isolation ON orders
+  USING (tenant_id = current_setting('app.tenant_id')::uuid);
+
+-- at the start of each transaction
+SELECT set_config('app.tenant_id', '6f1c…', true);
+```
+
+- The third argument, `true`, limits the setting to the **transaction**. Without it, a pooled connection could carry one tenant's identity into the next request.
+- `FORCE` applies the policy to the table owner as well. Superusers still bypass it, so the application must not connect as one.
+- Put `tenant_id` **first** in indexes and in unique constraints.
+
+The database is only one place. Tenant identity must also be part of **cache keys, file paths, search filters, queue messages, logs and exports**. Leaks often happen in those side paths. Test it automatically: create two tenants and check for every endpoint that one receives nothing belonging to the other. More cases are in [Multi-tenancy scenarios](/scn/multi-tenancy-and-isolation/).
+
+## Deep dive: noisy neighbours
+
+- **Rate limits** for each tenant and plan, at the gateway.
+- **Fair queues:** give each tenant its own queue or a concurrency limit, so that one import of a million rows does not delay everyone.
+- **Query limits:** a statement timeout, and reports on a replica.
+- **Placement:** move a heavy tenant to another pool or a silo. The pool itself can be divided into [cells](/sd/multi-region-and-cells/).
+
+Measure latency, errors and cost **per tenant**. A global average will not show that one important customer has a bad day.
+
+## Deep dive: moving a tenant
+
+You will need this for growth, residency and upgrades, so build it early. Copy the data, follow changes with CDC until the copy is current, pause that tenant's writes for a moment, switch the catalogue, and continue. IDs must be unique across all pools, so use UUIDs and not a sequence for each table.
+
+## Plans, features and billing
+
+Keep **entitlements** (what a tenant may use) in one service. Do not scatter `if (plan === 'pro')` through the code. Usage events for billing need an idempotency key, since a duplicate is a wrong invoice.
+
+## AI features
+
+An assistant adds new ways to leak. Filter by tenant **inside the vector search**, not after it. Give tools the user's own permissions, and take the tenant from the session, never from the model's output. Set a token budget for each tenant, and do not mix one tenant's data into prompts or caches for another.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Trusting a `tenantId` sent by the client.
+- Caching by `orderId` without the tenant.
+- Custom code for one large customer. Use configuration, or say no.
+- No tested way to delete a tenant completely, including backups and logs.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you design tenant isolation for a SaaS product?">
+
+I would pool most tenants in shared tables with a tenant_id, and offer a dedicated database for the few that are very large or regulated, running the same code. The tenant comes from the verified token, and a catalogue maps it to its region and placement. I do not rely on developers adding a filter: Postgres row-level security enforces it, with the tenant set for each transaction so pooled connections cannot leak it. The same identity goes into cache keys, storage paths, search filters and queue messages, and automated tests check every endpoint with two tenants. For performance I use limits and fair queues for each tenant, and I can move a heavy tenant to another pool. I also track latency and cost per tenant, since averages hide the one that matters.
+
+<Fragment slot="deeper">
+
+- **Why not one database for every tenant?** Cost and operations: thousands of migrations, backups and connection pools.
+- **What is the difference between control plane and data plane?** The control plane manages tenants; the data plane serves their requests and keeps working without it.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Tenant", "One customer organisation using a shared product."],
+  ["Pool model", "Tenants share infrastructure and tables, separated by a tenant identifier."],
+  ["Silo model", "Each tenant has dedicated infrastructure, such as its own database."],
+  ["Noisy neighbour", "A tenant whose load harms the performance of others."],
+  ["Entitlement", "A feature or limit that a tenant’s plan allows."],
+  ["Control plane", "The part of a platform that creates and manages resources, separate from serving requests."],
+]} />

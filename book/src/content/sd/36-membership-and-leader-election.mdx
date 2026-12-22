@@ -1,0 +1,156 @@
+---
+title: "Cluster membership: leader election, split-brain, gossip and discovery"
+part: Operating at scale
+order: 36
+level: advanced
+summary: How a group of machines agrees who is alive and who is in charge, what goes wrong when it agrees wrongly, and how services find each other. Leases, fencing, gossip and service discovery.
+---
+
+A cluster has to answer three questions all the time: **who is here, who is in charge, and where do I find them?** The difficulty is that a machine that is dead and a machine that is slow look exactly the same from the outside. Everything in this chapter is a way to live with that uncertainty safely.
+
+<Analogy>
+  A ship's crew loses contact with the captain, who may be ill or may only have a broken radio. If the first officer takes command and the captain then walks in and starts giving orders, there are two captains. That is **split-brain**. The safe rule is written down in advance: command expires at noon unless renewed, and the crew obeys only the order with the highest command number.
+</Analogy>
+
+## Why it matters
+
+Scheduled jobs that must run once, database failover, partition ownership in Kafka: all of them rely on a leader. "How do you make sure only one instance does this?" is a common question, and the simple answer, "take a lock", is wrong in an interesting way.
+
+## Detecting failure
+
+Nodes send regular **heartbeats**. If several are missed, a node is suspected to have failed. There is no perfect timeout:
+
+- **Too short**, and a garbage-collection pause or a busy network looks like a crash. You fail over for nothing.
+- **Too long**, and a real failure leaves the system without a leader.
+
+You choose how often to be wrong and in which direction. So the design must stay **correct** when the detector is wrong; the timeout should only affect how *fast* it recovers.
+
+## Leader election with a lease
+
+The usual approach is a **lease**: a lock that expires. The leader must renew it before it runs out.
+
+Use a store that gives one clear answer: etcd, ZooKeeper, Consul, or a single database row. With Postgres it is one statement:
+
+```sql
+INSERT INTO leases (name, holder, token, expires_at)
+VALUES ('billing', 'worker-1', 1, now() + interval '15 seconds')
+ON CONFLICT (name) DO UPDATE
+  SET holder     = EXCLUDED.holder,
+      token      = leases.token + 1,
+      expires_at = EXCLUDED.expires_at
+  WHERE leases.expires_at < now()
+RETURNING token;
+```
+
+If a row comes back, you are the leader and `token` is your term number. If nothing comes back, somebody else holds the lease. Renewing is a separate `UPDATE` that checks both `holder` and `token` and does not change the token. Notice that the database's clock decides, so the workers' clocks do not need to agree.
+
+## Why a lease alone is not enough
+
+A leader can lose its lease without noticing. Suppose it pauses for 20 seconds in the middle of its work:
+
+<Diagram
+  sequence
+  caption="A paused leader wakes up and still believes it is in charge. The token stops it."
+  chart={`sequenceDiagram
+    participant A as Worker A
+    participant L as Lease store
+    participant B as Worker B
+    participant S as Storage
+    A->>L: acquire
+    L-->>A: token 33
+    Note over A: long pause
+    B->>L: acquire (lease expired)
+    L-->>B: token 34
+    B->>S: write, token 34
+    S-->>B: accepted
+    A->>S: write, token 33
+    S-->>A: rejected, token too old`}
+  notes={[
+    "Worker A asks for the lease.",
+    "It becomes leader with token 33, then stops for a long pause.",
+    "The lease runs out, so worker B can take it.",
+    "B is now leader, with a **higher** token: 34.",
+    "B writes and shows its token.",
+    "Storage remembers 34 as the highest token it has seen.",
+    "A wakes up. It has no idea that time has passed, and it tries to write.",
+    "Storage sees 33 after 34 and **refuses**. Without this check, A would overwrite the work of B.",
+  ]}
+/>
+
+This number is a **fencing token**. The important point is that the *protected resource* checks it. Checking "am I still the leader?" in the worker does not work, because the pause can come right after the check.
+
+If the resource cannot check tokens, make the work **idempotent**, so that two leaders for a short time do no harm. See [Delivery and idempotency](/sd/delivery-idempotency/).
+
+## Split-brain
+
+**Split-brain** means that two parts of a cluster each believe they are in charge, usually after a network partition. Both accept writes, and the data diverges.
+
+The standard protection is a **majority quorum**: a leader needs votes from more than half of the nodes. Two halves cannot both have a majority.
+
+| Nodes | Majority | Failures survived |
+|---|---|---|
+| 2 | 2 | 0 |
+| 3 | 2 | 1 |
+| 4 | 3 | 1 |
+| 5 | 3 | 2 |
+
+This is why clusters have an odd number of nodes: the fourth adds cost and no extra safety. It is also why two data centres are not enough for automatic failover. You need a third place, even a small one, to break the tie. [Consensus and quorums](/sd/consensus-quorums/) explains how Raft uses this.
+
+## Gossip
+
+Asking one central store "who is alive?" works for tens of nodes. For hundreds, many systems use **gossip**. Every second or so, each node picks a few others at random and exchanges what it knows. News spreads like a rumour and reaches all nodes in a number of rounds that grows only with the logarithm of the cluster size.
+
+- **Good:** no central point, little traffic for each node, tolerates failures well.
+- **Price:** information is **eventually** consistent, so nodes may briefly disagree.
+
+Cassandra uses gossip for membership, and Consul builds on a gossip protocol of the SWIM family. Gossip suits "who is probably alive". It does not suit "who is the one leader"; for that, use consensus.
+
+## Service discovery
+
+Instances come and go, so addresses cannot be written in a configuration file.
+
+| | Client-side | Server-side |
+|---|---|---|
+| How | The client asks a registry and picks an instance | The client calls one stable address; a proxy picks |
+| Good | No extra hop, smart balancing | Simple clients in any language |
+| Price | Logic in each client | One more part to run |
+| Example | gRPC with a registry, Consul | Kubernetes Service, a cloud load balancer |
+
+In Kubernetes, a **Service** gives a stable name, and **readiness probes** decide which pods receive traffic. That covers most needs. Watch out for clients that cache DNS answers for too long and keep calling a pod that no longer exists. See [DNS](/cs/dns/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Trusting a lock with a timeout, and no fencing token, to protect data.
+- Building your own consensus. Use etcd, ZooKeeper, or your database.
+- Running automatic failover with two nodes and no tie-breaker.
+- Making a health check depend on a shared database, so that all instances "fail" together.
+- Electing a leader when partitioning the work would remove the need for one.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="You have five instances and a job that must run on only one. How do you do it?">
+
+I would use a lease in a store we already have, such as Postgres or etcd. An instance takes the lease for a short time and renews it while it works; if it dies, the lease expires and another takes over. But a lease does not guarantee a single worker, because a paused instance can wake up after its lease has expired and continue. So each lease gets an increasing fencing token, and the storage rejects writes with an older token. If the target cannot check tokens, I make the job idempotent. I would also ask whether we need a leader at all: splitting the work by key, or letting a queue hand it out, is often simpler.
+
+<Fragment slot="deeper">
+
+- **What is split-brain?** Two parts of a cluster both acting as leader, usually after a network partition.
+- **Why use an odd number of nodes?** An extra even node raises the majority without surviving more failures.
+- **When is gossip a poor choice?** When every node must agree on one answer at the same moment.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Heartbeat", "A regular message that shows a node is still running."],
+  ["Lease", "A lock that expires unless its holder renews it."],
+  ["Fencing token", "A number that grows with each new lock holder, so that old holders can be refused."],
+  ["Split-brain", "Two parts of a cluster each acting as if they were in charge."],
+  ["Majority quorum", "Agreement by more than half of the nodes."],
+  ["Gossip protocol", "Spreading information by having nodes exchange it with a few random others."],
+  ["Service discovery", "Finding the current addresses of a service’s healthy instances."],
+]} />

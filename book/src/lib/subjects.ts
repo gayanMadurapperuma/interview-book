@@ -1,4 +1,4 @@
-export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi' | 'dsa' | 'lld' | 'beh' | 'cs' | 'dlv' | 'sql';
+export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi' | 'dsa' | 'lld' | 'beh' | 'cs' | 'dlv' | 'sql' | 'fnd' | 'lead';
 
 export type ShelfKey = 'lang' | 'cs' | 'backend' | 'infra' | 'data-ai' | 'practice';
 
@@ -47,13 +47,13 @@ export const SUBJECTS: Subject[] = [
     key: 'db', name: 'Databases', short: 'DB', volume: 'IV', shelf: 'backend',
     tagline: 'SQL, transactions, indexes and scaling data.',
     blurb: 'Relational fundamentals, transactions and isolation, indexes and query plans, and how data stores scale.',
-    parts: ['Fundamentals', 'Transactions', 'Performance', 'Scale', 'Data platform', 'Specialised databases'],
+    parts: ['Fundamentals', 'Transactions', 'Performance', 'Scale', 'Data platform', 'Specialised databases', 'Storage internals'],
   },
   {
     key: 'sd', name: 'System Design', short: 'SD', volume: 'V', shelf: 'backend',
     tagline: 'Distributed fundamentals and designing out loud.',
     blurb: 'The theory behind large systems, and a repeatable way to design one out loud in an interview.',
-    parts: ['The interview', 'Distributed fundamentals', 'Guarantees & data flow', 'Performance & reliability', 'Architecture', 'Core components', 'Case studies'],
+    parts: ['The interview', 'Distributed fundamentals', 'Guarantees & data flow', 'Performance & reliability', 'Architecture', 'Core components', 'Case studies', 'Operating at scale'],
   },
   {
     key: 'api', name: 'APIs', short: 'API', volume: 'VI', shelf: 'backend',
@@ -95,13 +95,19 @@ export const SUBJECTS: Subject[] = [
     key: 'ai', name: 'AI Engineering', short: 'AI', volume: 'XII', shelf: 'data-ai',
     tagline: 'Building products on LLMs: RAG, agents, evals.',
     blurb: 'Shipping features on top of large language models as a backend engineer: how models work, calling them well, prompt and context engineering, retrieval, tools and agents, MCP, evals, cost and reliability in production, security, and three systems built end to end.',
-    parts: ['Foundations', 'Talking to models', 'Prompts & context', 'Retrieval', 'Tools & agents', 'Evals', 'Production', 'Safety & security', 'Case studies', 'Engineering with AI', 'ML foundations', 'ML system design'],
+    parts: ['Foundations', 'Talking to models', 'Prompts & context', 'Retrieval', 'Tools & agents', 'Evals', 'Production', 'Safety & security', 'Case studies', 'Engineering with AI', 'ML foundations', 'ML system design', 'Going deeper'],
   },
   {
     key: 'sdi', name: 'System Design Interviews', short: 'SDI', volume: 'XIII', shelf: 'backend',
     tagline: 'Five full interview designs, one per pattern family.',
     blurb: 'What top companies ask in the system design round, grouped into pattern families, and five designs worked end to end the way you would in the interview: requirements, estimates, APIs and data, the high-level design, algorithm deep dives, failure handling, and how to adapt each pattern to related questions.',
-    parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator', 'Payment system', 'Web crawler', 'Job scheduler', 'Typeahead', 'Live comments'],
+    parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator', 'Payment system', 'Web crawler', 'Job scheduler', 'Typeahead', 'Live comments', 'Logging platform', 'E-commerce', 'Multi-tenant SaaS'],
+  },
+  {
+    key: 'fnd', name: 'Programming Foundations', short: 'Fnd', volume: 'XX', shelf: 'cs',
+    tagline: 'OOP, functional and the building blocks. Start here.',
+    blurb: 'The building blocks under every other volume, from zero: values, state and functions, programming paradigms, the pillars of object-oriented programming, pure functions and immutability, type systems, and when to use which style.',
+    parts: ['How programs are built', 'Object-oriented programming', 'Functional programming', 'Putting it together'],
   },
   {
     key: 'dsa', name: 'Algorithms & Data Structures', short: 'DSA', volume: 'XIV', shelf: 'cs',
@@ -125,19 +131,25 @@ export const SUBJECTS: Subject[] = [
     key: 'cs', name: 'Computer Science Foundations', short: 'CS', volume: 'XVII', shelf: 'cs',
     tagline: 'OS, concurrency, networking and how code runs.',
     blurb: 'The theory under every backend: processes, threads, memory and file systems; concurrency, locks and memory models; how networks deliver a request from DNS to TCP, TLS and HTTP/3; and how code is compiled, run and encoded.',
-    parts: ['Operating systems', 'Concurrency', 'Networking', 'Runtimes & data'],
+    parts: ['Operating systems', 'Concurrency', 'Networking', 'Runtimes & data', 'Linux in practice'],
   },
   {
     key: 'dlv', name: 'Testing & Delivery', short: 'Dlv', volume: 'XVIII', shelf: 'infra',
     tagline: 'Tests, CI/CD, IaC, releases and on-call.',
     blurb: 'Getting changes to production safely: the testing strategy from unit to contract and property-based tests, TDD, Git workflows, CI/CD pipelines, infrastructure as code with Terraform and CDK, release strategies, SRE practice and incident management.',
-    parts: ['Testing', 'Delivery', 'Infrastructure as code', 'Reliability'],
+    parts: ['Testing', 'Delivery', 'Infrastructure as code', 'Reliability', 'Observability & platforms'],
   },
   {
     key: 'sql', name: 'SQL Practice', short: 'SQL', volume: 'XIX', shelf: 'cs',
     tagline: 'SQL interview patterns, runnable in Postgres.',
     blurb: 'The SQL round, drilled by pattern on one shared dataset: joins and anti-joins, aggregation and pivots, subqueries, window functions, top-N per group, gaps and islands, sessions, date ranges, cohorts and funnels, recursive queries, and writing fast, correct Postgres. Every query runs in your browser.',
     parts: ['Foundations', 'Core patterns', 'Window functions', 'Time and ranges', 'Advanced', 'Interview practice'],
+  },
+  {
+    key: 'lead', name: 'Technical Leadership', short: 'Lead', volume: 'XXI', shelf: 'practice',
+    tagline: 'Decisions, debt, strategy, writing and mentoring.',
+    blurb: 'The work that starts where the code ends: making and recording decisions, reviewing architecture, managing technical debt, estimating with honesty, choosing what to build or buy, setting a strategy, writing so that people act, and growing the engineers around you as AI changes the job.',
+    parts: ['Decisions', 'Planning', 'People'],
   },
 ];
 

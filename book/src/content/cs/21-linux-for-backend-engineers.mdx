@@ -1,0 +1,166 @@
+---
+title: "Linux for backend engineers: system calls, signals and tracing"
+part: Linux in practice
+order: 21
+level: core
+summary: What your process asks the kernel to do, how signals and permissions work, why file descriptors run out, and how to look inside a running process when logs and dashboards have no answer.
+---
+
+Your Node service cannot read a file, open a socket or even print a line by itself. It has to ask the **kernel**, using a **system call**. Everything a program does to the outside world passes through this one door, so if you can watch the door, you can understand any program, including one whose source you have never seen.
+
+<Analogy>
+  A restaurant kitchen is closed to guests. You do not walk in and take a plate; you hand an order through the hatch and wait. System calls are the hatch. Stand beside it with a notebook, and you know everything the guests asked for, how long each order took, and which were refused.
+</Analogy>
+
+## Why it matters
+
+"The service hangs and there is nothing in the logs" is where many investigations stop. A few Linux tools take you further. The same knowledge explains container problems: ignored shutdowns, "permission denied" in a non-root image, and `EMFILE` at peak traffic.
+
+## System calls
+
+A normal function call stays inside your process. A system call switches the CPU from **user mode** to **kernel mode**, where the kernel checks the request and does the work.
+
+<Diagram
+  sequence
+  caption="Reading a file: three requests to the kernel, each checked before it is carried out."
+  chart={`sequenceDiagram
+    participant A as Your process
+    participant K as Kernel
+    participant D as Disk
+    A->>K: openat("config.json")
+    K-->>A: file descriptor 17
+    A->>K: read(17)
+    K->>D: fetch the page if not cached
+    D-->>K: bytes
+    K-->>A: bytes
+    A->>K: close(17)`}
+  notes={[
+    "The process asks to open a file. The kernel checks that it exists and that the **permissions** allow it.",
+    "It answers with a small number, a **file descriptor**, which stands for the open file.",
+    "The process asks to read from that number.",
+    "If the data is already in the **page cache**, the disk is not touched at all.",
+    "Otherwise the disk supplies the bytes.",
+    "The kernel copies them into the process’s memory.",
+    "Closing gives the descriptor back. Forgetting this is a leak.",
+  ]}
+/>
+
+Each call has a cost, so good programs make fewer, larger ones. That is why buffered writes and streams with sensible chunk sizes are faster than writing one line at a time.
+
+## File descriptors
+
+Files, sockets and pipes are all **file descriptors**. Every process has a limit on how many it may hold.
+
+```bash
+ls /proc/$PID/fd | wc -l             # how many are open now
+grep 'open files' /proc/$PID/limits  # the limit
+```
+
+If a service opens connections and never closes them, it reaches the limit and every new `open` or `accept` fails with **`EMFILE`**: too many open files. Raising the limit buys time. The real fix is usually to reuse connections and close what you open.
+
+## Signals
+
+A **signal** is a small message sent to a process.
+
+| Signal | Sent by | Can be handled? | Meaning |
+|---|---|---|---|
+| `SIGTERM` | `kill`, Kubernetes, systemd | Yes | Please finish and exit |
+| `SIGINT` | Ctrl+C | Yes | Interrupted by the user |
+| `SIGKILL` | `kill -9`, the OOM killer | **No** | Stopped immediately |
+| `SIGHUP` | A closed terminal | Yes | Often reused for "reload configuration" |
+
+A process killed by a signal usually shows an exit code of 128 plus the signal number. So **137** is `SIGKILL` (9), often from running out of memory, and **143** is `SIGTERM` (15).
+
+### Why containers ignore SIGTERM
+
+The first process in a container has PID 1, and the kernel treats it specially: a signal with no handler installed is ignored. Two mistakes are common:
+
+- The program has no `SIGTERM` handler and runs as PID 1, so nothing happens until the grace period ends and `SIGKILL` arrives.
+- The image starts through a shell (`CMD npm start`). The shell receives the signal and does not pass it on.
+
+Use the exec form, `CMD ["node", "server.js"]`, and handle the signal. The complete pattern is in [Graceful shutdown](/node/graceful-shutdown/).
+
+## Users and permissions
+
+Each file has an owner, a group, and read, write and execute bits for the owner, the group and everyone else.
+
+```text
+-rw-r-----  1 app  web  512  config.json
+ │  │  │
+ │  │  └ others: nothing
+ │  └ group web: read
+ └ owner app: read and write
+```
+
+On a **directory**, execute means "may enter". That explains the puzzle of a readable file that still gives "permission denied": some folder above it cannot be entered.
+
+Run services as a non-root user. If a container then fails to write, change the owner of that one directory. Do not go back to root, and do not use `chmod 777`.
+
+## Looking inside a running process
+
+| Question | Tool |
+|---|---|
+| Is it using CPU, memory or swap? | `top`, `vmstat 1` |
+| Is it waiting for the disk? | `iostat -x 1` |
+| Which ports and connections are open? | `ss -tnp` |
+| Which files does it hold? | `lsof -p PID` |
+| What is it asking the kernel for? | `strace -f -p PID` |
+| Did the kernel kill something? | `dmesg`, `journalctl -k` |
+
+`strace` is the most revealing. A summary shows where the calls go:
+
+```bash
+strace -f -c -p $PID               # count calls and time; Ctrl+C to stop
+strace -f -e trace=network -p $PID # only network calls
+```
+
+If a process hangs and `strace` shows it waiting in `connect` to one address, you have found the slow dependency without touching the code. Be careful: `strace` slows the process a lot. In production, prefer tools based on **eBPF**, such as `bcc` and `bpftrace`, which run small, checked programs in the kernel with far less overhead.
+
+### Pressure, not only usage
+
+High CPU usage can be healthy. What hurts is **waiting**. Newer kernels report this directly as pressure stall information:
+
+```bash
+cat /proc/pressure/memory
+# some avg10=0.00 avg60=0.12 avg300=0.05 total=...
+```
+
+`some avg60=0.12` means that at least one task was stalled waiting for memory for 0.12% of the last minute.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Using `kill -9` first. The process cannot finish requests or flush data.
+- Reading "free memory" as available memory. Linux uses spare memory for the page cache; look at "available".
+- Fixing permission errors with `chmod 777` or by running as root.
+- Raising the descriptor limit without looking for the leak.
+- Attaching `strace` to a busy production process without thinking about the slowdown.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A service hangs in production and the logs show nothing. What do you do?">
+
+First I check whether it is busy or waiting. If the CPU is high, I take a profile. If it is idle, it is waiting for something, so I look at open connections with ss and at system calls with a short strace or an eBPF tool. Being stuck in connect or in a read on one socket points to a slow dependency. I also check file descriptors against the limit, disk wait with iostat, and the kernel log for out-of-memory kills. Before I restart it I capture that evidence, because the restart destroys it. Then I add the timeout or metric that would have shown the problem earlier.
+
+<Fragment slot="deeper">
+
+- **What does exit code 137 mean?** Killed by SIGKILL, often by the out-of-memory killer.
+- **What is a file descriptor?** A number that stands for an open file, socket or pipe in one process.
+- **What makes a system call more expensive than a function call?** It switches into kernel mode, where the kernel checks and does the work.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["System call", "A request from a program to the kernel, such as opening a file or sending data."],
+  ["File descriptor", "A number that identifies an open file, socket or pipe within a process."],
+  ["EMFILE", "The error for reaching the limit of open files in a process."],
+  ["Signal", "A small message to a process, such as `SIGTERM` or `SIGKILL`."],
+  ["Page cache", "Memory the kernel uses to keep recently used file data."],
+  ["strace", "A tool that prints the system calls a process makes."],
+  ["eBPF", "A way to run small, verified programs inside the kernel, used for low-overhead tracing."],
+  ["Pressure stall information", "Kernel figures for how long tasks waited for CPU, memory or I/O."],
+]} />

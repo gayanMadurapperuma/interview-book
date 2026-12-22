@@ -1,0 +1,136 @@
+---
+title: "FinOps: understanding and controlling cloud cost"
+part: Integration & operations
+order: 16
+level: core
+summary: Why the cloud bill surprises everyone, how to connect cost to what the business sells, the levers that save the most, and how to make cost a normal engineering measurement next to latency and errors.
+---
+
+In the cloud, an engineer spends the company's money every time they merge a change. **FinOps** is the practice of making that spending visible to the people who cause it, so that engineering, finance and product can decide together what is worth paying for. The aim is not the lowest bill. It is good value for each dollar.
+
+<Analogy>
+  A shared flat with one electricity bill and no meter in any room. Everyone leaves the lights on, because nobody knows who uses what. Put a small meter in each room, and most of the waste stops without any rules. Tags, budgets and cost per customer are those meters.
+</Analogy>
+
+## Why it matters
+
+Cost is a design constraint, just like latency. Architects are expected to say roughly what a design costs, and to notice when it costs more than it earns. AI features make this sharper, since a single feature can cost real money for every user action.
+
+## The cycle
+
+<Diagram
+  caption="The FinOps cycle: see it, improve it, keep it that way."
+  chart={`flowchart LR
+    I["Inform<br/>who spends what, and why"] --> O["Optimise<br/>remove waste, buy better"]
+    O --> P["Operate<br/>budgets, alerts, habits"]
+    P --> I`}
+  steps={[
+    { nodes: ["I"], text: "**Inform**: tag everything, share the numbers, and give each cost an owner." },
+    { nodes: ["O"], text: "**Optimise**: remove waste first, then fit sizes, then commit to discounts." },
+    { nodes: ["P"], text: "**Operate**: set budgets and alerts, and review cost as a normal part of engineering." },
+  ]}
+/>
+
+## Inform: give each cost an owner
+
+A bill grouped by service ("EC2: $40,000") helps nobody decide anything. Group it by team, product and environment instead:
+
+- **Tag** every resource with owner, service, environment and cost centre. Enforce this in infrastructure code, because manual tagging never lasts.
+- **Separate accounts** for each environment or team give a clean split without relying on tags.
+- **Budgets and anomaly detection** warn you within a day or so, not at the end of the month.
+
+### Unit economics
+
+Total cost rising is not automatically bad; perhaps you have more customers. The useful figure is cost **per unit** of something the business understands:
+
+```ts
+type Month = { cost: number; orders: number };
+
+const costPerOrder = ({ cost, orders }: Month) => Number((cost / orders).toFixed(3));
+
+const january: Month = { cost: 20_000, orders: 400_000 };
+const june: Month = { cost: 30_000, orders: 900_000 };
+
+console.log(costPerOrder(january)); // 0.05
+console.log(costPerOrder(june));    // 0.033
+```
+
+The bill grew by half, and the system became a third cheaper per order. That is a success, and without the second number it would look like a problem.
+
+## Optimise: in this order
+
+**1. Turn off what nobody uses.** Test environments at night and on weekends, unattached disks, old snapshots, forgotten load balancers. A development environment that runs 12 hours on weekdays uses 60 of the 168 hours in a week, so switching it off outside those hours removes about 64% of its running time.
+
+**2. Fit the size.** Many services run far below the capacity they pay for. Look at p95 use over a few weeks and reduce it step by step.
+
+**3. Change how it works.** This is where engineering makes the largest difference:
+
+| Cost driver | Typical fix |
+|---|---|
+| Data through a NAT gateway | VPC endpoints for S3 and DynamoDB |
+| Traffic between availability zones | Keep chatty services in the same zone where it is safe |
+| Logs kept forever | Shorter retention, sampling, cheaper storage classes |
+| Oversized database | Fix the slow queries, archive old rows, then reduce |
+| Old files in standard storage | Lifecycle rules to colder classes |
+| x86 instances | ARM-based Graviton, often a better price for the same work |
+
+**4. Commit to discounts last.** Savings Plans and reserved capacity lower the price in return for a one- or three-year commitment, and Spot capacity is cheap but can be taken away at short notice. If you commit before removing waste, you lock the waste in.
+
+## Data transfer: the hidden cost
+
+Data entering AWS from the internet is generally free. Data leaving to the internet, crossing regions, or moving between availability zones usually is not. These charges are easy to miss because no server is attached to them. When you draw an architecture, mark every arrow that crosses a zone, a region or the internet, and estimate the volume.
+
+## Serverless or servers?
+
+Serverless charges for each use and nothing while idle; servers charge by the hour, busy or not. So there is a crossing point.
+
+- **Spiky, low or unpredictable traffic:** serverless is usually cheaper.
+- **Steady, high traffic:** containers or instances usually win.
+
+Include people in the calculation. A service that costs $200 more a month and saves two days of maintenance is a bargain.
+
+## Operate: make it normal
+
+- Show the estimated price of an infrastructure change in the pull request.
+- Put cost beside latency and errors on each team's dashboard.
+- Review the largest changes for fifteen minutes a month, with engineers and finance in one room.
+- Add cost to design documents: expected load, cost per unit, and what happens at ten times the load.
+
+For AI features, record tokens and cost per request, with the feature and tenant attached. [Cost and latency](/ai/cost-and-latency/) covers the levers.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Making one person responsible for the whole bill, while the teams that create it never see it.
+- Buying a three-year commitment in the first week.
+- Spending a week of engineering time to save $30 a month.
+- Cutting redundancy to save money without telling anyone that the risk has grown.
+- Forgetting that data transfer and logging can cost more than compute.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="The cloud bill doubled this quarter. What do you do?">
+
+First I find out whether it is a problem. If traffic doubled as well, the cost per order may be unchanged. I break the bill down by team, service and usage type, and look for what changed and when, then compare that with deployments. Common causes are a new data transfer path, logging, a forgotten environment, or an autoscaling limit. I fix waste first, then sizes, then design problems such as NAT traffic that could use a VPC endpoint. Discount commitments come last, when the usage is stable. To stop it from happening again, I would add tags with owners, anomaly alerts, and a cost-per-unit figure on the team dashboard.
+
+<Fragment slot="deeper">
+
+- **What is unit cost?** Cost divided by something the business understands, such as an order or a customer.
+- **When is serverless more expensive?** With steady high traffic, where servers would be busy most of the time.
+- **Why commit to discounts last?** Because you would otherwise commit to paying for waste.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["FinOps", "The practice of managing cloud cost together across engineering, finance and product."],
+  ["Unit economics", "Cost for each unit of business value, such as one order or one tenant."],
+  ["Rightsizing", "Matching the size of resources to what is really used."],
+  ["Savings Plan", "A lower price in return for committing to a level of use for one or three years."],
+  ["Spot capacity", "Cheap spare capacity that the provider can take back at short notice."],
+  ["Egress", "Data leaving a network, region or cloud, usually charged by volume."],
+  ["Cost allocation tag", "A label on a resource used to assign its cost to an owner."],
+]} />

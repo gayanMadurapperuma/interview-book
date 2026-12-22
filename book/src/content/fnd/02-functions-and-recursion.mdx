@@ -1,0 +1,196 @@
+---
+title: Functions, the call stack and recursion
+part: How programs are built
+order: 2
+level: foundation
+summary: Functions let you name a piece of work and reuse it. See what happens when one function calls another, and how a function can solve a problem by calling itself.
+---
+
+A **function** is a named piece of work. You give it inputs, it does something, and it can give back a result. Functions are the most important tool for keeping a program understandable: they let you use a piece of code by knowing **what** it does, without rereading **how** it does it.
+
+<Analogy>
+  Picture a stack of paper notes on your desk. You are working on one task and need an answer from another, so you write a new note and put it on top. You finish the top note first, throw it away, and carry on with the one below, exactly where you stopped. That pile is the **call stack**.
+</Analogy>
+
+## Why it matters
+
+Recursion appears in almost every coding round, because trees, graphs and nested data are naturally recursive. "What is a stack overflow?" is also a common warm-up question. Both make sense once you can picture the call stack.
+
+## What makes a good function
+
+```ts
+function shippingCost(weightKg: number, express: boolean): number {
+  const base = 5 + weightKg * 2;
+  return express ? base * 1.5 : base;
+}
+
+console.log(shippingCost(10, false)); // 25
+console.log(shippingCost(10, true));  // 37.5
+```
+
+- **It does one thing**, and its name says what that is.
+- **Its inputs are parameters**, not hidden global variables.
+- **Its output is the return value**, not a surprise change somewhere else.
+- **It is short enough** to understand in one look.
+
+`weightKg` is a **parameter**, the name in the definition. `10` is an **argument**, the actual value passed in the call. The first line, with the name, parameters and return type, is the function's **signature**.
+
+## Scope: what a function can see
+
+A variable created inside a function is **local**: it exists only for that call, and nobody outside can see it.
+
+```ts
+const taxRate = 0.2;            // outer scope: visible below
+
+function addTax(amount: number) {
+  const tax = amount * taxRate; // local: created for each call
+  return amount + tax;
+}
+
+console.log(addTax(100)); // 120
+// tax does not exist here
+```
+
+Local variables let two functions both use the name `total` without affecting each other. [Scope](/js/scope/) covers the detailed rules.
+
+## The call stack
+
+When a function is called, the runtime creates a **stack frame** that holds its parameters, local variables and the place to return to. The frame goes on top of the stack and is removed when the function returns. The last function called is the first to finish.
+
+<Diagram
+  sequence
+  caption="Each call waits for the call it made. Results travel back in the opposite order."
+  chart={`sequenceDiagram
+    participant M as main
+    participant C as checkout
+    participant A as addTax
+    M->>C: checkout(100)
+    C->>A: addTax(100)
+    A-->>C: 120
+    C-->>M: "Total: 120"`}
+  notes={[
+    "`main` calls `checkout`. A frame for `checkout` goes on the stack.",
+    "`checkout` needs the tax, so it calls `addTax`. Its own frame waits underneath.",
+    "`addTax` returns 120 and its frame is removed. `checkout` continues where it stopped.",
+    "`checkout` returns, its frame is removed, and `main` continues.",
+  ]}
+/>
+
+When an error is thrown, the **stack trace** you see is a printout of these frames: which function was running, who called it, and so on down.
+
+## Recursion
+
+A **recursive** function calls itself with a smaller version of the same problem. It always needs two parts:
+
+1. **Base case**: the smallest problem, answered directly. This is what stops it.
+2. **Recursive case**: do a little work, then call itself on something smaller.
+
+```ts
+function factorial(n: number): number {
+  if (n <= 1) return 1;        // base case
+  return n * factorial(n - 1); // recursive case: a smaller problem
+}
+
+console.log(factorial(4)); // 24
+```
+
+Written out, the calls build up and then collapse:
+
+```text
+factorial(4)
+= 4 * factorial(3)
+= 4 * (3 * factorial(2))
+= 4 * (3 * (2 * factorial(1)))
+= 4 * (3 * (2 * 1))
+= 24
+```
+
+### Where recursion helps
+
+Counting down numbers is easier with a loop. Recursion helps when the **data itself is nested**, like folders inside folders:
+
+```ts
+type Folder = { size: number; children: Folder[] };
+
+function totalSize(folder: Folder): number {
+  let sum = folder.size;
+  for (const child of folder.children) {
+    sum += totalSize(child); // trust the function to handle each child
+  }
+  return sum;
+}
+
+const root: Folder = {
+  size: 1,
+  children: [
+    { size: 10, children: [{ size: 100, children: [] }] },
+    { size: 20, children: [] },
+  ],
+};
+console.log(totalSize(root)); // 131
+```
+
+A folder with no children makes the loop run zero times, and that is the base case. The trick to writing recursion is not to trace every call in your head. Assume the function already works for the smaller input, and write only the current step.
+
+### Stack overflow
+
+The stack has limited space. If the recursion never reaches a base case, or simply goes too deep, the program fails:
+
+```ts
+function countDown(n: number): number {
+  return countDown(n - 1); // no base case
+}
+
+try {
+  countDown(5);
+} catch (error) {
+  console.log((error as Error).name); // RangeError
+}
+```
+
+| | Loop | Recursion |
+|---|---|---|
+| Best for | Flat lists, counting | Trees, graphs, nested data |
+| Memory | Usually constant | One stack frame per nested call |
+| Main risk | Infinite loop | Stack overflow |
+
+Any recursion can be rewritten as a loop, sometimes with your own stack in an array. Do that when the depth could be very large.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Forgetting the base case, or calling with an input that never gets closer to it.
+- Forgetting to `return` the recursive call, so the result is lost and you get `undefined`.
+- Using recursion on a long flat list in JavaScript. Node does not optimise tail calls, so depth costs memory.
+- Letting a function do three jobs because they happen at the same time.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is recursion, and when would you use it instead of a loop?">
+
+Recursion is when a function solves a problem by calling itself on a smaller version of it. It needs a base case that is answered directly and a recursive case that moves towards it. I use it when the data is naturally nested, like a file tree, a JSON document or a graph, because the code follows the shape of the data. For flat lists I use a loop: each recursive call takes a stack frame, so very deep recursion can overflow the stack. If the depth is unbounded, I convert it to a loop with an explicit stack.
+
+<Fragment slot="deeper">
+
+- **What is on a stack frame?** The call's parameters, local variables and the place to return to.
+- **What causes a stack overflow?** Too many nested calls, usually from a missing base case.
+- **Parameter or argument?** The parameter is the name in the definition; the argument is the value passed in.
+
+For practice, see [Binary trees](/dsa/binary-trees/) and [Backtracking](/dsa/backtracking/).
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Function signature", "A function's name, parameters and return type."],
+  ["Parameter", "A name for an input in a function's definition."],
+  ["Argument", "The actual value passed to a function when it is called."],
+  ["Call stack", "The pile of active function calls. The last one added finishes first."],
+  ["Stack frame", "One entry on the call stack: a call's parameters, local variables and return position."],
+  ["Recursion", "A function solving a problem by calling itself on a smaller version of it."],
+  ["Base case", "The input a recursive function answers directly, which stops the recursion."],
+  ["Stack overflow", "The error raised when nested calls use up all the stack space."],
+]} />

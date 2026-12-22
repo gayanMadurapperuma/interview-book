@@ -1,0 +1,150 @@
+---
+title: Fine-tuning in practice
+part: Going deeper
+order: 40
+level: advanced
+summary: When to change a model’s weights and when not to. Prompting, retrieval and fine-tuning compared, LoRA and distillation, preparing data, avoiding leaks between training and test sets, and owning the result.
+---
+
+**Fine-tuning** continues the training of an existing model on your own examples, so that its weights change. It is powerful and often chosen too early. The skill to show is not running a training job, which has become fairly easy. It is knowing **which problem you have**, having **good data**, and being able to **prove** that the result is better.
+
+<Analogy>
+  You hire an experienced cook. A **prompt** is telling them today's order. **Retrieval** is giving them your recipe book to look things up. **Fine-tuning** is sending them on a course until your style becomes habit. You do not book a course because they did not know today's soup.
+</Analogy>
+
+## Why it matters
+
+"Should we train our own model on our data?" is a question every company asks. A clear answer saves months. Usually the people asking want the model to *know* their documents, and fine-tuning is the wrong tool for that.
+
+## Choose the right tool
+
+<Diagram
+  caption="Start at the top, and only move down when measurements show that you must."
+  chart={`flowchart TB
+    P["Better prompt and examples"] --> Q{"Good enough<br/>on your evals?"}
+    Q -->|yes| D["Stop. Ship it"]
+    Q -->|no| K{"What is missing?"}
+    K -->|"facts, fresh data"| R["Retrieval or tools"]
+    K -->|"style, format, behaviour"| F["Fine-tuning"]
+    K -->|"cost or latency"| S["Smaller model,<br/>perhaps distilled"]`}
+/>
+
+| Problem | Prompting | Retrieval | Fine-tuning |
+|---|---|---|---|
+| Needs company facts | Poor | **Best** | Poor |
+| Facts change often | Poor | **Best** | Poor |
+| Must cite sources | Poor | **Best** | Poor |
+| Steady tone or format | Good | No help | **Best** |
+| Narrow task at high volume | Good, but long prompts | No help | **Best** |
+| Different users may see different data | Risky | **Best** | **Never** |
+
+The last row deserves attention. Whatever goes into the weights is available to *every* user of that model. You cannot put a permission on a weight.
+
+## What fine-tuning is good at
+
+- **Behaviour:** always answer in a certain structure, tone or level of detail.
+- **A narrow task:** classifying tickets, extracting fields, routing requests.
+- **Moving to a smaller model:** a small, tuned model can match a large one on one narrow task, at lower cost and latency.
+- **Shorter prompts:** habits replace pages of instructions and examples.
+
+## Full fine-tuning and LoRA
+
+**Full** fine-tuning updates all the weights. It needs a lot of memory and gives you a complete new model to store and serve.
+
+**LoRA** (low-rank adaptation) freezes the original weights and trains small extra matrices beside them. The result is an **adapter**, often a small fraction of the size of the model. That has practical advantages:
+
+- it is much cheaper to train
+- one base model can serve many adapters
+- rolling back means removing the adapter
+
+**QLoRA** also stores the frozen base in a compressed, lower-precision form to save memory. For most teams, some kind of LoRA is the sensible starting point, or a provider's managed fine-tuning service, which hides these choices.
+
+## Three kinds of training data
+
+| Method | An example looks like | Use |
+|---|---|---|
+| **Supervised (SFT)** | An input and the ideal output | Teach a task or format |
+| **Preference (such as DPO)** | An input, a better output and a worse one | Teach judgement and style |
+| **Distillation** | An input and a stronger model's output | Move ability to a smaller model |
+
+Before distilling from a commercial model, read its terms. Many providers restrict using outputs to train competing models.
+
+## Data is the real work
+
+A few hundred excellent examples often beat many thousands of careless ones.
+
+1. **Collect real inputs** from production, with permission and with personal data removed.
+2. **Write the outputs you want**, checked by someone who knows the subject.
+3. **Cover the difficult cases**, including "I don't know" and "not enough information".
+4. **Remove duplicates**, then split into training, validation and test sets.
+5. **Check for leaks.** If a test example, or a near copy, is in the training data, your score means nothing.
+
+```ts
+const normalise = (s: string) => s.toLowerCase().replace(/\W+/g, ' ').trim();
+
+function leaked(train: string[], test: string[]) {
+  const seen = new Set(train.map(normalise));
+  return test.filter((t) => seen.has(normalise(t)));
+}
+
+console.log(leaked(['Where is my order?', 'Cancel it'], ['where is my ORDER', 'Refund please'])); // [ 'where is my ORDER' ]
+```
+
+This catches only copies that are nearly exact. Also split **by customer or by conversation**, not by single message, so that parts of one conversation do not land on both sides.
+
+## A sensible process
+
+1. Build the **eval set first**. Without it you cannot tell whether tuning helped. See [Why evals](/ai/why-evals/).
+2. Record the best result you can get with a good prompt. That is the **baseline**.
+3. Tune on a small set, and compare with the baseline on data the model has not seen.
+4. Watch validation loss. When it rises while training loss still falls, the model is **overfitting**.
+5. Check general ability and safety too. Tuning on a narrow task can weaken other behaviour, which is called **catastrophic forgetting**.
+6. Release to a small share of traffic and compare.
+
+## The cost that comes later
+
+The training run may be the cheapest part. You now own a model:
+
+- When a better base model appears, your tuning does not move over. You must repeat it.
+- The data set needs versions, owners and refreshing.
+- If a person asks for their data to be deleted and it was in the training set, you may have to retrain.
+- Serving a custom model can cost more than calling a shared one.
+
+Keep the data, the evals and the training script reproducible. They are the lasting asset, and the weights are only an output.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Fine-tuning to add knowledge that belongs in retrieval.
+- Starting without a baseline or an eval set.
+- Training on production data that contains personal details or secrets.
+- Teaching the model to answer everything, because no example ever says "I don't know".
+- Comparing a tuned model with a lazy prompt instead of a good one.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="A team wants to fine-tune a model on the company wiki. What do you say?">
+
+I would ask what they want to achieve. If the goal is answering questions about the wiki, retrieval is the better choice: the content changes, users need sources, and people have different permissions, none of which fits into model weights. Fine-tuning teaches behaviour, not reliable facts. I would consider it if we needed a very consistent format, or a small, cheap model for one narrow task at high volume. Even then I would first build an eval set and measure a well-written prompt as the baseline. If tuning still made sense, I would start with LoRA on a few hundred carefully checked examples, test on held-out data, and plan for the work of repeating it when the base model changes.
+
+<Fragment slot="deeper">
+
+- **What is LoRA?** Training small extra matrices while the original weights stay frozen.
+- **What is distillation?** Training a smaller model on the outputs of a stronger one.
+- **How do you notice overfitting?** Validation results get worse while training results keep improving.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Fine-tuning", "Continuing to train an existing model on your own examples."],
+  ["LoRA", "A method that trains small added matrices and leaves the original weights unchanged."],
+  ["Adapter", "The small set of trained weights that LoRA adds to a base model."],
+  ["Distillation", "Training a smaller model to imitate a stronger one."],
+  ["Preference tuning", "Training on pairs of better and worse answers."],
+  ["Data leakage", "Test examples, or near copies, appearing in the training data."],
+  ["Catastrophic forgetting", "Losing earlier abilities while learning a new task."],
+]} />

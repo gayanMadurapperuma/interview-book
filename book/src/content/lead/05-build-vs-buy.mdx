@@ -1,0 +1,134 @@
+---
+title: Build vs buy
+part: Planning
+order: 5
+level: core
+summary: How to decide between writing something, buying it and using open source. Core and supporting domains, the real cost of ownership, lock-in, a fair comparison, and how AI-generated code changes the question.
+---
+
+Every team has limited attention. **Build or buy** is really the question of where to spend it. Engineers lean towards building, because it is enjoyable and the first version looks easy. The better question is: **would our customers choose us because we did this ourselves?** If not, somebody else should probably do it.
+
+<Analogy>
+  A restaurant makes its own sauces, because guests come for them. It buys its plates, its card terminal and its electricity. A chef who spends a month building an oven is not serving dinner, even if it is a very good oven.
+</Analogy>
+
+## Why it matters
+
+These decisions last for years, and they are rarely looked at again. They also show business understanding, which separates senior engineers from architects.
+
+## Is it core?
+
+[Strategic domain-driven design](/lld/ddd-strategic/) gives a useful division:
+
+| Domain | Meaning | Example for an online shop | Default |
+|---|---|---|---|
+| **Core** | Why customers choose you | Pricing, delivery promise | **Build** |
+| **Supporting** | Needed, special to you, no advantage | Returns process | Build simply, or adapt |
+| **Generic** | Same for everyone | Login, payments, email | **Buy** |
+
+Put your best engineers on the core. It sounds obvious, yet many teams have their most experienced person looking after a home-made authentication system.
+
+## The real cost of building
+
+The first version is the small part. After it come fixes, security updates, documentation, support, on-call, and new people who must learn it.
+
+```ts
+type Option = { start: number; perYear: number };
+const total = (o: Option, years: number) => o.start + o.perYear * years;
+
+const build: Option = { start: 60_000, perYear: 40_000 }; // 3 months, then a third of an engineer
+const buy: Option = { start: 10_000, perYear: 36_000 };   // integration, then licence and care
+
+for (const years of [1, 3, 5]) {
+  console.log(years, total(build, years), total(buy, years));
+}
+// 1 100000 46000
+// 3 180000 118000
+// 5 260000 190000
+```
+
+The figures are invented, and the shape is typical. Also count what does not appear on an invoice: **what would those engineers have built instead?**
+
+## The real cost of buying
+
+Buying is not free of work either:
+
+- **Integration**, and keeping up with their changes
+- **Price growth.** Calculate it at ten times your current use. Some price models punish success.
+- **Limits.** You wait for their roadmap.
+- **Risk:** their outages, security incidents, or being sold or closed
+- **Data:** where it is stored, who can read it, and whether you can export it
+
+**Open source** sits in between. There is no licence fee, but you run it, update it and depend on its community. Check the licence, how recent the last releases are, and how many people maintain it. A managed version is often the best compromise.
+
+## A fair process
+
+<Diagram
+  caption="Answer the cheap questions first. Most decisions are made before a detailed comparison."
+  chart={`flowchart TB
+    Q1{"Do we need it<br/>at all?"} -->|no| X["Do nothing"]
+    Q1 -->|yes| Q2{"Is it core to why<br/>customers choose us?"}
+    Q2 -->|yes| B["Build, using bought<br/>parts underneath"]
+    Q2 -->|no| Q3{"Does a product cover<br/>most of the need?"}
+    Q3 -->|yes| T["Try it for real<br/>for two weeks"]
+    Q3 -->|no| Q4["Can we change our<br/>process instead?"]
+    T --> D["Decide, and plan<br/>the exit"]`}
+/>
+
+When you compare products:
+
+1. Write your **must-haves** before seeing any demo. Keep the list short.
+2. Test with **your data** and your hardest case, not the vendor's example.
+3. Include security, legal and finance early. A late "no" wastes everyone's time.
+4. Talk to a customer who has used it for two years, and if you can, to one who left.
+5. Record the decision, as described in [Technical decisions](/lead/technical-decisions-and-adrs/).
+
+If a product covers 80% of what you need, ask whether the remaining 20% is a real need or a habit. Changing a process is often cheaper than writing software.
+
+## Lock-in
+
+Complete independence is expensive and rarely useful. What you want is a **known exit cost**. Put a thin interface of your own around the product, keep your data exportable, and avoid using vendor-specific features everywhere. Then estimate: "Leaving would take two months." If that is acceptable, stop worrying.
+
+A wrapper is worth it for things you may really change, such as an email or model provider. Hiding your database behind a layer that supports every database usually costs more than it ever returns.
+
+## Does AI change the answer?
+
+It lowers the price of the *first version*. A small internal tool that was not worth two weeks may be worth an afternoon. So the line moves for **small, simple, low-risk** tools, where a subscription was mostly paying for convenience.
+
+It changes much less for the rest. You still have to run it, secure it, and understand it when it fails. Payments, identity and encryption are bought for the years of edge cases, the certification and the person who answers at night. For those, generated code is still your responsibility.
+
+For AI features the same division applies: buy the model, and build what is yours, which means your data, your evals and your workflow.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Comparing a finished product with an imagined first version.
+- Building because the evaluation is boring.
+- Buying a large suite to use one feature.
+- Bending a product until upgrades are impossible. Then you have the costs of both.
+- Never looking again. Review large contracts and home-made systems once a year.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you decide whether to build or buy?">
+
+I start by asking whether it is something customers choose us for. If so, we build it, on top of bought parts. If it is generic, such as payments, login or email, I buy by default. Then I compare total cost over about three years: for building, that includes maintenance, security and on-call, and what those engineers would otherwise do; for buying, it includes integration, price at higher volume, and the risk of the vendor. I test the product with our own data and hardest case, and I plan the exit with a thin interface and exportable data. AI makes small internal tools cheaper to build, but it does not remove the cost of owning them.
+
+<Fragment slot="deeper">
+
+- **How do you handle lock-in?** Know the cost of leaving, keep it acceptable, and do not pay for independence you will never use.
+- **When did you change your mind?** Prepare a real example, such as replacing a home-made tool once its maintenance cost became clear.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Core domain", "The part of a business that makes customers choose it."],
+  ["Generic domain", "A need that is the same for most companies, such as payments or login."],
+  ["Total cost of ownership", "All costs over time, including maintenance, operation and people."],
+  ["Opportunity cost", "What you give up by using people or money for one thing and not another."],
+  ["Vendor lock-in", "Depending on a supplier so strongly that leaving would be costly."],
+]} />

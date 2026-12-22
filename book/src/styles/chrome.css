@@ -54,6 +54,17 @@
 .current-vol:hover { color: var(--subj, var(--ink)); }
 .current-vol.lab { --subj: var(--node); }
 
+.roadmap-link {
+  display: inline-flex; align-items: center; gap: 7px; flex: none;
+  height: 34px; padding: 0 10px; border-radius: 6px;
+  font-size: 13px; font-weight: 600; color: var(--muted); text-decoration: none;
+}
+.roadmap-link:hover { color: var(--ink); background: var(--surface); }
+.roadmap-link[aria-current='page'] { color: var(--ink); background: var(--surface); }
+.rm-ring { transform: rotate(-90deg); fill: none; stroke: var(--rule-strong); stroke-width: 2.4; }
+.rm-ring .rm-ring-on { stroke: var(--accent); }
+.lp-roadmap { display: none; }
+
 /* library panel */
 .library-panel {
   position: absolute; left: 0; right: 0; top: 100%; z-index: 45;
@@ -328,7 +339,12 @@ kbd {
   }
 }
 @media (max-width: 720px) {
-  .current-vol { display: none; }
+  .current-vol, .roadmap-link { display: none; }
+  .lp-roadmap {
+    display: block; margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--rule-strong); border-radius: 8px;
+    font-size: 13.5px; color: var(--muted); text-decoration: none;
+  }
+  .lp-roadmap b { display: block; font-size: 15px; color: var(--ink); }
   /* the library becomes a full-screen sheet */
   .library-panel { position: fixed; top: var(--header-h); bottom: 0; max-height: none; border-bottom: 0; }
   .lp-inner { padding: 14px 16px 40px; }

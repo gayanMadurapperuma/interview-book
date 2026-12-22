@@ -1,0 +1,183 @@
+---
+title: Abstract classes, interfaces and object relationships
+part: Object-oriented programming
+order: 8
+level: foundation
+summary: When to use an interface and when an abstract class, and the ways objects can be connected — association, aggregation and composition — ending with why composition is usually preferred to inheritance.
+---
+
+Real programs are many objects working together. Two questions come up constantly: how do you describe what an object must be able to do, and how do objects hold on to each other? The first is answered by **interfaces** and **abstract classes**. The second is answered by **association**, **aggregation** and **composition**.
+
+<Analogy>
+  An **interface** is a job advert: "must be able to drive and speak French". It says nothing about how you learned. An **abstract class** is a half-finished training programme: some lessons are ready, and some pages are blank for you to fill in before you can start work.
+</Analogy>
+
+## Why it matters
+
+"Abstract class or interface?" is asked in nearly every OOP interview. In low-level design rounds, the diagram you draw is judged on whether the relationships between classes make sense.
+
+## Interface: only the promise
+
+An interface lists what an object can do and contains no code. A class can implement several.
+
+```ts
+interface Storage {
+  save(key: string, value: string): void;
+  load(key: string): string | undefined;
+}
+
+class MemoryStorage implements Storage {
+  #data = new Map<string, string>();
+  save(key: string, value: string) { this.#data.set(key, value); }
+  load(key: string) { return this.#data.get(key); }
+}
+
+const storage: Storage = new MemoryStorage();
+storage.save('theme', 'dark');
+console.log(storage.load('theme')); // dark
+```
+
+## Abstract class: a partly finished class
+
+An **abstract class** cannot be created with `new`. It holds shared code and leaves some methods **abstract** for its subclasses to write.
+
+```ts
+abstract class Exporter {
+  // shared code, written once
+  export(rows: string[][]) {
+    return [this.header(), ...rows.map((row) => this.formatRow(row))].join('\n');
+  }
+
+  protected header() { return '# export'; }
+
+  // each subclass must provide this
+  protected abstract formatRow(row: string[]): string;
+}
+
+class CsvExporter extends Exporter {
+  protected formatRow(row: string[]) { return row.join(','); }
+}
+
+console.log(new CsvExporter().export([['a', 'b']]).split('\n')); // [ '# export', 'a,b' ]
+```
+
+Fixing the overall steps in the parent and leaving gaps for the children is a design pattern called the **template method**.
+
+## Which one?
+
+| | Interface | Abstract class |
+|---|---|---|
+| Contains code | No (in TypeScript) | Yes, can mix finished and abstract methods |
+| Holds state | No | Yes |
+| How many per class | Several | One |
+| Exists at runtime in TypeScript | No | Yes |
+| Says | "can do" | "is a kind of" |
+| Use it when | Unrelated classes share an ability | Closely related classes share code |
+
+Start with an interface. Move to an abstract class only when several implementations really share code. (Java and C# also allow default method bodies in interfaces, so there the difference is mostly about state.)
+
+## How objects are connected
+
+**Inheritance** is an "is a" relationship. The others are kinds of "has a" or "uses a":
+
+- **Association**: one object knows another and works with it. A doctor treats patients.
+- **Aggregation**: a whole has parts, but the parts can live without it. Close a team, and its players still exist.
+- **Composition**: a whole **owns** its parts, and they have no meaning without it. Delete an order, and its order lines go too.
+
+<Diagram
+  caption="From loosest to strongest ownership. The question is: if the whole disappears, what happens to the part?"
+  chart={`flowchart TB
+    subgraph CO["Composition: owns"]
+      O["Order"] --> OL["OrderLine<br/>goes with the order"]
+    end
+    subgraph AG["Aggregation: has, does not own"]
+      T["Team"] --> PL["Player<br/>survives the team"]
+    end
+    subgraph AS["Association: uses"]
+      D["Doctor"] --- P["Patient"]
+    end`}
+/>
+
+In code, the difference is mainly **who creates the part**:
+
+```ts
+class Player { constructor(readonly name: string) {} }
+
+class Team {                       // aggregation: players come from outside
+  constructor(readonly players: Player[]) {}
+}
+
+class OrderLine { constructor(readonly sku: string, readonly qty: number) {} }
+
+class Order {                      // composition: the order creates its lines
+  #lines: OrderLine[] = [];
+  addLine(sku: string, qty: number) { this.#lines.push(new OrderLine(sku, qty)); }
+  itemCount() { return this.#lines.reduce((n, line) => n + line.qty, 0); }
+}
+
+const team = new Team([new Player('Ada')]);
+const order = new Order();
+order.addLine('BOOK-1', 2);
+order.addLine('PEN-7', 3);
+console.log(team.players.length, order.itemCount()); // 1 5
+```
+
+The line between aggregation and composition is sometimes a matter of opinion. In an interview, say which you chose and why. The symbols for drawing them are in [UML for interviews](/lld/uml-for-interviews/).
+
+## Composition over inheritance
+
+You will hear this advice often. "Composition" is used more loosely here: **build an object out of smaller objects** and do not inherit their behaviour. Suppose notifications can be urgent or not, and sent by email or SMS. With inheritance you soon need `UrgentEmail`, `UrgentSms`, `NormalEmail`, `NormalSms`, and every new option multiplies the classes. With composition you combine parts:
+
+```ts
+interface Channel { deliver(text: string): string }
+
+const email: Channel = { deliver: (text) => `email: ${text}` };
+const sms: Channel = { deliver: (text) => `sms: ${text}` };
+
+class Notifier {
+  constructor(private channel: Channel, private prefix = '') {}
+  notify(text: string) { return this.channel.deliver(this.prefix + text); }
+}
+
+console.log(new Notifier(email).notify('Invoice ready'));   // email: Invoice ready
+console.log(new Notifier(sms, 'URGENT ').notify('Disk full')); // sms: URGENT Disk full
+```
+
+`Notifier` receives its channel from outside. That is **dependency injection**, and it needs no framework: it is just a constructor parameter. It also makes testing easy, because a test can pass in a fake channel.
+
+Inheritance is still fine for a small, stable "is a" family. For the longer discussion, see [Inheritance and composition](/ts/inheritance-and-composition/) and [Composition and other principles](/lld/composition-and-other-principles/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Using an abstract class with only abstract methods. In TypeScript, that should be an interface.
+- Extending a class to reuse one helper method.
+- Creating dependencies inside a class with `new`, which makes it hard to test. Pass them in.
+- Confusing composition the relationship (owns its parts) with composition the advice (build from parts).
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="When would you use an interface and when an abstract class?">
+
+I use an interface to describe an ability that different classes can provide: it is a contract with no state, and a class can implement several. I use an abstract class when closely related classes share real code or state, and I want to leave certain steps for subclasses to fill in. A class can extend only one abstract class, so it is a stronger commitment. My default is an interface, combined with composition for sharing code. In TypeScript there is one more difference: interfaces disappear at compile time, while abstract classes exist at runtime, so only the class works with instanceof.
+
+<Fragment slot="deeper">
+
+- **How do aggregation and composition differ?** In both, a whole has parts. In composition, the whole owns the parts and they do not outlive it.
+- **Why prefer composition over inheritance?** Parts can be combined and replaced freely, and a change in one class does not spread through a hierarchy.
+- **What is dependency injection?** Giving an object the things it needs from outside, usually through the constructor.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Abstract class", "A class that cannot be instantiated and may leave some methods for subclasses to write."],
+  ["Association", "A relationship in which one object knows about and uses another."],
+  ["Aggregation", "A whole that has parts which can exist without it, such as a team and its players."],
+  ["Composition", "A whole that owns its parts; more broadly, building objects from smaller objects."],
+  ["Composition over inheritance", "The advice to combine small objects instead of extending classes to reuse code."],
+  ["Dependency injection", "Giving an object the things it needs from outside, often through its constructor."],
+]} />

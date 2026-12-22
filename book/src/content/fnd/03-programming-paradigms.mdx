@@ -1,0 +1,166 @@
+---
+title: "Programming paradigms: procedural, OOP, functional, declarative"
+part: How programs are built
+order: 3
+level: foundation
+summary: A paradigm is a style of organising code. See the same small problem solved in four styles, and learn what each one is good at.
+---
+
+A **programming paradigm** is a style of organising code: a set of ideas about where data lives, who may change it, and how work is described. Paradigms are not languages. JavaScript, TypeScript, Python, Kotlin and many others let you use several, often in the same file.
+
+<Analogy>
+  Suppose you want dinner. **Procedural**: follow the recipe step by step yourself. **Object-oriented**: ask the chef, who has their own kitchen and tools, and never look inside. **Functional**: run a production line where each station takes a plate, returns a new one, and touches nothing else. **Declarative**: tell the waiter "the pasta, please" and leave the *how* to the restaurant.
+</Analogy>
+
+## Why it matters
+
+"What is the difference between OOP and functional programming?" is one of the most common theory questions. A strong answer explains the trade-off with an example, rather than reciting definitions. Recognising styles also helps you read unfamiliar code more quickly.
+
+## The two big families
+
+- **Imperative** code says **how**: do this, then this, change that variable.
+- **Declarative** code says **what** you want and leaves the steps to something else.
+
+Procedural and object-oriented programming are usually called imperative. Functional programming is usually called declarative. SQL and HTML are declarative too: a query describes the rows you want, not how to find them.
+
+<Diagram
+  caption="A simple map of the paradigms. Real languages and real code mix them."
+  chart={`flowchart TB
+    P["Programming paradigms"] --> I["Imperative<br/>describe HOW"]
+    P --> D["Declarative<br/>describe WHAT"]
+    I --> PR["Procedural<br/>steps and functions<br/>C, shell scripts"]
+    I --> O["Object-oriented<br/>objects own their state<br/>Java, C#"]
+    D --> F["Functional<br/>transform values<br/>Haskell, Elixir"]
+    D --> Q["Query and markup<br/>SQL, HTML"]`}
+/>
+
+## One problem, four styles
+
+The task: from a list of orders, add up the value of the **paid** ones.
+
+```ts
+type Order = { id: number; amount: number; paid: boolean };
+
+const orders: Order[] = [
+  { id: 1, amount: 50, paid: true },
+  { id: 2, amount: 80, paid: false },
+  { id: 3, amount: 30, paid: true },
+];
+```
+
+### Procedural
+
+Write the steps in order. Data and functions are separate, and a variable changes as we go.
+
+```ts
+let total = 0;
+for (const order of orders) {
+  if (order.paid) {
+    total += order.amount;
+  }
+}
+console.log(total); // 80
+```
+
+It is simple and direct, which makes it ideal for scripts. In a large program the difficulty is that any procedure can change any shared data.
+
+### Object-oriented
+
+Put the data and the operations that belong to it into one **object**. Other code asks the object, and does not touch its data.
+
+```ts
+class OrderBook {
+  #orders: Order[] = [];      // private: only this class can reach it
+
+  add(order: Order) {
+    if (order.amount < 0) throw new Error('Amount cannot be negative');
+    this.#orders.push(order);
+  }
+
+  paidTotal() {
+    let sum = 0;
+    for (const order of this.#orders) {
+      if (order.paid) sum += order.amount;
+    }
+    return sum;
+  }
+}
+
+const book = new OrderBook();
+for (const order of orders) book.add(order);
+console.log(book.paidTotal()); // 80
+```
+
+This is more code for such a small task. What you gain is a rule that always holds: no order with a negative amount can get in, because `add` is the only way in.
+
+### Functional
+
+Describe the result as a series of **transformations**. No variable changes, and the original list is untouched.
+
+```ts
+const isPaid = (order: Order) => order.paid;
+const amountOf = (order: Order) => order.amount;
+const add = (a: number, b: number) => a + b;
+
+const paidTotal = orders.filter(isPaid).map(amountOf).reduce(add, 0);
+console.log(paidTotal); // 80
+```
+
+Each small function can be tested and reused on its own, and the last line reads like the task description.
+
+### Declarative (SQL)
+
+Say what you want. The database decides how to get it.
+
+```sql
+SELECT SUM(amount) FROM orders WHERE paid = true;
+```
+
+## Comparing them
+
+| | Procedural | Object-oriented | Functional |
+|---|---|---|---|
+| Built from | Steps and procedures | Objects that work together | Functions that transform values |
+| State | Shared variables | Hidden inside objects | Avoided; new values instead |
+| Good at | Scripts, simple flows | Things with identity and rules | Data transformation, concurrency |
+| Watch out for | Shared data changed anywhere | Deep class hierarchies | Unfamiliar style, extra copying |
+
+## You will use more than one
+
+Typical TypeScript backend code mixes styles: classes for services, `map` and `filter` for shaping data, SQL for queries, and plain steps inside a request handler. The question is never "which paradigm is best?" but "which one makes *this* part easiest to understand and change?" We come back to that in [OOP vs functional](/fnd/oop-vs-functional/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Calling a language "an OOP language" as if it allowed nothing else.
+- Thinking the `class` keyword makes code object-oriented. A class full of public fields and no behaviour is procedural code in disguise.
+- Thinking `map` makes code functional. If the callback changes outside variables, it is not.
+- Saying one paradigm is always better.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is a programming paradigm? Compare the main ones.">
+
+A paradigm is a style of organising code. Imperative styles describe how to do something step by step. Procedural code does that with functions working on shared data, and object-oriented code groups data with the behaviour that protects it. Declarative styles describe what you want: functional programming builds results by transforming immutable values with pure functions, and SQL describes the rows to return. Most modern languages support several. In a backend service I would typically use classes for services with dependencies, functional style for transforming data, and SQL for queries.
+
+<Fragment slot="deeper">
+
+- **Is JavaScript object-oriented or functional?** Both. It is multi-paradigm: it has objects and classes, and functions are values.
+- **Is React declarative?** Mostly. You describe the UI for a given state and React works out the DOM changes.
+- **What is the main difference between OOP and FP?** How they treat state: OOP hides it inside objects, FP avoids changing it.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Programming paradigm", "A style of organising code, such as object-oriented or functional."],
+  ["Imperative", "Code that describes how to do something, step by step."],
+  ["Declarative", "Code that describes the result wanted and leaves the steps to something else."],
+  ["Procedural programming", "Organising code as steps and procedures that work on data."],
+  ["Object-oriented programming", "Organising code as objects that combine state with behaviour."],
+  ["Functional programming", "Organising code as functions that transform values without changing state."],
+  ["Multi-paradigm language", "A language that supports several styles, such as TypeScript or Python."],
+]} />

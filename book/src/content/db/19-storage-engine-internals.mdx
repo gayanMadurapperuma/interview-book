@@ -1,0 +1,163 @@
+---
+title: "Inside a storage engine: pages, buffer pool and the write-ahead log"
+part: Storage internals
+order: 19
+level: advanced
+summary: Where a row actually lives, how the database keeps hot data in memory, how it survives a crash without writing everything twice to the same place, and why columns and rows are stored differently.
+---
+
+When you run an `UPDATE`, the database does not find your row in a file and change it on the spot. It loads a fixed-size **page** into memory, changes it there, writes a short note to a **log**, and tells you it is done. The table file itself is updated later. This arrangement is behind most of what you see in production: warm and cold caches, checkpoints that cause latency spikes, and tables that grow although the number of rows does not.
+
+<Analogy>
+  A busy accountant does not walk to the archive for every change. The folders in use stay on the desk (**buffer pool**). Each change is first written in a journal, in order (**write-ahead log**). From time to time the folders go back to the archive (**checkpoint**). If the office loses power, the accountant takes the archive, replays the journal, and has lost nothing.
+</Analogy>
+
+## Why it matters
+
+Advice such as "keep the working set in memory", "avoid random UUID keys" or "do not update wide rows often" sounds like a list of unrelated rules. Once you can picture pages and a log, you can derive all of it yourself.
+
+## Pages
+
+The storage engine reads and writes whole **pages**, never single rows. A page is 8 KB in PostgreSQL and 16 KB in MySQL's InnoDB by default.
+
+```text
++--------------------------------------------------+
+| header | slot 1 | slot 2 | slot 3 | → free space |
+|                                                  |
+|        free space ←  | row 3 | row 2 | row 1     |
++--------------------------------------------------+
+```
+
+This is a **slotted page**: a small list of slots at the front points to rows stored from the back. Rows can move inside the page without changing their address, which is the page number plus the slot number.
+
+Two consequences:
+
+- Reading one 100-byte row costs a whole page. Rows that are read together should live together.
+- A row that does not fit is stored elsewhere. PostgreSQL calls this **TOAST**, so `SELECT *` on a table with large JSON columns does much more work than it appears to.
+
+**Heap or clustered?** PostgreSQL keeps rows in a **heap**, in no particular order, and every index points into it. InnoDB stores the rows **inside** the primary key index. In InnoDB, random primary keys therefore scatter inserts over the whole table, and time-ordered keys such as UUIDv7 keep them together. In PostgreSQL the same effect hits the index rather than the table.
+
+## The buffer pool
+
+Disk is slow, so the engine keeps pages in memory: the **buffer pool**, called *shared buffers* in PostgreSQL.
+
+- A page found in memory is a **hit**; otherwise it is read from disk.
+- A page changed in memory but not yet on disk is **dirty**.
+- When space is needed, pages that have not been used recently are evicted. Dirty ones must be written first.
+
+Performance depends on whether the **working set**, the pages you actually use, fits in memory. This is why a database can be fast for years and become slow within a week: the data grew past the memory, and reads that used to be hits became disk reads.
+
+## The write-ahead log
+
+If changes exist only in memory, a crash would lose them. Writing each changed page immediately would be slow, because the pages are scattered over the disk. The solution is the **write-ahead log (WAL)**, with one rule: **the log record reaches the disk before the changed page does**.
+
+<Diagram
+  caption="The path of a write. The commit waits only for the log; the table files catch up later."
+  chart={`flowchart TB
+    U["UPDATE"] --> B["Buffer pool<br/>page changed, now dirty"]
+    B --> L["WAL record<br/>appended and flushed"]
+    L --> C["COMMIT returns"]
+    C --> K["Checkpoint<br/>dirty pages written"]
+    K --> F["Table files"]`}
+  steps={[
+    { nodes: ["U", "B"], text: "The page is loaded if needed, and changed **in memory**. It is now dirty." },
+    { nodes: ["L"], text: "A record of the change is appended to the log and flushed. Appending is **sequential**, so it is fast." },
+    { nodes: ["C"], text: "The commit returns to the client. The table file has not changed yet." },
+    { nodes: ["K", "F"], text: "Later, a **checkpoint** writes the dirty pages. Older log records are then no longer needed for crash recovery." },
+  ]}
+/>
+
+After a crash, the engine starts at the last checkpoint and **replays** the log. Committed work is restored, and uncommitted work does not become visible.
+
+The log has other uses as well. **Replication** ships it to other servers, **point-in-time recovery** replays it over an old backup, and **change data capture** reads events from it. See [Replication](/db/replication/) and [CDC and the outbox](/db/cdc-outbox/).
+
+### What you can tune
+
+- **Group commit:** many transactions share one flush. This is why throughput rises with concurrency.
+- **Asynchronous commit:** the commit returns before the flush. It is faster, and a crash can lose the last moments of commits without corrupting data. That is fine for page views and wrong for payments.
+- **Checkpoint spacing:** frequent checkpoints mean more writing; rare ones mean a longer recovery.
+
+## A tiny engine
+
+The core idea fits in a few lines. Every change goes to the log first, and recovery is only a replay:
+
+```ts
+type Entry = { op: 'set'; key: string; value: string } | { op: 'del'; key: string };
+
+class TinyStore {
+  #data = new Map<string, string>();
+  constructor(private log: string[]) {
+    for (const line of log) this.#apply(JSON.parse(line)); // recovery
+  }
+  #apply(e: Entry) {
+    if (e.op === 'set') this.#data.set(e.key, e.value);
+    else this.#data.delete(e.key);
+  }
+  #write(e: Entry) {
+    this.log.push(JSON.stringify(e)); // 1. log first (a real engine flushes here)
+    this.#apply(e);                   // 2. then memory
+  }
+  set(key: string, value: string) { this.#write({ op: 'set', key, value }); }
+  del(key: string) { this.#write({ op: 'del', key }); }
+  get(key: string) { return this.#data.get(key); }
+}
+
+const disk: string[] = [];
+const store = new TinyStore(disk);
+store.set('a', '1');
+store.set('a', '2');
+store.del('b');
+
+const afterCrash = new TinyStore(disk); // memory is gone, the log survives
+console.log(afterCrash.get('a')); // 2
+```
+
+A real engine also has to detect a record that was only half written when the power failed. It stores a checksum with each record and stops replaying at the first one that does not match.
+
+## Rows or columns
+
+| | Row store | Column store |
+|---|---|---|
+| On disk | All fields of a row together | All values of a column together |
+| Good at | Reading or changing whole rows | Scanning a few columns of many rows |
+| Compression | Modest | Very good, since similar values sit together |
+| Examples | PostgreSQL, MySQL | Redshift, ClickHouse, Parquet files |
+
+`SELECT avg(amount)` over a hundred million rows needs one column. A row store reads all the others along with it.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Turning off `fsync` to gain speed. A crash can then corrupt the database.
+- Judging a query by its second run, when every page is already in memory.
+- Forgetting an inactive replication slot. It keeps log files forever and fills the disk.
+- Updating a counter in a wide, frequently read row. Give it a table of its own.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does a database keep committed data safe if it crashes before writing the table?">
+
+With a write-ahead log. A change is made to a page in memory, and before the commit returns, a record describing it is appended to the log and flushed to disk. The changed page itself is written later, at a checkpoint. If the server crashes, it starts from the last checkpoint and replays the log, so committed changes come back and uncommitted ones do not become visible. It is also faster, because the log is written sequentially, while table pages are scattered. The same log then serves replication and point-in-time recovery.
+
+<Fragment slot="deeper">
+
+- **What is a dirty page?** A page changed in memory and not yet written to its table file.
+- **Why can checkpoints cause latency spikes?** Many dirty pages are written in a short time and compete for disk bandwidth.
+- **What does asynchronous commit risk?** Losing the most recent commits after a crash, but not corruption.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Page", "The fixed-size block a storage engine reads and writes, such as 8 KB in PostgreSQL."],
+  ["Buffer pool", "The memory in which a database keeps recently used pages."],
+  ["Dirty page", "A page changed in memory but not yet written to its data file."],
+  ["Write-ahead log", "An append-only record of changes, flushed before the changed pages are written."],
+  ["Checkpoint", "The point at which dirty pages are written, so recovery can start from there."],
+  ["Working set", "The part of the data that is actually in regular use."],
+  ["Clustered index", "An index that stores the table’s rows in its own leaves, as InnoDB does with the primary key."],
+  ["Column store", "A layout that keeps the values of each column together, suited to analytics."],
+]} />

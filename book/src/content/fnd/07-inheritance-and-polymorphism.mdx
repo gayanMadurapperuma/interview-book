@@ -1,0 +1,192 @@
+---
+title: Inheritance and polymorphism
+part: Object-oriented programming
+order: 7
+level: foundation
+summary: Inheritance builds a class from another class. Polymorphism lets the same call do the right thing for each kind of object. Overriding, overloading and dynamic dispatch in plain words.
+---
+
+The other two pillars of OOP are easiest to learn together. **Inheritance** lets a class take over the fields and methods of another class and add its own. **Polymorphism**, from the Greek for "many shapes", means you can treat different objects in the same way, and each responds in its own way.
+
+<Analogy>
+  Press "play" on a music app, a video app or a toy piano. The button means the same thing to you, and each does something different. You do not need a separate set of instructions for each device. That is polymorphism.
+</Analogy>
+
+## Why it matters
+
+Polymorphism is the pillar you will use most: it is how plugins, payment providers, test doubles and most design patterns work. Interviewers also like to ask about overriding and overloading, because the names are similar and the ideas are not.
+
+## Inheritance
+
+```ts
+class Employee {
+  constructor(readonly name: string, readonly salary: number) {}
+
+  bonus() {
+    return this.salary * 0.05;
+  }
+
+  describe() {
+    return `${this.name} gets a bonus of ${this.bonus()}`;
+  }
+}
+
+class Manager extends Employee {
+  constructor(name: string, salary: number, readonly teamSize: number) {
+    super(name, salary);               // run the parent's constructor first
+  }
+
+  override bonus() {                   // replace the parent's version
+    return super.bonus() + this.teamSize * 100;
+  }
+}
+
+console.log(new Employee('Alan', 1000).describe());  // Alan gets a bonus of 50
+console.log(new Manager('Ada', 2000, 3).describe()); // Ada gets a bonus of 400
+```
+
+(`readonly name` in the constructor is TypeScript shorthand for declaring a field and assigning it.)
+
+- `Employee` is the **parent**, **base class** or **superclass**.
+- `Manager` is the **child**, **derived class** or **subclass**.
+- `extends` means "**is a**": a manager *is an* employee.
+- `super` refers to the parent.
+- `Manager` never defines `describe`. It inherits it.
+
+Look at the last line. `describe` was written in `Employee`, yet it used the `bonus` from `Manager`. That is polymorphism at work.
+
+## Polymorphism
+
+When you call a method, the version that runs is chosen by the **actual object** at runtime, not by the type written in the code. This is **dynamic dispatch**.
+
+```ts
+interface Shape {
+  area(): number;
+}
+
+class Square implements Shape {
+  constructor(private side: number) {}
+  area() { return this.side ** 2; }
+}
+
+class Rectangle implements Shape {
+  constructor(private width: number, private height: number) {}
+  area() { return this.width * this.height; }
+}
+
+function totalArea(shapes: Shape[]) {
+  return shapes.reduce((sum, shape) => sum + shape.area(), 0);
+}
+
+console.log(totalArea([new Square(2), new Rectangle(3, 5)])); // 19
+```
+
+<Diagram
+  sequence
+  caption="The same call, area(), reaches different code depending on the object."
+  chart={`sequenceDiagram
+    participant T as totalArea
+    participant S as Square(2)
+    participant R as Rectangle(3, 5)
+    T->>S: area()
+    S-->>T: 4
+    T->>R: area()
+    R-->>T: 15`}
+  notes={[
+    "`totalArea` asks the first shape for its area. It does not know that it is a square.",
+    "The square uses its own formula: 2 × 2.",
+    "It sends exactly the same message to the next shape.",
+    "The rectangle uses a different formula: 3 × 5. The total is 19.",
+  ]}
+/>
+
+Compare that with the version without polymorphism:
+
+```ts
+type AnyShape =
+  | { kind: 'square'; side: number }
+  | { kind: 'rectangle'; width: number; height: number };
+
+function area(shape: AnyShape) {
+  switch (shape.kind) {
+    case 'square': return shape.side ** 2;
+    case 'rectangle': return shape.width * shape.height;
+  }
+}
+
+console.log(area({ kind: 'square', side: 2 })); // 4
+```
+
+With classes, adding a `Circle` means writing one new class, and `totalArea` stays as it is. With the `switch`, a new shape means editing every such function, but a new *operation* is just one new function. Neither is wrong: classes suit a growing set of **types**, and unions suit a growing set of **operations**.
+
+Notice too that `Square` and `Rectangle` have no shared parent class. **Polymorphism does not need inheritance**; a shared interface is enough.
+
+## Overriding and overloading
+
+| | Overriding | Overloading |
+|---|---|---|
+| What | A subclass replaces a method it inherited | Several versions of a function with different parameters |
+| Same parameters? | Compatible | Different |
+| Chosen | At runtime, by the object | At compile time, by the arguments |
+| Needs a subclass? | Yes | No |
+
+Java and C# let you write a separate body for each overload. TypeScript lets you declare several signatures, but there is only **one body**:
+
+```ts
+function double(value: number): number;
+function double(value: string): string;
+function double(value: number | string) {
+  return typeof value === 'number' ? value * 2 : value + value;
+}
+
+console.log(double(4));    // 8
+console.log(double('ab')); // abab
+```
+
+You may also hear three names for kinds of polymorphism: **subtype** (a method call on different objects, as above), **ad hoc** (overloading), and **parametric** (generics: `Array<T>` works for any `T`; see [Generics](/ts/generics/)).
+
+## Use inheritance carefully
+
+Inheritance is the strongest link you can make between two classes: a change in the parent reaches every child. Two checks help:
+
+1. **Is it truly an "is a"?** A car *has an* engine; it is not one.
+2. **Can the child be used anywhere the parent is expected, without surprises?** A `Penguin` that throws when you call `fly()` fails this test. This is the Liskov substitution principle, covered in [SOLID](/lld/solid-principles/).
+
+If the goal is only to reuse some code, prefer **composition**, the subject of the [next chapter](/fnd/interfaces-and-object-relationships/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Mixing up overriding (same method, in a subclass) and overloading (same name, different parameters).
+- Using inheritance only to share helper methods.
+- Building hierarchies four or five levels deep, where nobody knows which version runs.
+- Checking `instanceof` in a long `if` chain where a method on the object would do.
+- Forgetting `super(...)` in a subclass constructor before using `this`.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is polymorphism? Give a practical example.">
+
+Polymorphism means calling code can treat different types through one interface, and each type behaves in its own way. For example, a checkout calls charge on a PaymentProvider without knowing whether it is Stripe, PayPal or a fake used in tests. At runtime, the actual object decides which code runs, which is called dynamic dispatch. The benefit is that I can add a new provider without changing the checkout. It often comes from inheritance, but it does not need it: implementing a shared interface is enough, and is usually more flexible.
+
+<Fragment slot="deeper">
+
+- **Overriding or overloading?** Overriding replaces an inherited method and is resolved at runtime. Overloading offers several parameter lists for one name and is resolved at compile time.
+- **Does JavaScript support overloading?** Not directly: a later definition replaces an earlier one. TypeScript adds overload signatures over a single body.
+- **When is inheritance a bad idea?** When the relation is not a true "is a", or when you only want to reuse code.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Inheritance", "Building a class from an existing one, taking over its fields and methods."],
+  ["Superclass", "The class being inherited from. Also called the parent or base class."],
+  ["Subclass", "The class that inherits. Also called the child or derived class."],
+  ["Polymorphism", "Using different types through one interface, with each behaving in its own way."],
+  ["Dynamic dispatch", "Choosing which method to run from the actual object at runtime."],
+  ["Overriding", "A subclass providing its own version of an inherited method."],
+  ["Overloading", "One function name with several parameter lists."],
+]} />

@@ -1,0 +1,185 @@
+---
+title: Neural networks and transformers, from the ground up
+part: Going deeper
+order: 39
+level: advanced
+summary: What a neural network computes, how it learns from its errors, and how attention made today’s language models possible. Explained for engineers, with a tiny network you can run.
+---
+
+A neural network is a function with a very large number of adjustable numbers inside it. **Training** means adjusting those numbers until the function gives useful answers. **Inference** means using it with the numbers fixed. A large language model is the same idea at an enormous size, with one design, the **transformer**, that is especially good with sequences such as text.
+
+<Analogy>
+  Think of a sound desk with thousands of sliders and no labels. You play a song, listen, and get a note saying how wrong it sounds. You nudge every slider a little in the direction that would have made it better, and play again. After millions of songs the desk sounds right, although nobody can say what slider 4,217 means.
+</Analogy>
+
+## Why it matters
+
+You can build good AI products without training a model. But knowing roughly what happens inside explains the limits you meet: why long inputs cost more, why output comes one token at a time, why a model can be fluent and wrong. It also lets you talk with ML engineers on equal terms.
+
+## One neuron
+
+A **neuron** multiplies each input by a **weight**, adds them up with a **bias**, and passes the result through an **activation function**.
+
+```ts
+const relu = (x: number) => Math.max(0, x);
+
+const neuron = (inputs: number[], weights: number[], bias: number) =>
+  relu(inputs.reduce((sum, x, i) => sum + x * weights[i], bias));
+
+console.log(neuron([1, 2], [0.5, 1], -1)); // 1.5
+```
+
+The activation function matters more than it seems. Without it, any number of layers would collapse into one straight-line function. With it, layers can combine into complicated shapes.
+
+## Layers
+
+Put many neurons side by side to get a **layer**, and feed one layer into the next. That is a **deep** network. The classic small example is XOR, "one or the other but not both", which a single neuron cannot compute and two layers can:
+
+```ts
+const relu = (x: number) => Math.max(0, x);
+
+function xor(a: number, b: number) {
+  const h1 = relu(a + b);       // hidden layer
+  const h2 = relu(a + b - 1);
+  return h1 - 2 * h2;           // output layer
+}
+
+console.log([xor(0, 0), xor(0, 1), xor(1, 0), xor(1, 1)]); // [ 0, 1, 1, 0 ]
+```
+
+I chose those weights by hand. The point of machine learning is that a computer can find them.
+
+## How a network learns
+
+<Diagram
+  caption="The training loop. It runs millions of times."
+  chart={`flowchart LR
+    D["Batch of examples"] --> F["Forward pass<br/>make a prediction"]
+    F --> L["Loss<br/>how wrong was it?"]
+    L --> B["Backpropagation<br/>which weights caused it?"]
+    B --> U["Update<br/>nudge each weight"]
+    U --> D`}
+  steps={[
+    { nodes: ["D", "F"], text: "**Forward pass**: run the examples through the network." },
+    { nodes: ["L"], text: "**Loss**: one number for how far the predictions are from the right answers." },
+    { nodes: ["B"], text: "**Backpropagation**: work backwards to find how each weight affected the loss. This gives a **gradient** for each weight." },
+    { nodes: ["U"], text: "**Gradient descent**: move each weight a small step in the direction that lowers the loss. Then repeat." },
+  ]}
+/>
+
+With a single weight, you can watch it happen. The network should learn that the output is three times the input:
+
+```ts
+const data = [[1, 3], [2, 6], [3, 9]]; // input, correct output
+let w = 0;
+const learningRate = 0.05;
+
+for (let epoch = 0; epoch < 50; epoch++) {
+  for (const [x, target] of data) {
+    const error = w * x - target;      // forward pass and error
+    w -= learningRate * 2 * error * x; // gradient of the squared error
+  }
+}
+console.log(w.toFixed(3)); // 3.000
+```
+
+Nobody told it "three". It found the value by reducing the error. Large models do the same with billions of weights. The size of the step is the **learning rate**: too large and it jumps past the answer, too small and it takes forever.
+
+## From words to numbers
+
+Networks work on numbers, so text is split into **tokens**, and each token becomes a list of numbers called an **embedding**. During training, tokens used in similar ways end up with similar embeddings. [How LLMs work](/ai/how-llms-work/) covers tokens in more detail.
+
+## Attention
+
+Take the sentence "The animal didn't cross the street because **it** was tired." To understand *it*, you must look back at *animal*. Earlier networks read one word at a time and carried a summary along, which faded over long distances.
+
+**Attention** lets every token look directly at the tokens before it and decide which matter. Each token produces three vectors:
+
+- a **query**: what am I looking for?
+- a **key**: what do I offer?
+- a **value**: what information do I pass on?
+
+The query is compared with every key. Good matches get a high weight, and the result is a weighted mix of the values.
+
+```ts
+const dot = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0);
+const softmax = (xs: number[]) => {
+  const e = xs.map(Math.exp);
+  const total = e.reduce((a, b) => a + b);
+  return e.map((x) => x / total);
+};
+
+function attend(query: number[], keys: number[][], values: number[][]) {
+  const scale = Math.sqrt(query.length);
+  const weights = softmax(keys.map((k) => dot(query, k) / scale));
+  return { weights, output: values[0].map((_, d) => weights.reduce((s, w, i) => s + w * values[i][d], 0)) };
+}
+
+const it = [4, 0];                          // query for "it"
+const keys = [[4, 0], [0, 4], [1, 1]];      // "animal", "street", "tired"
+const { weights } = attend(it, keys, [[1, 0], [0, 1], [0, 0]]);
+console.log(weights.map((x) => x.toFixed(2))); // [ '1.00', '0.00', '0.00' ]
+```
+
+Here "it" puts nearly all its attention on "animal". The numbers are invented for the example; a real model learns them.
+
+## The transformer
+
+A **transformer** stacks many identical blocks. Each has two parts: **attention**, where tokens exchange information, and a **feed-forward network**, where each token is processed alone. Three additions make it work in practice:
+
+- **Several attention heads** in parallel, so that different relations can be followed at once.
+- **Position information**, because attention by itself does not know word order.
+- **Shortcuts around each part** (residual connections), so that very deep stacks can still be trained.
+
+At the end, the model gives a probability for every possible next token. One is chosen, added to the text, and the process repeats.
+
+## What this explains
+
+| You notice | Because |
+|---|---|
+| Long prompts cost more time and memory | In standard attention, each token is compared with all earlier ones |
+| Output arrives token by token | Each new token depends on the one before |
+| The first token is slow and later ones are faster | The prompt is processed once, then stored results are reused (the **KV cache**) |
+| Prompt caching saves money | The stored results for an identical beginning can be reused |
+| Fluent but false statements | It was trained to predict likely text, not to check facts |
+
+## Training and inference
+
+**Pre-training** on a huge amount of text gives general ability and is very expensive. **Post-training** then teaches the model to follow instructions and behave well. Both change the weights. **Inference** does not: your prompts influence one conversation and teach the model nothing permanent. To adapt the weights to your own task, see [Fine-tuning](/ai/fine-tuning-in-practice/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Taking the brain comparison literally. It is arithmetic with a biological name.
+- Thinking the model learns from your prompts while you use it.
+- Reading attention weights as a reliable explanation of why the model answered as it did.
+- Believing that more parameters always means better. Data and training matter as much.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Explain how a transformer works, at a high level.">
+
+Text is split into tokens, and each becomes a vector. The transformer passes these through many identical blocks. In each block, attention lets every token look at the earlier tokens: it compares its query with their keys and takes a weighted mix of their values, so a word like it can pick up information from the noun it refers to. Then a feed-forward network processes each token separately. At the end the model gives probabilities for the next token, one is chosen, and the loop continues. This explains practical behaviour: long contexts cost more because tokens are compared with all earlier ones, output streams token by token, and a key-value cache avoids repeating the work for the prompt.
+
+<Fragment slot="deeper">
+
+- **What is backpropagation?** Working backwards from the error to find how much each weight contributed.
+- **Why are activation functions needed?** Without them, many layers equal a single linear one.
+- **What replaced recurrent networks, and why?** Transformers, because attention handles long distances better and can be trained in parallel.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Weight", "An adjustable number in a neural network that is set by training."],
+  ["Activation function", "A simple non-linear function applied to a neuron’s output, such as ReLU."],
+  ["Loss", "A number that measures how wrong a model’s predictions are."],
+  ["Backpropagation", "Calculating how each weight contributed to the loss, from the output backwards."],
+  ["Gradient descent", "Repeatedly moving weights a small step in the direction that lowers the loss."],
+  ["Attention", "A mechanism that lets each token take information from the most relevant other tokens."],
+  ["Transformer", "The network design behind modern language models, built from attention and feed-forward layers."],
+  ["KV cache", "Stored keys and values from earlier tokens, reused so that they are not calculated again."],
+]} />

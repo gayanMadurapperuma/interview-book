@@ -1,0 +1,129 @@
+---
+title: Architecture reviews that help
+part: Decisions
+order: 2
+level: core
+summary: How to review a design before it is built. What to ask, how to give feedback people can use, how to write a design document worth reviewing, and how to keep reviews from becoming a gate.
+---
+
+An **architecture review** looks at a design while it is still cheap to change. A mistake found on paper costs an hour. The same mistake found in production can cost a quarter. The aim is not to show how clever the reviewers are. It is to help the author see what they could not see alone.
+
+<Analogy>
+  A pilot with twenty years of experience still goes through the checklist with the co-pilot. It is no insult. It exists because experienced people overlook things too, and because the runway is a better place to find a problem than the sky.
+</Analogy>
+
+## Why it matters
+
+As AI makes the coding part faster, a wrong design gets built faster as well. The review moves earlier, to the point where a person's judgement adds the most. For a lead or architect, this is weekly work.
+
+## Write something worth reviewing
+
+A design document of two to four pages is enough:
+
+1. **Problem and goals**, and what is explicitly *not* a goal
+2. **Requirements with numbers:** load, latency, availability, cost
+3. **The proposal**, with one diagram and the main data flow
+4. **Alternatives** and why they were rejected
+5. **Risks and open questions:** where you want help
+6. **Delivery:** steps, migration, rollback, how you will know that it works
+
+The fifth part is the most useful. "I am unsure about X" gets better help than a document that pretends to have every answer.
+
+## The questions
+
+You do not need to be an expert in the area. Good questions work on almost any design:
+
+| Area | Ask |
+|---|---|
+| Purpose | What happens if we do not build this? Who asked for it? |
+| Data | Where is the source of truth? What is only a copy, and how old may it be? |
+| Failure | What does the user see when each dependency is slow or down? |
+| Scale | What breaks first at ten times the load? |
+| Change | Which part is most likely to change? Can it change alone? |
+| Security | Who may do this, and where is it checked? What is the worst a stolen credential allows? |
+| Operations | How will on-call find the problem at night? How do we roll back? |
+| Cost | What does one unit cost, and who pays? |
+| Simplicity | What could we remove? |
+
+If you have time for only one, ask about **failure**. It is the part most designs leave out.
+
+<Diagram
+  caption="A light review process. Most of the value comes before the meeting."
+  chart={`flowchart TB
+    S["Early chat<br/>30 minutes, rough idea"] --> W["Author writes<br/>2 to 4 pages"]
+    W --> A["Written comments<br/>2 or 3 days"]
+    A --> M["Short meeting<br/>only open points"]
+    M --> D["Author decides<br/>and records it"]
+    D --> F["Look back<br/>after release"]`}
+  steps={[
+    { nodes: ["S"], text: "Talk **early**, before the author has invested weeks and has to defend them." },
+    { nodes: ["W", "A"], text: "Written comments give quiet people a voice and leave a record." },
+    { nodes: ["M"], text: "Meet only about what is still open. Do not read the document aloud." },
+    { nodes: ["D"], text: "The **author** decides and notes what changed." },
+    { nodes: ["F"], text: "Later, compare the design with reality. That is how reviewers improve." },
+  ]}
+/>
+
+## Give feedback people can use
+
+Say how important each comment is, so the author does not have to guess:
+
+- **Must fix:** "Two workers can take the same job here. We would charge twice."
+- **Consider:** "A queue would remove this coupling. Is it worth it now?"
+- **Question:** "What happens if this message arrives twice?"
+- **Good:** "Splitting the read path is a nice idea."
+
+And some habits:
+
+- Ask before you judge. "What led you to X?" often reveals a constraint you did not know about.
+- Describe the consequence, not your taste. "I would not do it like this" helps nobody.
+- Let the junior people speak first. After the principal engineer has spoken, it is too late.
+- Do not redesign it in the meeting. It is the author's work.
+
+## Avoid the ivory tower
+
+A central board that must approve everything becomes a queue, and teams learn to avoid it. Better:
+
+- Review only what is **hard to reverse or crosses teams**. The rest belongs to the team.
+- **Advise rather than approve.** The team that will run the system decides, and must explain if it ignores a serious concern.
+- Write common answers down as **principles and templates**, so that they do not need a review next time.
+- Rotate reviewers. It spreads knowledge and trains the next architects.
+- Automate what can be automated: dependency rules, security checks, cost estimates.
+
+## Using AI in a review
+
+A model is a helpful first reader. Give it the document and the questions above and ask for missing failure cases, unclear statements and contradictions. It does not know your team, your politics or your history, and it will rarely tell you that the whole project is unnecessary. That is your part.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Reviewing when the code is already written. Then only small changes are possible.
+- Arguing about names and tools while nobody asks what happens to the data.
+- Comments without a priority.
+- Ten reviewers. Three with different views are better.
+- Designing for a scale the product will probably never reach.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you review another team’s architecture?">
+
+I try to be involved early, when changing course is cheap. I read the document first and make sure I understand the problem and the numbers before I judge the solution. Then I ask about the source of truth, what users see when each dependency fails, what breaks first at ten times the load, how it is rolled back, and what could be removed. I mark each comment as must fix, consider or question, and I describe the consequence, not my preference. The team that will run the system makes the decision, and records it. If I see the same issue in several reviews, I turn it into a template or an automatic check, so nobody needs me for it.
+
+<Fragment slot="deeper">
+
+- **What if they ignore a serious risk?** Explain the consequence in business terms, put it in writing, and escalate only if the harm goes beyond that team.
+- **Which designs need a review?** Those that are hard to reverse, affect other teams, or touch money, personal data or security.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Architecture review", "A structured look at a design by others before it is built."],
+  ["Design document", "A short description of a problem, a proposed solution, alternatives and risks."],
+  ["Non-goal", "Something a project deliberately does not try to achieve."],
+  ["Advice process", "Anyone may decide after consulting those affected and those with expertise."],
+  ["Fitness function", "An automated check that an architecture still has a property you care about."],
+]} />

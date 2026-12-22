@@ -1,0 +1,144 @@
+---
+title: Technical decisions and decision records
+part: Decisions
+order: 1
+level: core
+summary: How to make a good decision with incomplete information, how much time it deserves, who should make it, and how a one-page record saves your team from having the same argument every year.
+---
+
+As you become more senior, you are judged less by the code you write and more by the **decisions** you make and help others make. A good decision is not one that turned out well; luck can do that. It is one where the options, the reasons and the risks were clear, made by the right people, at the right speed, and written down.
+
+<Analogy>
+  A doctor does not call a conference before putting on a plaster, and does not operate on a heart after thirty seconds of thought. The skill is to see quickly which kind of case this is. Then they write in the patient's file what was done and why, because someone else will treat the patient next time.
+</Analogy>
+
+## Why it matters
+
+Teams rarely suffer from one terrible decision. They suffer from slow ones, from ones nobody knows were made, and from arguing about the same ones again. In senior interviews, "tell me about a technical decision you made" is almost certain to come up.
+
+## How much time does it deserve?
+
+Ask one question first: **how hard is it to reverse?**
+
+| | Easy to reverse | Hard to reverse |
+|---|---|---|
+| Examples | A library behind an interface, a folder structure, a flag | Primary database, public API, tenant model, programming language |
+| How to decide | One person, quickly | A few people, in writing, with a small experiment |
+| Cost of being wrong | A day | Months |
+
+Most decisions belong on the left and get too much discussion. A few belong on the right and get too little. You can also **move** a decision to the left: put an interface around it, try it with one customer, or delay the part you cannot undo.
+
+## A short method
+
+<Diagram
+  caption="Six steps. For a small decision this takes five minutes; for a large one, two weeks."
+  chart={`flowchart TB
+    P["Problem<br/>in one sentence"] --> C["Criteria<br/>before options"]
+    C --> O["Options<br/>including do nothing"]
+    O --> E["Evidence<br/>test the riskiest part"]
+    E --> D["Decide<br/>one named person"]
+    D --> R["Record<br/>and set a review date"]`}
+  steps={[
+    { nodes: ["P"], text: "Write the **problem**, not the solution. \"We need Kafka\" is not a problem. \"Orders are lost when billing is down\" is." },
+    { nodes: ["C"], text: "Agree on what matters **before** looking at options. Otherwise the criteria are chosen to fit the favourite." },
+    { nodes: ["O"], text: "Find at least three options. One is always **do nothing**." },
+    { nodes: ["E"], text: "Do not test everything. Test the **assumption that would change your mind**." },
+    { nodes: ["D"], text: "One named person decides, after hearing the others." },
+    { nodes: ["R"], text: "Write it down, and say what would make you look at it again." },
+  ]}
+/>
+
+Keep criteria few and concrete. "Scalable" helps nobody. "Handles 500 orders a second with our current team on call" does.
+
+## Architecture decision records
+
+An **ADR** is a short note about one decision, kept in the repository next to the code.
+
+```markdown
+# 12. Use Postgres as the job queue
+
+Status: Accepted, 2026-03-04
+Decider: Priya. Consulted: billing team, on-call group
+
+## Context
+Invoices are created inside the web request and time out for large
+customers. We expect 50 jobs per second at most this year. Nobody on
+the team has run a message broker in production.
+
+## Decision
+We will store jobs in a Postgres table and workers will claim them
+with SELECT … FOR UPDATE SKIP LOCKED.
+
+## Options considered
+- SQS: robust, but a job could be lost between our commit and the send
+  unless we also build an outbox.
+- Kafka: more than we need, and new to everyone.
+- Do nothing: large customers keep failing.
+
+## Consequences
++ The job and the business data commit together.
++ Nothing new to operate.
+- Load on the main database grows.
+- We must move if we pass about 500 jobs per second.
+```
+
+What makes it useful:
+
+- **One page.** Long documents are not read.
+- **The rejected options**, with reasons. This stops the same debate next year.
+- **Honest drawbacks.** A record with only advantages is advertising.
+- **Never rewritten.** If the decision changes, write a new record and mark the old one *Superseded*. The history is the value.
+
+Write one when the choice is hard to reverse, surprising, or argued about. A new engineer, or an AI agent working in the repository, can then find out *why* the system is as it is, which the code alone cannot tell them.
+
+## Who decides?
+
+Agreement from everyone is slow and tends to produce a compromise nobody likes. Orders from above are fast and lose good information. A middle way is **consent**: one person decides, after asking those who are affected, and others may object if they see serious harm, not merely because they would have done it differently.
+
+When you disagree with the result, say so clearly **before** the decision and support it afterwards. That is "disagree and commit", described in [Conflict and disagreement](/beh/conflict-and-disagreement/).
+
+## Judge the decision, not the outcome
+
+After some months, look back. Was the reasoning sound with what you knew then? Which assumption was wrong? A good decision can end badly, and a careless one can succeed. If you reward only outcomes, people learn to avoid risk or to hide it.
+
+Common traps to watch for in yourself:
+
+- **Sunk cost:** continuing because of what was already spent.
+- **Novelty:** choosing what would be interesting to learn. A team can only afford a few unfamiliar technologies at a time.
+- **Anchoring:** the first option mentioned becomes the standard.
+- **Confident AI answers:** a model will argue well for either side. Use it to find options and objections, and keep the judgement yourself.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Starting with a solution and writing the reasons afterwards.
+- Listing two options, one of them obviously bad.
+- Deciding in a chat thread that nobody will ever find again.
+- Waiting for complete information. It never comes.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you make an important technical decision?">
+
+I first check how hard it is to reverse, because that tells me how much effort it deserves. For a big one, I write the problem in a sentence and agree on a few criteria before we look at options. I include doing nothing as an option. Then I test the riskiest assumption with a small experiment. One named person decides after consulting the people affected. I record it in a one-page decision record with the context, the rejected options, the drawbacks, and the condition that would make us reconsider. For example, we once chose a job table in Postgres over a broker, because our volume was low and nobody had run a broker, and wrote down the volume at which we would move.
+
+<Fragment slot="deeper">
+
+- **What if the team cannot agree?** Return to the criteria. Disagreement about options is often disagreement about goals.
+- **When do you reopen a decision?** When an assumption in the record is no longer true, not because someone new dislikes it.
+
+Replace the example with one of your own; a real story is far stronger.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Architecture decision record", "A short, permanent note on one decision: context, choice, alternatives and consequences."],
+  ["Reversible decision", "A choice that can be undone cheaply and should be made quickly."],
+  ["Decision criteria", "What a solution must achieve, agreed before options are compared."],
+  ["Disagree and commit", "Objecting openly before a decision and supporting it fully afterwards."],
+  ["Sunk cost", "Effort already spent, which should not influence what to do next."],
+]} />

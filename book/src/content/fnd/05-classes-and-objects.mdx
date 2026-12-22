@@ -1,0 +1,171 @@
+---
+title: Classes and objects
+part: Object-oriented programming
+order: 5
+level: foundation
+summary: An object keeps data together with the behaviour that uses it. A class is the plan for making such objects. State, behaviour, identity, constructors and static members, from the beginning.
+---
+
+An **object** groups some data with the functions that work on that data. A **class** is a plan for creating objects of the same kind. From one `BankAccount` class you can create thousands of accounts, each with its own balance, all following the same rules. That is the core of **object-oriented programming (OOP)**.
+
+<Analogy>
+  A class is an architect's drawing; an object is a house built from it. You cannot live in a drawing. You can build many houses from one drawing, and painting one of them red does not change the others.
+</Analogy>
+
+## Why it matters
+
+"What is the difference between a class and an object?" often opens the OOP part of an interview, and low-level design rounds ask you to find the right classes for a problem. Both start with these basics.
+
+## A first class
+
+```ts
+class BankAccount {
+  owner: string;
+  balance: number;
+
+  constructor(owner: string, openingBalance = 0) {
+    this.owner = owner;
+    this.balance = openingBalance;
+  }
+
+  deposit(amount: number) {
+    this.balance += amount;
+  }
+}
+
+const ada = new BankAccount('Ada', 100);
+const alan = new BankAccount('Alan');
+
+ada.deposit(50);
+console.log(ada.balance);  // 150
+console.log(alan.balance); // 0
+```
+
+- `owner` and `balance` are **fields** (also called properties or attributes): the data.
+- `deposit` is a **method**: a function that belongs to the object.
+- `constructor` runs once for each new object and gives it a valid starting state.
+- `new BankAccount(...)` creates an **instance**, which is another word for an object of that class.
+- `this` means "the object this method was called on". In `ada.deposit(50)`, `this` is `ada`.
+
+<Diagram
+  caption="One class, many objects. Each object has its own data; they share the methods."
+  chart={`flowchart TB
+    C["class BankAccount<br/>fields: owner, balance<br/>methods: deposit()"]
+    C -->|new| A["ada<br/>owner: Ada<br/>balance: 150"]
+    C -->|new| B["alan<br/>owner: Alan<br/>balance: 0"]`}
+/>
+
+## State, behaviour and identity
+
+Every object has three things:
+
+| | Meaning | Example |
+|---|---|---|
+| **State** | The data it holds now | `balance` is 150 |
+| **Behaviour** | What it can do | `deposit()` |
+| **Identity** | Which object it is, whatever its data | Two accounts with equal balances are still two accounts |
+
+Identity explains a result that surprises beginners:
+
+```ts
+const a = { x: 1 };
+const b = { x: 1 };
+const c = a;
+
+console.log(a === b); // false
+console.log(a === c); // true
+```
+
+`===` on objects asks "is this the *same object*?", not "do they contain the same data?".
+
+This leads to a useful design distinction. An **entity** is defined by its identity: a user is the same user after changing their name. A **value object** is defined only by its data: any €5 is as good as any other €5. Value objects work best when they are immutable.
+
+## Constructors should produce valid objects
+
+A constructor is the right place to refuse bad input. If an invalid object can never be created, no other code has to check for one.
+
+```ts
+class DateRange {
+  readonly start: Date;
+  readonly end: Date;
+
+  constructor(start: Date, end: Date) {
+    if (end < start) throw new Error('end must not be before start');
+    this.start = start;
+    this.end = end;
+  }
+
+  days() {
+    return (this.end.getTime() - this.start.getTime()) / 86_400_000;
+  }
+}
+
+const trip = new DateRange(new Date('2026-03-01'), new Date('2026-03-08'));
+console.log(trip.days()); // 7
+```
+
+Keep constructors simple. They should not call a database or an API; load the data first, then construct the object.
+
+## Static members
+
+A **static** member belongs to the class itself, not to any one object. A common use is a **factory method**, which creates objects under a clearer name.
+
+```ts
+class Temperature {
+  readonly celsius: number;
+
+  constructor(celsius: number) {
+    this.celsius = celsius;
+  }
+
+  static fromFahrenheit(f: number) {
+    return new Temperature(((f - 32) * 5) / 9);
+  }
+}
+
+console.log(Temperature.fromFahrenheit(212).celsius); // 100
+```
+
+You call it on the class (`Temperature.fromFahrenheit`), not on an instance. Avoid static fields that change: they are global variables with a nicer name.
+
+## How do you find the classes?
+
+In a design question, read the problem and underline words. **Nouns** are candidates for classes or fields; **verbs** are candidates for methods. "A *member* **borrows** a *book* from the *library*" gives `Member`, `Book`, `Library` and `borrow`. Then ask of each one: does it have its own data *and* its own rules? If not, a plain value or function is probably enough.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Saying "class" when you mean "object". The class is the plan; the object is the thing.
+- Passing a method around on its own, as in `const f = ada.deposit`, and losing `this`. See [The this keyword](/js/this-keyword/).
+- One giant class that does everything, often called `Manager`: a **god object**.
+- Making a class where a function would do. A class with one method and no state is a function.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is the difference between a class and an object?">
+
+A class is a definition: it describes which data its objects hold and what they can do. An object is one concrete instance created from it at runtime, with its own state and identity. From one BankAccount class I can create many accounts, each with its own balance, sharing the same methods. The constructor puts each new object into a valid starting state. In JavaScript, classes are a syntax over prototypes, so methods live once on the prototype and are shared by all instances.
+
+<Fragment slot="deeper">
+
+- **What does `this` refer to?** In a normal method call, the object before the dot.
+- **What is a static method for?** Behaviour that belongs to the class and not to one instance, such as a factory method.
+- **How do entities and value objects differ?** An entity is identified by who it is; a value object only by its data.
+- **How do classes work underneath in JavaScript?** See [Prototypes and classes](/js/prototypes-and-classes/).
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Class", "A definition of the data and behaviour shared by objects of one kind."],
+  ["Object", "A concrete thing in a running program with state, behaviour and identity."],
+  ["Instance", "An object created from a particular class."],
+  ["Field", "A piece of data stored on an object. Also called a property or attribute."],
+  ["Method", "A function that belongs to an object or class."],
+  ["Constructor", "The code that runs when an object is created and sets its starting state."],
+  ["Static member", "A field or method that belongs to the class itself, not to its instances."],
+  ["Value object", "An object defined only by its data, such as an amount of money."],
+]} />

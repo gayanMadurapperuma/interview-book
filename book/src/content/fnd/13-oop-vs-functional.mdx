@@ -1,0 +1,191 @@
+---
+title: "OOP vs functional: choosing and mixing"
+part: Putting it together
+order: 13
+level: foundation
+summary: Both styles are answers to the same problem, managing change and state. What each does best, how to choose, and how a normal Node service uses both.
+---
+
+Object-oriented and functional programming are often presented as rivals. In practice they are two answers to one problem: **how do we keep state and change under control?** OOP says "hide the state inside an object and guard the door". FP says "do not change the state; make a new value". Good codebases use both, each where it fits.
+
+<Analogy>
+  A workshop has a hammer and a screwdriver. Nobody asks which tool is better in general. You look at whether you are holding a nail or a screw. Someone with only one tool ends up hitting screws.
+</Analogy>
+
+## Why it matters
+
+"Do you prefer OOP or functional programming, and why?" is really a question about judgement. Picking a side sounds inexperienced. Explaining what you use where, with a reason, sounds like someone who has maintained real code.
+
+## Side by side
+
+| | Object-oriented | Functional |
+|---|---|---|
+| Main unit | Object: state plus behaviour | Function: input to output |
+| State | Kept inside objects, changed by methods | Passed in and returned, not changed |
+| Reuse | Composition, inheritance, interfaces | Composition, higher-order functions |
+| Easy to add | New **types** of object | New **operations** on existing data |
+| Testing | Create an object, call methods, check state | Call with input, check output |
+| Usual problems | Tangled object graphs, deep hierarchies | Hard-to-read chains, passing data through many layers |
+
+The "easy to add" row is worth remembering. With classes, adding a new `Circle` shape touches nothing else, but adding a `perimeter()` operation means editing every shape. With plain data and functions it is the other way round. This trade-off is known as the **expression problem**.
+
+## The same feature in both styles
+
+A shopping basket, first as an object:
+
+```ts
+class Basket {
+  #items: { sku: string; price: number }[] = [];
+
+  add(sku: string, price: number) {
+    if (price < 0) throw new Error('Invalid price');
+    this.#items.push({ sku, price });
+  }
+
+  total() {
+    return this.#items.reduce((sum, item) => sum + item.price, 0);
+  }
+}
+
+const basket = new Basket();
+basket.add('BOOK', 20);
+basket.add('PEN', 5);
+console.log(basket.total()); // 25
+```
+
+And as data with functions:
+
+```ts
+type Item = { readonly sku: string; readonly price: number };
+type BasketData = readonly Item[];
+
+const addItem = (items: BasketData, item: Item): BasketData => {
+  if (item.price < 0) throw new Error('Invalid price');
+  return [...items, item];
+};
+
+const totalOf = (items: BasketData) => items.reduce((sum, item) => sum + item.price, 0);
+
+const empty: BasketData = [];
+const one = addItem(empty, { sku: 'BOOK', price: 20 });
+const two = addItem(one, { sku: 'PEN', price: 5 });
+
+console.log(totalOf(two)); // 25
+console.log(totalOf(one)); // 20
+```
+
+The class guarantees that nobody can bypass `add`. The functional version keeps every earlier basket, which is useful for undo, history and debugging, but relies on callers to use `addItem`.
+
+## How to choose
+
+Lean towards **objects** when:
+
+- something has an **identity and a life** over time: a connection, a session, an order moving through states;
+- there are **rules that must always hold** about its state;
+- you need **interchangeable parts** with dependencies: payment providers, repositories, clients.
+
+Lean towards **functions** when:
+
+- you are **transforming data**: mapping a database row to a response, calculating a price;
+- the logic is a **decision** with inputs and an answer;
+- work runs **concurrently** and shared changing state would be risky.
+
+If you are unsure, start with a plain function. Turn it into a class when state or dependencies show up that several functions share.
+
+## Mixing them in a Node service
+
+A common and healthy arrangement is **objects for structure, functions for logic**:
+
+<Diagram
+  caption="Objects hold dependencies and perform I/O. Pure functions make the decisions."
+  chart={`flowchart LR
+    H["HTTP handler"] --> S["OrderService<br/>class with dependencies"]
+    S --> P["priceOrder()<br/>pure function"]
+    S --> R["OrderRepository<br/>interface"]
+    R -. implemented by .-> DB["PostgresOrders<br/>class"]`}
+  steps={[
+    { nodes: ["H"], text: "The handler turns an HTTP request into a method call." },
+    { nodes: ["S"], text: "**OOP**: the service is an object, because it holds dependencies." },
+    { nodes: ["P"], text: "**FP**: the business rule is a pure function. No database is needed to test it." },
+    { nodes: ["R", "DB"], text: "**OOP**: storage sits behind an interface, so a test can use an in-memory version." },
+  ]}
+/>
+
+```ts
+type Line = { price: number; qty: number };
+
+// functional core: the rules
+function priceOrder(lines: readonly Line[]): number {
+  const subtotal = lines.reduce((sum, line) => sum + line.price * line.qty, 0);
+  return subtotal > 100 ? subtotal * 0.9 : subtotal;
+}
+
+// object-oriented structure: dependencies and I/O
+interface OrderRepository {
+  save(order: { total: number }): Promise<void>;
+}
+
+class OrderService {
+  constructor(private readonly orders: OrderRepository) {}
+
+  async place(lines: Line[]) {
+    const total = priceOrder(lines);
+    await this.orders.save({ total });
+    return total;
+  }
+}
+
+const saved: { total: number }[] = [];
+const service = new OrderService({ save: async (order) => { saved.push(order); } });
+
+console.log(await service.place([{ price: 100, qty: 2 }])); // 180
+console.log(saved); // [ { total: 180 } ]
+```
+
+The rules can be tested with plain values. The service can be tested with an in-memory repository, as in the last lines. Neither needs a real database.
+
+## They share the same goals
+
+Many well-known ideas have a version in each style:
+
+| Goal | OOP | FP |
+|---|---|---|
+| Swap behaviour | Strategy pattern | Pass a function |
+| Hide state | Private fields | Closure |
+| Add behaviour around something | Decorator pattern | Higher-order function |
+| Provide dependencies | Constructor injection | Extra parameters or partial application |
+
+If you know one side, you already know half of the other. The object-oriented versions are covered in [Behavioural patterns](/lld/behavioral-patterns/), and the principles for keeping classes healthy in [SOLID](/lld/solid-principles/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Treating the choice as a matter of identity: "I am a functional programmer".
+- Classes with only static methods. In TypeScript, a module of functions does the same with less.
+- Forcing pure FP on a team or framework built around classes, such as NestJS.
+- Mixing styles without a rule, so that some methods mutate an object and others return a new one.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Do you prefer OOP or functional programming?">
+
+I use both, because they solve different parts of the problem. I use objects where there is state with rules, or dependencies I want to swap, such as services, repositories and payment clients. I use pure functions with immutable data for business rules and transformations, because they are the easiest code to test and reason about. In a typical Node service that means a class receives its dependencies through the constructor, does the I/O, and calls pure functions to make decisions. I also follow the codebase: consistency within a team matters more than my personal taste.
+
+<Fragment slot="deeper">
+
+- **What is the expression problem?** Classes make it easy to add types and hard to add operations; data with functions is the reverse.
+- **Which is better for concurrency?** Immutable data helps, because values that never change can be shared without locks.
+- **How would you do the strategy pattern functionally?** Pass a function as a parameter.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Expression problem", "The trade-off between easily adding new types (objects) and new operations (functions)."],
+  ["Service class", "An object that holds dependencies and coordinates a use case."],
+  ["Constructor injection", "Passing an object's dependencies in through its constructor."],
+  ["Strategy", "Interchangeable behaviour: an object in OOP, or simply a function in FP."],
+]} />

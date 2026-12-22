@@ -7,16 +7,17 @@ import { subjectByKey, withBase, type SubjectKey } from '../lib/subjects';
 import Settings from '../components/Settings.astro';
 import Search from '../components/Search.astro';
 import Library from '../components/Library.astro';
+import { TOPICS } from '../data/roadmap';
 
 interface Props {
   title: string;
   description?: string;
   subject?: SubjectKey;
-  active?: SubjectKey | 'demos' | 'home';
+  active?: SubjectKey | 'demos' | 'home' | 'roadmap';
   bodyClass?: string;
 }
 const { title, description = 'A plain-English book for backend interviews: JavaScript, Node.js, TypeScript, algorithms, SQL, design, databases, system design, CS foundations, security, cloud, delivery, data and AI engineering.', subject, active, bodyClass = '' } = Astro.props;
-const current = active && active !== 'home' && active !== 'demos' ? subjectByKey[active] : undefined;
+const current = active && active !== 'home' && active !== 'demos' && active !== 'roadmap' ? subjectByKey[active] : undefined;
 const pageTitle = title === 'The Interview Book' ? title : `${title} — The Interview Book`;
 const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : undefined;
 ---
@@ -58,6 +59,12 @@ const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : un
     </a>
     <nav class="masthead-nav" aria-label="Volumes">
       <Library active={active} />
+      <a class="roadmap-link" id="roadmapLink" href={withBase('/roadmap/')} aria-current={active === 'roadmap' ? 'page' : undefined} data-total={TOPICS.length}>
+        <svg class="rm-ring" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="6" /><circle class="rm-ring-on" cx="8" cy="8" r="6" pathLength="100" stroke-dasharray="0 100" />
+        </svg>
+        <span>Roadmap</span><span class="visually-hidden" id="roadmapPct"></span>
+      </a>
       {current && (
         <a class="current-vol" href={withBase(`/${current.key}/`)} data-subject={current.key}>
           <span class="cv-num">{current.volume}</span>{current.name}
@@ -84,6 +91,19 @@ const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : un
   </footer>
 
   <script>
+    import { loadRoadmap } from '../lib/progress';
+    // the ring beside "Roadmap" fills as topics are learned
+    const ring = () => {
+      const link = document.getElementById('roadmapLink')!;
+      const done = Object.values(loadRoadmap().topics).filter((t) => t.s === 'learned').length;
+      const pct = Math.min(100, Math.round((done / Number(link.dataset.total)) * 100));
+      link.querySelector('.rm-ring-on')!.setAttribute('stroke-dasharray', `${pct} 100`);
+      document.getElementById('roadmapPct')!.textContent = done ? `, ${pct}% learned` : '';
+    };
+    ring();
+    window.addEventListener('book:progress', ring);
+    window.addEventListener('storage', ring);
+
     const bar = document.getElementById('readProgress');
     const onScroll = () => {
       const h = document.documentElement;

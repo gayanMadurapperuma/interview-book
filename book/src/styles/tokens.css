@@ -46,6 +46,8 @@
   --cs: #4a4a8f;  --cs-bg: #e2e2f2;
   --dlv: #5e6b1f;  --dlv-bg: #e8ecd5;
   --sql: #1f6b6b;  --sql-bg: #d9ecea;
+  --fnd: #55606f;  --fnd-bg: #e3e7ec;
+  --lead: #7a5a3a;  --lead-bg: #efe5d9;
 
   /* syntax */
   --sh-foreground: #3a3631;
@@ -106,6 +108,8 @@
   --cs: #4a4a7a;  --cs-bg: #d8d8e4;
   --dlv: #5a6326;  --dlv-bg: #dcdcc0;
   --sql: #2a6060;  --sql-bg: #cfe0d8;
+  --fnd: #575a5e;  --fnd-bg: #dcd8cd;
+  --lead: #6f5233;  --lead-bg: #e5d8c3;
 
   --sh-foreground: #4a3c2c;
   --sh-token-keyword: #8c3b4c;
@@ -164,6 +168,8 @@
   --cs: #a8a8e8;  --cs-bg: #1d1d2c;
   --dlv: #c4d27a;  --dlv-bg: #22261a;
   --sql: #7fd1cc;  --sql-bg: #14262a;
+  --fnd: #b3c0d1;  --fnd-bg: #20262e;
+  --lead: #d3b18c;  --lead-bg: #29211a;
 
   --sh-foreground: #c9c4ba;
   --sh-token-keyword: #d79bb3;
@@ -221,3 +227,5 @@
 [data-subject='cs']  { --subj: var(--cs);  --subj-bg: var(--cs-bg); }
 [data-subject='dlv']  { --subj: var(--dlv);  --subj-bg: var(--dlv-bg); }
 [data-subject='sql']  { --subj: var(--sql);  --subj-bg: var(--sql-bg); }
+[data-subject='fnd']  { --subj: var(--fnd);  --subj-bg: var(--fnd-bg); }
+[data-subject='lead']  { --subj: var(--lead);  --subj-bg: var(--lead-bg); }

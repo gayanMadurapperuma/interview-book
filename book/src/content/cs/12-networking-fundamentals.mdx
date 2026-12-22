@@ -23,6 +23,19 @@ Every API call crosses a stack of protocols, each solving one problem: getting b
 
 "Layer 4 load balancer" (routes by IP and port, e.g. AWS NLB) vs "layer 7 load balancer" (understands HTTP: paths, headers, cookies — e.g. ALB, Nginx, Envoy) comes from this model. See [Load balancing](/sd/load-balancing/).
 
+### Using the layers to find a fault
+
+The seven OSI layers are most useful as a checklist. Start at the bottom and stop at the first layer that fails:
+
+| Question | Layer | Check with |
+|---|---|---|
+| Can I reach the machine at all? | 3 | `ping`, `traceroute` (many networks block ICMP, so silence proves little) |
+| Is the port open? | 4 | `nc -vz host 443` |
+| Does the TLS handshake succeed? | between 4 and 7 | `openssl s_client -connect host:443` |
+| Does the application answer? | 7 | `curl -v https://host/health` |
+
+The error message already tells you a lot. *Connection refused* means that the machine answered and nothing is listening on that port. A *timeout* usually means that packets are being dropped, often by a firewall or security group. A `502` means that a proxy works and the service behind it does not.
+
 ## Encapsulation
 
 <Diagram

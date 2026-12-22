@@ -1,0 +1,71 @@
+---
+/**
+ * At the end of a chapter that is on the Roadmap: which topic it belongs to, a button
+ * to mark that topic learned, and the next chapter in roadmap order.
+ */
+import { TOPICS } from '../data/roadmap';
+import { allChapters, subjectOf, slugOf } from '../lib/chapters';
+import { withBase } from '../lib/subjects';
+interface Props { link: string }
+const { link } = Astro.props;
+const topic = TOPICS.find((t) => t.chapters.includes(link));
+const order = [...new Set(TOPICS.flatMap((t) => t.chapters))];
+const nextLink = topic && order[order.indexOf(link) + 1];
+const next = nextLink ? (await allChapters()).find((c) => `/${subjectOf(c)}/${slugOf(c)}/` === nextLink) : undefined;
+---
+{topic && (
+  <aside class="rm-strip" data-roadmap-topic={topic.id} data-pagefind-ignore aria-label="Roadmap">
+    <div class="rs-main">
+      <p class="caps">Roadmap · {topic.stage.num === undefined ? topic.stage.name : `Stage ${topic.stage.num}`}</p>
+      <p class="rs-topic"><a href={withBase(`/roadmap/#${topic.id}`)}>{topic.title}</a> <span class="rs-state" aria-live="polite"></span></p>
+      {next && <p class="rs-next">Next on the roadmap: <a href={withBase(nextLink!)}>{next.data.title}</a></p>}
+    </div>
+    <button type="button" class="rs-btn" aria-pressed="false">Mark topic as learned</button>
+  </aside>
+)}
+
+<script>
+  import { loadRoadmap, saveRoadmap, setStatus, topicOf } from '../lib/progress';
+  const strip = document.querySelector<HTMLElement>('[data-roadmap-topic]');
+  if (strip) {
+    const id = strip.dataset.roadmapTopic!;
+    const btn = strip.querySelector<HTMLButtonElement>('.rs-btn')!;
+    const state = strip.querySelector<HTMLElement>('.rs-state')!;
+    const render = () => {
+      const { s } = topicOf(loadRoadmap(), id);
+      btn.setAttribute('aria-pressed', String(s === 'learned'));
+      btn.textContent = s === 'learned' ? '✓ Topic learned' : 'Mark topic as learned';
+      state.textContent = s === 'learning' ? 'Learning' : '';
+    };
+    btn.addEventListener('click', () => {
+      const r = loadRoadmap();
+      const ok = saveRoadmap(setStatus(r, id, topicOf(r, id).s === 'learned' ? 'learning' : 'learned', Date.now()));
+      render();
+      if (!ok) state.textContent = 'This browser is blocking storage, so progress cannot be saved.';
+    });
+    render();
+  }
+</script>
+
+<style>
+  .rm-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;
+    max-width: var(--measure); margin: 40px 0 0; padding: 16px 18px;
+    border: 1px solid var(--rule); border-left: 3px solid var(--subj, var(--accent)); border-radius: 8px; background: var(--bg-raised);
+  }
+  .rs-main { min-width: 0; flex: 1 1 260px; }
+  .rs-main p { margin: 0; }
+  .rs-topic { font-weight: 650; }
+  .rs-topic a { color: var(--ink); text-decoration: none; }
+  .rs-topic a:hover { text-decoration: underline; }
+  .rs-state { font-size: 12.5px; font-weight: 500; color: var(--muted); margin-left: 6px; }
+  .rs-next { font-size: 13.5px; color: var(--muted); }
+  .rs-next a { color: var(--text); }
+  .rs-btn {
+    min-height: 38px; padding: 0 14px; border-radius: 7px; cursor: pointer; font: 600 13px/1 var(--font-ui);
+    border: 1px solid var(--rule-strong); background: var(--bg); color: var(--ink);
+  }
+  .rs-btn:hover { border-color: var(--ink); }
+  .rs-btn[aria-pressed='true'] { background: var(--subj-bg, var(--accent-soft)); border-color: var(--subj, var(--accent)); }
+  @media print { .rm-strip { display: none; } }
+</style>

@@ -1,0 +1,196 @@
+---
+title: Pure functions, side effects and immutability
+part: Functional programming
+order: 9
+level: foundation
+summary: Functional programming rests on two simple habits — functions that depend only on their inputs, and data that is never changed in place. What they mean and why they make code easier to trust.
+---
+
+**Functional programming (FP)** builds programs from functions that turn values into new values. It rests on two habits. First, write **pure functions**: the same input always gives the same output, and nothing else in the world changes. Second, use **immutable data**: do not change a value, make a new one.
+
+<Analogy>
+  A pure function is a calculator: 2 + 3 is 5 today, tomorrow and on anyone's desk, and pressing the keys changes nothing else in the room. An impure function is a shop assistant: the answer depends on the stock and the time of day, and asking may change what is left on the shelf.
+</Analogy>
+
+## Why it matters
+
+"What is a pure function?" and "why is immutability useful?" are standard questions for backend and frontend roles. The ideas also pay off every day: pure code is the easiest code to test, cache, move and run at the same time as other code.
+
+## Pure functions
+
+A function is pure when both of these are true:
+
+1. Its result depends **only on its arguments**.
+2. It has **no side effects**.
+
+```ts
+// pure
+const addVat = (net: number, rate: number) => net * (1 + rate);
+
+console.log(addVat(100, 0.5)); // 150
+console.log(addVat(100, 0.5)); // 150
+```
+
+These are impure, each for a different reason:
+
+```ts
+let rate = 0.5;
+const addVatHidden = (net: number) => net * (1 + rate); // reads something that can change
+
+const isExpired = (expiry: Date) => expiry < new Date(); // depends on the clock
+
+const log: string[] = [];
+function addAndLog(a: number, b: number) {
+  log.push(`${a}+${b}`);                                // changes something outside
+  return a + b;
+}
+
+console.log(addVatHidden(100)); // 150
+rate = 0;
+console.log(addVatHidden(100)); // 100
+```
+
+The same call gave two answers. To explain why, you have to search the program for whoever changed `rate`.
+
+The usual fix is to **turn the hidden input into a parameter**. A version of `isExpired` that receives `now` is pure, and you can test it without waiting for time to pass:
+
+```ts
+const isExpired = (expiry: Date, now: Date) => expiry < now;
+
+console.log(isExpired(new Date('2026-01-01'), new Date('2026-06-01'))); // true
+```
+
+## Side effects
+
+A **side effect** is anything a function does besides returning a value: changing a variable or argument, writing to a database, calling an API, printing, or throwing the caller off course with an exception.
+
+Side effects are not bad. A program with none would be useless, because nobody would ever see a result. The goal is to keep them **in a few known places** and keep the decisions pure. This is often called **functional core, imperative shell**.
+
+<Diagram
+  caption="Functional core, imperative shell: effects at the edges, decisions in the middle."
+  chart={`flowchart LR
+    R["Read<br/>order from database"] --> D["Decide<br/>pure functions"]
+    D --> W["Write<br/>save and send email"]`}
+  steps={[
+    { nodes: ["R"], text: "**Shell**: gather everything the decision needs. This part does I/O." },
+    { nodes: ["D"], text: "**Core**: pure functions take plain data and return the decision. Easy to test, with no mocks." },
+    { nodes: ["W"], text: "**Shell**: carry out the decision. This part does I/O again." },
+  ]}
+/>
+
+```ts
+type Order = { total: number; customerYears: number };
+
+// core: pure, all the business rules
+function discountFor(order: Order): number {
+  if (order.customerYears >= 5) return order.total * 0.1;
+  if (order.total > 500) return 25;
+  return 0;
+}
+
+// shell: effects only
+async function applyDiscount(
+  id: string,
+  load: (id: string) => Promise<Order>,
+  save: (id: string, discount: number) => Promise<void>,
+) {
+  const order = await load(id);
+  await save(id, discountFor(order));
+}
+
+console.log(discountFor({ total: 200, customerYears: 6 })); // 20
+console.log(discountFor({ total: 600, customerYears: 1 })); // 25
+```
+
+Every rule can be tested by calling `discountFor` with plain objects.
+
+## Immutability
+
+**Immutable** data never changes after it is created. To "change" it, you build a new value that contains the difference.
+
+```ts
+const user = { name: 'Ada', city: 'London' };
+
+const moved = { ...user, city: 'Paris' }; // a new object
+
+console.log(user.city);  // London
+console.log(moved.city); // Paris
+```
+
+The same with arrays:
+
+```ts
+const nums = [3, 1, 2];
+
+const added = [...nums, 4];
+const without1 = nums.filter((n) => n !== 1);
+const doubled = nums.map((n) => n * 2);
+const sorted = nums.toSorted((a, b) => a - b); // sort() would change nums
+
+console.log(added);    // [ 3, 1, 2, 4 ]
+console.log(without1); // [ 3, 2 ]
+console.log(doubled);  // [ 6, 2, 4 ]
+console.log(sorted);   // [ 1, 2, 3 ]
+console.log(nums);     // [ 3, 1, 2 ]
+```
+
+What this gives you:
+
+- **No surprises.** If you pass an object to a function, it is the same afterwards.
+- **Simple change detection.** A different reference means something changed. React relies on this.
+- **Safer concurrency.** Data that nobody can change can be shared freely.
+- **History.** Old versions still exist, which makes undo and debugging easier.
+
+The cost is some extra copying. It is usually small, because unchanged parts are shared between the versions. In a hot loop over a large array, changing a *local* variable is fine: if no one outside can see the mutation, the function is still pure from the outside.
+
+### Asking the compiler for help
+
+```ts
+type Point = { readonly x: number; readonly y: number };
+
+const p: Point = { x: 1, y: 2 };
+p.x = 5; // ✗ compile error: x is read-only
+
+const list: readonly number[] = [1, 2];
+list.push(3); // ✗ compile error: push does not exist on readonly arrays
+```
+
+`readonly` is checked only at compile time. `Object.freeze` works at runtime, but only on the outer level. Both are covered in [Copying and immutability](/js/copying-and-immutability/).
+
+## Referential transparency
+
+This term sounds harder than it is. An expression is **referentially transparent** if you can replace it with its result without changing the program. If `addVat(100, 0.5)` is always `150`, you can write `150` instead. That is exactly why pure functions can be cached (**memoised**), reordered, or run in parallel.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Thinking spread makes a full copy. `{ ...user }` is shallow: nested objects are still shared.
+- Calling `sort()`, `reverse()` or `splice()` on an array you were given. They change it.
+- Forgetting hidden inputs: `Date.now()`, `Math.random()` and environment variables make a function impure.
+- Trying to remove every side effect. Move them to the edges.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is a pure function, and why does it matter?">
+
+A pure function returns the same output for the same input and has no side effects: it does not read or change anything outside itself. That makes it easy to test, because there is nothing to set up or mock, and safe to cache or run in parallel. Real programs need side effects such as database writes, so I keep the business rules in pure functions and push the I/O to the edges. For example, a function that calculates a discount takes the order as an argument, and separate code loads the order and saves the result.
+
+<Fragment slot="deeper">
+
+- **Is a function that uses the current time pure?** No. Pass the time in as an argument to make it pure.
+- **Is immutability slow?** Usually not, because unchanged parts are shared. In hot code, mutate a local variable.
+- **What is referential transparency?** A call can be replaced by its result without changing what the program does.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Pure function", "A function whose result depends only on its arguments and that has no side effects."],
+  ["Side effect", "Anything a function does besides returning a value, such as writing to a database."],
+  ["Immutability", "Never changing data after creation; making a new value instead."],
+  ["Referential transparency", "Being able to replace an expression with its result without changing the program."],
+  ["Functional core, imperative shell", "Keeping decisions in pure functions and side effects at the edges."],
+]} />

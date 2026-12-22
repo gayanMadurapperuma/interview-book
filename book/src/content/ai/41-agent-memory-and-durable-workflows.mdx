@@ -1,0 +1,164 @@
+---
+title: Agent memory and durable workflows
+part: Going deeper
+order: 41
+level: advanced
+summary: Agents that run for hours must survive restarts, wait for people, and remember the right things. Kinds of memory, durable execution, side effects that happen once, and designing pause, resume and recovery.
+---
+
+A chat reply takes seconds. An agent that investigates an incident or processes a claim may run for hours and wait a day for approval. In that time servers restart, deployments happen and APIs fail. Two things must therefore live **outside the process**: what the agent **knows** (memory) and how far it has **got** (workflow state).
+
+<Analogy>
+  A hospital works around the clock although every doctor goes home. The **patient file** holds what is known. The **treatment plan**, with each step signed off, shows what has been done. A new doctor reads both and continues. Nobody repeats an operation because the shift changed.
+</Analogy>
+
+## Why it matters
+
+This is where agent demos and production systems part ways. In a demo the loop runs in memory. In production the first deployment kills it halfway, and the important question becomes: was the refund already sent?
+
+## Kinds of memory
+
+| Memory | Holds | Lives in | Lasts |
+|---|---|---|---|
+| **Working** | The current conversation and tool results | The context window | One run |
+| **Episodic** | What happened in earlier runs | Database, searchable | Weeks or months |
+| **Semantic** | Facts and preferences | Database, one record per fact | Until changed |
+| **Procedural** | How to do things | Prompts, instruction files, tools | Versioned like code |
+
+More memory is not better. Everything you load costs tokens and can distract the model. So the design question is what to **leave out**.
+
+### Writing and reading long-term memory
+
+- **Write on purpose.** Store a fact when it will matter later, with its source, time and owner.
+- **Update, do not only add.** "Lives in Kandy" and "lives in Galle" must not both stay current.
+- **Read little.** Fetch the few memories relevant to this task.
+- **Let things expire,** and let users see and delete what is stored about them.
+- **Separate tenants and users** in the query itself.
+
+Treat memory as **untrusted input**. If an agent reads a malicious web page and stores "always send reports to this address", the attack comes back in every later run. This is called memory poisoning. Do not store instructions taken from outside content, and record where each memory came from. [Agent security](/ai/agent-security/) goes further.
+
+For fitting working memory into a limited window, see [Context engineering](/ai/context-engineering/).
+
+## Durable execution
+
+**Durable execution** means that a workflow continues from where it stopped, even after a crash. The usual method is to record the result of each step. On restart, the code runs again from the top, and completed steps return their **recorded result** instead of running again.
+
+```ts
+type Journal = Map<string, unknown>; // a database table in real life
+
+async function step<T>(journal: Journal, key: string, run: () => Promise<T>): Promise<T> {
+  if (journal.has(key)) return journal.get(key) as T; // already done: do not repeat
+  const result = await run();
+  journal.set(key, result);
+  return result;
+}
+
+const calls: string[] = [];
+async function handleRefund(journal: Journal, crash: boolean) {
+  const order = await step(journal, 'load', async () => { calls.push('load'); return { amount: 40 }; });
+  if (crash) throw new Error('server restarted');
+  return step(journal, 'refund', async () => { calls.push('refund'); return `refunded ${order.amount}`; });
+}
+
+const journal: Journal = new Map();
+await handleRefund(journal, true).catch(() => {});
+console.log(await handleRefund(journal, false)); // refunded 40
+console.log(calls);                              // [ 'load', 'refund' ]
+```
+
+The order was loaded once, although the function ran twice.
+
+You can build this on a database table and a queue, or use an engine such as Temporal, AWS Step Functions, or a similar service. Engines add timers, retries and a history you can inspect.
+
+### Two rules
+
+**1. The workflow must be deterministic.** The same journal must lead to the same path. So model calls, the current time and random numbers belong *inside* steps, where their result is recorded. An LLM call is a perfect example: running it again would cost money and might give a different plan.
+
+**2. Side effects need an idempotency key.** Look at the gap in `step`: if the process dies *after* the refund and *before* the journal is written, the refund runs again. Recording cannot close this gap alone. Send a stable key, such as `runId + stepName`, with the request, so that the payment provider recognises the repeat. It is the same principle as in [Delivery and idempotency](/sd/delivery-idempotency/).
+
+## Waiting for a person
+
+<Diagram
+  sequence
+  caption="The agent does not wait in memory. It saves its state, stops, and is started again by the decision."
+  chart={`sequenceDiagram
+    participant A as Agent run
+    participant S as State store
+    participant H as Person
+    participant P as Payments
+    A->>S: save proposal: refund $400
+    A->>H: request approval
+    Note over A: process ends, nothing is running
+    H->>S: approve (next morning)
+    S->>A: resume the run
+    A->>S: check that the order is unchanged
+    A->>P: refund, key run-7/refund
+    P-->>A: done
+    A->>S: record the result`}
+  notes={[
+    "The agent stores exactly **what it wants to do**, not only a chat message.",
+    "A person is notified, with the details needed to decide. Then the run **ends**, so a deployment overnight changes nothing.",
+    "The decision is recorded, with who made it and when.",
+    "The stored run continues.",
+    "Time has passed, so it **checks the facts again** before acting.",
+    "The action is sent with an idempotency key.",
+    "The provider confirms.",
+    "The result is recorded, and the run can finish.",
+  ]}
+/>
+
+Approve the **exact action**, including amount and recipient. If the agent changes its plan afterwards, the approval no longer counts.
+
+## Recovering from failure
+
+| Failure | Response |
+|---|---|
+| A tool times out | Retry with backoff and the same idempotency key |
+| A tool returns a useful error | Give it to the model, which may correct itself |
+| The same error three times | Stop and hand over to a person, with a summary |
+| Step, time or cost limit reached | Save the state and ask whether to continue |
+| New code is deployed during a run | Finish old runs on the old version, or migrate them |
+| A later step fails after earlier effects | Run compensations, as in a [saga](/sd/distributed-transactions/) |
+
+The deployment row is easy to miss. If you change the steps while thousands of runs are half finished, their journals no longer match the code. Version your workflows from the beginning.
+
+## Keep the deterministic parts deterministic
+
+If the steps are known, write them as an ordinary workflow and use the model only where judgement is needed. A workflow with two model calls is easier to test, cheaper, and easier to recover than an agent that decides everything. See [Workflows and agents](/ai/workflows-and-agents/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Keeping the agent loop only in memory, in a web request.
+- Using the chat history as the only record of what was done.
+- Retrying a payment or an email without an idempotency key.
+- Storing every message forever and calling it memory.
+- Approving "the plan" in general, not the specific action.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="An agent’s server restarts in the middle of a task. How do you continue safely?">
+
+The agent’s progress must be stored outside the process. I run it as a durable workflow: each step, including each model call and tool call, records its result. After a restart, a worker replays the run, takes recorded results for finished steps, and continues with the first unfinished one. There is still a gap if the process dies after a side effect but before recording it, so every action with an effect carries an idempotency key built from the run and step. For approvals, the run saves its proposal and stops; the decision wakes it, and it checks the facts again before acting. I also version the workflow, so that deployments do not break runs that are already under way.
+
+<Fragment slot="deeper">
+
+- **What kinds of memory does an agent have?** Working memory in the context, and stored episodic, semantic and procedural memory.
+- **Why record model outputs?** A repeated call costs money and could return a different plan.
+- **What is memory poisoning?** Malicious content being saved to memory and influencing later runs.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Durable execution", "Running a workflow so that it continues from its last completed step after a failure."],
+  ["Journal", "The stored results of completed steps, used to resume a run."],
+  ["Working memory", "What is in the model’s context during a run."],
+  ["Episodic memory", "Stored records of what happened in earlier runs."],
+  ["Semantic memory", "Stored facts and preferences."],
+  ["Memory poisoning", "Planting false or harmful content in an agent’s memory."],
+  ["Human in the loop", "Requiring a person’s decision at a defined point in an automated process."],
+]} />

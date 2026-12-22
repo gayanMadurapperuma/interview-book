@@ -1,0 +1,159 @@
+---
+title: Securing AI agents
+part: Going deeper
+order: 42
+level: advanced
+summary: An agent has permissions and reads text written by strangers. The OWASP Agentic Top 10 in plain words, agent identity, least privilege for tools, sandboxing, approval that means something, and a way to threat-model any agent.
+---
+
+A chatbot that is tricked says something embarrassing. An **agent** that is tricked *does* something: it sends an email, changes a record, runs code. Models cannot reliably separate instructions from data, so plan for the day the model is persuaded, and make sure that little harm can follow. The question to design around is: **what is the worst that happens if the model does exactly what an attacker wants?**
+
+<Analogy>
+  A new assistant is brilliant, fast, and believes every letter they open. You would not hand them the company credit card and the master key. You give them a card with a small limit, keys to two rooms, and a rule that large payments need your signature. Then one clever letter cannot ruin you.
+</Analogy>
+
+## Why it matters
+
+Prompt injection has no complete fix today, as [Prompt injection](/ai/prompt-injection/) explains. So agent security is mostly **classic security engineering**: identity, least privilege, isolation and audit. That is good news, because a backend engineer already knows these tools.
+
+## The OWASP Agentic Top 10
+
+OWASP published a [Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) in December 2025. In plain words:
+
+| ID | Risk | What it means |
+|---|---|---|
+| ASI01 | Agent goal hijack | Text the agent reads changes what it is trying to do |
+| ASI02 | Tool misuse and exploitation | A permitted tool is used for a harmful purpose |
+| ASI03 | Identity and privilege abuse | The agent holds broad or borrowed permissions, and the attacker inherits them |
+| ASI04 | Agentic supply chain vulnerabilities | A third-party tool, MCP server or prompt is malicious or changes later |
+| ASI05 | Unexpected code execution | Text turns into code that runs |
+| ASI06 | Memory and context poisoning | False content is stored and affects later behaviour |
+| ASI07 | Insecure inter-agent communication | Messages between agents are not authenticated or checked |
+| ASI08 | Cascading failures | One bad decision spreads through connected agents |
+| ASI09 | Human-agent trust exploitation | A person approves something harmful because the agent made it look fine |
+| ASI10 | Rogue agents | An agent acts outside its limits while looking normal |
+
+Use the list as prompts for a review, not as a form to tick.
+
+## Where the control belongs
+
+<Diagram
+  caption="The model proposes. Ordinary code, which cannot be persuaded, decides."
+  chart={`flowchart TB
+    X["Untrusted content<br/>email, web, tickets"] --> M["Model<br/>may be persuaded"]
+    U["User request"] --> M
+    M -->|"proposes a tool call"| P{"Policy check<br/>in code"}
+    P -->|allowed| T["Tool<br/>narrow permissions"]
+    P -->|"high impact"| H["Person approves<br/>the exact action"]
+    P -->|denied| D["Refused and logged"]
+    H --> T`}
+  steps={[
+    { nodes: ["X", "U", "M"], text: "The model sees trusted and untrusted text together. Assume it **can be persuaded**." },
+    { nodes: ["P"], text: "Each proposed action passes a **policy check in ordinary code**: who is the user, what is allowed, within which limits?" },
+    { nodes: ["T"], text: "Allowed actions run through a tool with **narrow permissions**." },
+    { nodes: ["H"], text: "Actions with a large effect wait for a person, who sees exactly what will happen." },
+    { nodes: ["D"], text: "Everything else is refused, and the attempt is recorded." },
+  ]}
+/>
+
+An instruction in the prompt such as "never send data outside" is a wish. A network rule that blocks unknown addresses is a control.
+
+## Identity: act for the user
+
+An agent with one powerful service account is a **confused deputy**: a user with few rights asks, and the agent uses its many rights. Instead:
+
+- Pass on the **user's own permissions**. The agent may do no more than the person it works for.
+- Use **short-lived tokens** for one purpose, not a permanent key.
+- Give each agent **its own identity**, so that logs show "agent X for user Y".
+- Never put credentials in the prompt. The tool code holds them, and the model never sees them.
+
+## Tools with small powers
+
+```ts
+type Session = { userId: string; tenantId: string }; // from the login, not from the model
+type Order = { id: string; tenantId: string; paid: number; refunded: number };
+
+function checkRefund(session: Session, order: Order, amount: number) {
+  if (order.tenantId !== session.tenantId) return 'deny: not your order';
+  if (!Number.isFinite(amount) || amount <= 0) return 'deny: invalid amount';
+  if (amount > order.paid - order.refunded) return 'deny: more than was paid';
+  return amount > 50 ? 'needs approval' : 'allow';
+}
+
+const session: Session = { userId: 'u1', tenantId: 't1' };
+const order: Order = { id: 'o1', tenantId: 't1', paid: 200, refunded: 0 };
+
+console.log(checkRefund(session, order, 20));                          // allow
+console.log(checkRefund(session, order, 120));                         // needs approval
+console.log(checkRefund(session, { ...order, tenantId: 't2' }, 20));   // deny: not your order
+```
+
+- The tenant comes from the **session**. If the model could supply it, an attacker could too.
+- Prefer `refundOrder(id, amount)` to `runSql(query)`. A narrow tool can be checked.
+- Separate reading from writing, and set limits for each run: number of actions, money, time.
+
+## Break the dangerous combination
+
+Data theft needs three things together: access to **private data**, exposure to **untrusted content**, and a **way to send data out**. Remove any one, and the theft fails. An agent that reads customer emails should not also be able to open any web address. Even an image link in a rendered answer can carry data away, so allow only known domains.
+
+## Code, tools and other agents
+
+- **Running code:** use a sandbox with no network by default, no secrets, a temporary file system, and limits on time and memory. A container that shares your credentials is not a sandbox.
+- **Third-party tools and MCP servers:** treat them as dependencies. Pin versions, read what they do, and review changes. A tool's *description* is also text that the model reads, so it can carry an attack.
+- **Agent to agent:** authenticate both sides, validate messages against a schema, and treat another agent's output as untrusted input. "The other agent said it was approved" is not an approval.
+
+## Approval that means something
+
+If people see fifty requests a day, they click yes. Keep approval for actions that are expensive, public or hard to undo. Show the **real action**, built by your code from the actual parameters, and not the agent's own summary, which an attacker may have written.
+
+## Detect and stop
+
+- Record every tool call with user, agent, parameters, decision and the content that led to it.
+- Alert on unusual behaviour: many reads, new recipients, repeated refusals.
+- Have a **kill switch** for each agent and each tool, and test it.
+- Put attack examples into your evals and run them with every model or prompt change.
+
+## Threat-model an agent in 30 minutes
+
+1. List every source of text it reads. Mark the ones that strangers can influence.
+2. List every tool, and the worst thing each can do.
+3. For each pair, ask: if this source controlled this tool, what would happen?
+4. For each bad answer, remove the tool, narrow it, add a policy check, or require approval.
+5. Write down the risk that remains, and who accepted it.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Relying on the system prompt, or on a filter model alone, as the main defence.
+- One service account with access to everything.
+- Letting the model choose the tenant, the user or the recipient without a check.
+- Trusting content because it comes from "our own" database, where customers can write.
+- Approval screens that show the agent’s explanation instead of the action.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you secure an agent that can take actions?">
+
+I assume that the model can be manipulated by something it reads, and design so that this does little harm. The model only proposes actions; ordinary code checks each one against the user’s own permissions, with the tenant and user taken from the session and never from the model. Tools are narrow, with limits on amount and frequency, and use short-lived credentials the model never sees. I avoid combining private data, untrusted content and an open way to send data out. Actions that are costly or cannot be undone need approval, and the screen shows the exact action. Code runs in a sandbox without network or secrets. Everything is logged, there is a kill switch, and injection attempts are part of the evals. The OWASP Agentic Top 10 is a good checklist for the review.
+
+<Fragment slot="deeper">
+
+- **What is a confused deputy?** A component with many rights that is tricked into using them for someone with fewer.
+- **Can a better prompt solve injection?** It lowers the rate, but it is not a security boundary.
+- **Why is agent memory a risk?** Something planted once can influence every later run.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Agent goal hijack", "Changing what an agent tries to do through content that it reads."],
+  ["Confused deputy", "A privileged component tricked into misusing its rights for someone else."],
+  ["Least privilege", "Giving only the permissions a task needs, for only as long as it needs them."],
+  ["Policy check", "Ordinary code that decides whether a proposed action is allowed."],
+  ["Sandbox", "An isolated environment that limits what running code can reach."],
+  ["Kill switch", "A quick way to stop an agent or remove one of its tools."],
+  ["OWASP Agentic Top 10", "A list of the ten main security risks for applications built on AI agents."],
+]} />

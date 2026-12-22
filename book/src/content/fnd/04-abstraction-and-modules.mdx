@@ -1,0 +1,151 @@
+---
+title: Abstraction, interfaces and modules
+part: How programs are built
+order: 4
+level: foundation
+summary: Large programs are only manageable because you can use a part without knowing its insides. How abstraction, interfaces and modules make that possible.
+---
+
+Nobody can hold a large program in their head at once. The way out is **abstraction**: showing the few things a user of some code needs, and hiding the rest. An **interface** is the visible part, the promise. The **implementation** is the hidden part, the work. A **module** is a file or folder that draws the line between them.
+
+<Analogy>
+  You can drive almost any car because they share an interface: a steering wheel, pedals, a gear selector. You do not need to know whether there is a petrol engine or an electric motor behind them, and the manufacturer can change it without teaching you to drive again.
+</Analogy>
+
+## Why it matters
+
+"What is abstraction?" is a standard question, and the idea sits under everything that follows: classes, functions, APIs, SOLID and design patterns. Good abstractions are also the difference between a change that touches one file and a change that touches thirty.
+
+## You already use abstraction
+
+Every function is a small abstraction. The caller sees a name and a signature; the body is hidden.
+
+```ts
+function slugify(title: string): string {
+  return title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+console.log(slugify('  Hello, World! ')); // hello-world
+```
+
+Callers do not care about the regular expressions. You could rewrite the body tomorrow, and as long as the same input gives the same output, nothing else has to change.
+
+## Interface and implementation
+
+An interface in the general sense is **everything a caller needs to know**: names, inputs, outputs, and errors. TypeScript also has a keyword, `interface`, for writing part of that promise down.
+
+```ts
+interface MessageSender {
+  send(to: string, text: string): string;
+}
+
+const emailSender: MessageSender = {
+  send: (to, text) => `email to ${to}: ${text}`,
+};
+
+const smsSender: MessageSender = {
+  send: (to, text) => `sms to ${to}: ${text}`,
+};
+
+// knows only the interface, so it works with either one
+function welcome(sender: MessageSender, user: string) {
+  return sender.send(user, 'Welcome!');
+}
+
+console.log(welcome(emailSender, 'Ada')); // email to Ada: Welcome!
+console.log(welcome(smsSender, 'Ada'));   // sms to Ada: Welcome!
+```
+
+<Diagram
+  caption="welcome depends on the promise, not on a particular sender. New senders can be added without changing it."
+  chart={`flowchart LR
+    W["welcome()"] --> I["MessageSender<br/>the interface"]
+    E["emailSender"] -. implements .-> I
+    S["smsSender"] -. implements .-> I
+    T["fakeSender<br/>for tests"] -. implements .-> I`}
+/>
+
+This is called **programming to an interface**. In tests, you pass a fake sender that sends nothing.
+
+## Modules
+
+A **module** is a unit of code with its own private space. In JavaScript and TypeScript, each file with an `import` or `export` is a module. What you export is its interface; everything else stays private.
+
+```ts
+// pricing.ts
+const VAT = 0.2;                                    // private to this file
+
+const round = (n: number) => Math.round(n * 100) / 100; // private helper
+
+export function priceWithVat(net: number): number { // the public interface
+  return round(net * (1 + VAT));
+}
+
+console.log(priceWithVat(9.99)); // 11.99
+```
+
+Another file can write `import { priceWithVat } from './pricing'`, but cannot reach `VAT` or `round`. You can rename or delete them safely, because nobody outside can depend on them. See [Modules](/js/modules/) for how loading works.
+
+## Cohesion and coupling
+
+These two words describe whether the lines are drawn in good places.
+
+- **Cohesion** is how well the things *inside* a module belong together. You want it **high**.
+- **Coupling** is how much modules depend on *each other's* details. You want it **low**.
+
+| Sign | Suggests |
+|---|---|
+| A file named `utils.ts` with 60 unrelated functions | Low cohesion |
+| Changing one rule means editing five modules | High coupling |
+| You can describe a module in one short sentence | High cohesion |
+| You can replace a module without touching its callers | Low coupling |
+
+[What good design means](/lld/what-good-design-means/) goes further with both.
+
+## When abstraction goes wrong
+
+An abstraction has a cost: one more thing to learn, and one more jump when reading. It should remove more complexity than it adds.
+
+- **Leaky abstraction**: the hidden details show through. An ORM hides SQL until a page is slow, and then you need to understand the SQL anyway.
+- **Premature abstraction**: a general solution built from one example. Wait until you have seen two or three real cases, because then you know which parts truly vary.
+- **Shallow abstraction**: a wrapper as complicated as the thing it wraps.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Exporting everything "just in case". Every export is a promise you must keep.
+- Creating an interface for every class, even with one implementation and no need for a second.
+- Letting details leak through names: `getUserFromPostgres` ties every caller to Postgres.
+- Merging two pieces of code because they look alike today, although they change for different reasons.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is abstraction, and why is it useful?">
+
+Abstraction means exposing what something does and hiding how it does it. A function, a class, a module and an HTTP API are all abstractions: callers depend on a small interface and not on the internals. That lets you understand one part at a time, change an implementation without breaking its users, and swap parts, for example a fake email sender in tests. It has a cost, because every layer is one more thing to learn, so I add an abstraction when it hides real complexity or when there are really several variants, and not in advance.
+
+<Fragment slot="deeper">
+
+- **What is a leaky abstraction?** One where you must know the hidden details to use it properly, such as an ORM that generates slow queries.
+- **What are cohesion and coupling?** Cohesion is how well a module's contents belong together; coupling is how much modules depend on each other. Aim for high cohesion and low coupling.
+- **How is abstraction different from encapsulation?** Abstraction chooses what to show; encapsulation protects what is hidden. See [the next part](/fnd/encapsulation-and-abstraction/).
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Abstraction", "Showing what something does while hiding how it does it."],
+  ["Interface", "Everything a caller needs to know to use a piece of code: names, inputs, outputs and errors."],
+  ["Implementation", "The hidden code that fulfils an interface."],
+  ["Module", "A unit of code with a private space and an explicit public part, usually one file."],
+  ["Cohesion", "How well the contents of a module belong together. High is good."],
+  ["Coupling", "How much modules depend on each other's details. Low is good."],
+  ["Leaky abstraction", "An abstraction whose hidden details you still need to know to use it well."],
+]} />

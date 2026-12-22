@@ -1,0 +1,165 @@
+---
+title: "What a program is: values, state and control flow"
+part: How programs are built
+order: 1
+level: foundation
+summary: Every program, in any language, is built from the same few pieces — values, variables, expressions, statements, decisions and loops. Learn these once and every language looks familiar.
+---
+
+A **program** is a list of instructions that turns some input into some output. Underneath the frameworks, every program does only a few things: it holds **values**, gives them names, calculates new values from old ones, decides what to do next, and repeats work. This volume starts there, because object-oriented and functional programming are two different answers to one question: *how should we organise these pieces when there are a lot of them?*
+
+<Analogy>
+  A program is like cooking from a recipe. The ingredients are **values**. The labelled bowls are **variables**. "Mix the flour and eggs" is a **statement**: do something. "If the dough is sticky, add flour" is a **condition**. "Knead until smooth" is a **loop**. What is in the bowls right now is the **state** of the kitchen.
+</Analogy>
+
+## Why it matters
+
+Interviewers rarely ask "what is a variable?", but they do ask what state is, why mutable state causes bugs, and what a snippet prints. Those questions are easy when the basic words are clear, and confusing when they are not.
+
+## Values, types and variables
+
+A **value** is a piece of data: `42`, `'hello'`, `true`. Every value has a **type**, which says what kind of data it is and what you can do with it. A **variable** is a name that refers to a value.
+
+```ts
+const price = 40;          // const: this name always refers to the same value
+let quantity = 2;          // let: this name can be pointed at a new value later
+quantity = 3;
+
+console.log(price * quantity); // 120
+```
+
+Prefer `const`. When a reader sees it, they know that name will not be reassigned, so there is one less thing to keep track of.
+
+## Expressions and statements
+
+This difference appears throughout programming, and it is a good way to see how functional and imperative code differ.
+
+- An **expression** produces a value: `2 + 3`, `price * quantity`, `isAdmin ? 'yes' : 'no'`.
+- A **statement** performs an action: declare a variable, run an `if`, start a loop.
+
+```ts
+const age = 20;
+
+// statement: the if itself has no value, so we assign inside it
+let label;
+if (age >= 18) {
+  label = 'adult';
+} else {
+  label = 'minor';
+}
+
+// expression: the whole thing is a value
+const sameLabel = age >= 18 ? 'adult' : 'minor';
+
+console.log(label, sameLabel); // adult adult
+```
+
+A quick test: if you can put it on the right-hand side of `=`, it is an expression.
+
+## State
+
+**State** is everything the program remembers at a given moment: the current contents of its variables, objects, files and database rows. Changing a value in place is called **mutation**.
+
+```ts
+let balance = 100;   // state is 100
+balance = balance - 30; // state is 70
+balance = balance + 5;  // state is 75
+
+console.log(balance); // 75
+```
+
+To know what `balance` is at any line, you have to know everything that ran before it. With three lines that is easy. With fifty functions all changing the same variable, it is where many bugs come from. Much of this volume is about controlling state:
+
+- **Object-oriented programming** puts state in objects and only lets their own methods change it.
+- **Functional programming** avoids changing state and creates new values instead.
+
+## Control flow
+
+**Control flow** is the order in which instructions run. There are only three basic shapes, and any algorithm can be built from them.
+
+<Diagram
+  caption="The three shapes of control flow: one after another, choose a path, and repeat."
+  chart={`flowchart TB
+    S["Sequence<br/>read the cart"] --> L{"Loop<br/>any items left?"}
+    L -->|yes| C{"Selection<br/>item in stock?"}
+    C -->|yes| A["add its price"]
+    C -->|no| K["skip it"]
+    A --> L
+    K --> L
+    L -->|no| R["print the total"]`}
+  steps={[
+    { nodes: ["S"], text: "**Sequence**: instructions run one after another, top to bottom." },
+    { nodes: ["L"], text: "**Repetition**: a loop asks the same question before every round." },
+    { nodes: ["C"], text: "**Selection**: a condition chooses one of two paths." },
+    { nodes: ["A", "K"], text: "Only one of the two branches runs for each item. Then we go back to the loop." },
+    { nodes: ["R"], text: "When no items are left, the loop ends and the sequence carries on." },
+  ]}
+/>
+
+The same logic in code:
+
+```ts
+const cart = [
+  { name: 'Book', price: 20, inStock: true },
+  { name: 'Lamp', price: 35, inStock: false },
+  { name: 'Pen', price: 5, inStock: true },
+];
+
+let total = 0;
+for (const item of cart) {   // repetition
+  if (item.inStock) {        // selection
+    total += item.price;
+  }
+}
+console.log(total); // 25
+```
+
+## Values and references
+
+Simple values such as numbers and strings are copied when you assign them. Objects and arrays are different: the variable holds a **reference**, which works like an address, so two names can point at the same object.
+
+```ts
+const first = { city: 'Colombo' };
+const second = first;        // copies the reference, not the object
+second.city = 'Kandy';
+
+console.log(first.city); // Kandy
+```
+
+This surprises almost everyone once. It also shows that `const` protects the *name*, not the object: `first` was declared with `const`, and its contents still changed. For the full story, read [Stack and heap](/js/stack-and-heap/) and [Copying and immutability](/js/copying-and-immutability/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Thinking `const` makes an object read-only. It only prevents reassigning the variable.
+- Assigning an object to a new variable and believing you made a copy.
+- Using one variable for several purposes. Give each idea its own name.
+- Deep nesting. Returning early usually makes the main path easier to read.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is state, and why is mutable state a problem?">
+
+State is everything a program remembers at a moment in time: variables, object fields, database rows. Mutable state can be changed in place. The problem is that its current value depends on everything that ran before, so when many parts of a program can change the same data, it becomes hard to know who changed it and when. That makes bugs hard to reproduce, and it gets worse when work overlaps. The usual answers are to keep state in as few places as possible, let only one owner change it, and use immutable values everywhere else.
+
+<Fragment slot="deeper">
+
+- **What is the difference between an expression and a statement?** An expression produces a value; a statement performs an action.
+- **Does `const` make an object immutable?** No. It stops the variable from being reassigned; the object's fields can still change.
+- **What are the three basic control structures?** Sequence, selection and repetition.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Value", "A piece of data, such as a number, a string or an object."],
+  ["Variable", "A name that refers to a value."],
+  ["Expression", "Code that produces a value, such as `price * 2`."],
+  ["Statement", "Code that performs an action, such as an `if` or a loop."],
+  ["State", "Everything a program remembers at a given moment."],
+  ["Mutation", "Changing existing data in place instead of creating a new value."],
+  ["Control flow", "The order in which instructions run: sequence, selection and repetition."],
+]} />

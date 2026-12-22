@@ -1,0 +1,177 @@
+---
+title: Foundations interview questions
+part: Putting it together
+order: 14
+level: foundation
+summary: The OOP, functional and fundamentals questions that come up most, each with a short answer you can say out loud, plus a few snippets to predict.
+---
+
+This chapter is for revision. Each answer is short enough to say in under a minute. Try to answer out loud first, then read. If one feels shaky, follow the link back to its chapter.
+
+<Analogy title="How to use this chapter">
+  Treat it like checking your bag before a journey. You are not packing for the first time. You are making sure nothing is missing, and going back for the one thing you forgot.
+</Analogy>
+
+## A pattern for theory answers
+
+Interviewers remember examples, not definitions. Use four short steps:
+
+<Diagram
+  caption="A simple structure for any 'what is X?' question."
+  chart={`flowchart LR
+    D["Define it<br/>one sentence"] --> E["Example<br/>from real code"]
+    E --> W["Why it helps"]
+    W --> T["Trade-off<br/>when not to use it"]`}
+  steps={[
+    { nodes: ["D"], text: "**Define**: \"Polymorphism means using different types through one interface.\"" },
+    { nodes: ["E"], text: "**Example**: \"Our checkout calls `charge()` on any payment provider.\"" },
+    { nodes: ["W"], text: "**Why**: \"We can add a provider without touching the checkout.\"" },
+    { nodes: ["T"], text: "**Trade-off**: \"With a single provider, the extra interface may not be worth it.\"" },
+  ]}
+/>
+
+The last step is what most candidates leave out, and it is where experience shows.
+
+## Object-oriented programming
+
+<InterviewAnswer question="What are the four pillars of OOP?">
+
+Encapsulation, abstraction, inheritance and polymorphism. Encapsulation keeps an object's state private and changes it only through methods that enforce its rules. Abstraction exposes what something does and hides how. Inheritance builds a class from an existing one. Polymorphism lets the same call work on different types, each in its own way. In daily work I rely most on encapsulation and polymorphism through interfaces, and use inheritance sparingly.
+
+</InterviewAnswer>
+
+<InterviewAnswer question="What is the difference between overriding and overloading?">
+
+Overriding is when a subclass replaces a method it inherited, and the version to run is chosen at runtime from the actual object. Overloading is when one name has several parameter lists, and the version is chosen at compile time from the arguments. JavaScript has no real overloading; TypeScript allows several signatures over one implementation.
+
+</InterviewAnswer>
+
+<InterviewAnswer question="Why do people say to prefer composition over inheritance?">
+
+Inheritance ties a subclass closely to its parent, so a change in the parent can break every child, and you can only extend one class. With composition, an object is built from smaller parts that sit behind interfaces, so I can combine them, replace them and test them separately. I still use inheritance for a small, stable family with a true "is a" relationship.
+
+</InterviewAnswer>
+
+Review: [Encapsulation and abstraction](/fnd/encapsulation-and-abstraction/), [Inheritance and polymorphism](/fnd/inheritance-and-polymorphism/), [Object relationships](/fnd/interfaces-and-object-relationships/).
+
+## Functional programming
+
+<InterviewAnswer question="What are the main ideas of functional programming?">
+
+Pure functions, immutable data, functions as values, and composition. A pure function depends only on its inputs and has no side effects. Immutable data means creating new values instead of changing existing ones. Because functions are values, I can pass behaviour around and build bigger functions from small ones. The result is code that is easy to test and safe to run concurrently. Side effects still have to happen, so they are kept at the edges.
+
+</InterviewAnswer>
+
+<InterviewAnswer question="What is a closure, and what is it useful for?">
+
+A closure is a function together with the variables from the scope where it was created. It can keep using them after that outer function has returned. It is useful for private state, such as a counter nobody else can change, for configuring functions, and for callbacks that need some context. One thing to watch is memory: whatever a long-lived closure refers to cannot be garbage collected.
+
+</InterviewAnswer>
+
+Review: [Pure functions](/fnd/pure-functions-and-immutability/), [First-class functions](/fnd/first-class-functions/), [Composition and Result](/fnd/composition-currying-and-results/).
+
+## General foundations
+
+<InterviewAnswer question="What do coupling and cohesion mean?">
+
+Cohesion is how strongly the things inside a module belong together, and coupling is how much modules depend on each other. We want high cohesion and low coupling, so that a change stays in one place. A warning sign for low cohesion is a utils file full of unrelated functions. A warning sign for high coupling is one small rule change that needs edits in many modules.
+
+</InterviewAnswer>
+
+<InterviewAnswer question="Is JavaScript passed by value or by reference?">
+
+JavaScript always passes by value, but for objects the value is a reference. So a function can change the contents of an object it receives, and the caller will see that. If the function assigns a new object to its parameter, the caller's variable is not affected. This is sometimes called call by sharing.
+
+</InterviewAnswer>
+
+Review: [Values and state](/fnd/values-state-and-control-flow/), [Abstraction and modules](/fnd/abstraction-and-modules/), [Type systems](/fnd/type-systems/).
+
+## Predict the output
+
+Decide what each prints before reading the comments.
+
+**1. References.** One line changes the shared object, and the other only changes a local name.
+
+```ts
+function update(user: { name: string }) {
+  user.name = 'Grace';          // changes the caller's object
+  user = { name: 'Linus' };     // only points the local name elsewhere
+}
+
+const person = { name: 'Ada' };
+update(person);
+console.log(person.name); // Grace
+```
+
+**2. Dynamic dispatch.** The object decides, not the declared type.
+
+```ts
+class Animal {
+  sound() { return '...'; }
+  speak() { return `I say ${this.sound()}`; }
+}
+class Cat extends Animal {
+  override sound() { return 'meow'; }
+}
+
+const pet: Animal = new Cat();
+console.log(pet.speak()); // I say meow
+```
+
+**3. Closures.** Each call creates its own `total`.
+
+```ts
+const makeAdder = () => {
+  let total = 0;
+  return (n: number) => (total += n);
+};
+
+const a = makeAdder();
+const b = makeAdder();
+a(5);
+console.log(a(10), b(1)); // 15 1
+```
+
+**4. Shallow copy.** The outer object is new, but the nested one is shared.
+
+```ts
+const original = { name: 'Ada', address: { city: 'London' } };
+const copy = { ...original };
+copy.name = 'Grace';
+copy.address.city = 'Paris';
+console.log(original.name, original.address.city); // Ada Paris
+```
+
+## Quick-fire round
+
+| Question | Short answer |
+|---|---|
+| Class or object? | The plan, or a thing built from it |
+| Abstract class or interface? | Shared code and state, or only a contract |
+| Aggregation or composition? | Parts outlive the whole, or are owned by it |
+| Expression or statement? | Produces a value, or performs an action |
+| Imperative or declarative? | How, or what |
+| Static or dynamic typing? | Checked before running, or while running |
+| Nominal or structural typing? | Match by name, or by shape |
+| Currying or partial application? | One argument at a time, or some filled in now |
+| Recursion needs… | A base case, and steps that move towards it |
+
+<Callout type="tip" title="If you do not know">
+
+Say so, then reason from what you do know: "I have not used that term, but from the name I would expect…". Interviewers usually prefer clear reasoning to a confident wrong answer.
+
+</Callout>
+
+## Where to go next
+
+- **JavaScript in depth**: [Prototypes and classes](/js/prototypes-and-classes/), [Closures](/js/closures/)
+- **Object design**: [SOLID](/lld/solid-principles/), then [Creational patterns](/lld/creational-patterns/)
+- **Coding rounds**: [Solving coding problems](/dsa/solving-coding-problems/)
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Call by sharing", "Passing a copy of the reference: contents can be changed, but the caller's variable cannot be reassigned."],
+  ["Is-a relationship", "The relation modelled by inheritance: a manager is an employee."],
+  ["Has-a relationship", "The relation modelled by composition or aggregation: a car has an engine."],
+]} />

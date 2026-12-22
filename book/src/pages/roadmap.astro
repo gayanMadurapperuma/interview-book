@@ -1,0 +1,553 @@
+---
+import Base from '../layouts/Base.astro';
+import { withBase } from '../lib/subjects';
+import { allChapters, subjectOf, slugOf } from '../lib/chapters';
+import { STAGES, TOPICS, CYCLE, NEW_CHAPTERS } from '../data/roadmap';
+
+const byLink = new Map((await allChapters()).map((c) => [`/${subjectOf(c)}/${slugOf(c)}/`, c]));
+const weeks = STAGES.reduce((n, s) => n + (s.weeks ?? 0), 0);
+const chapterCount = new Set(TOPICS.flatMap((t) => t.chapters)).size;
+const isNew = (l: string) => NEW_CHAPTERS.includes(l);
+---
+<Base title="Roadmap" active="roadmap" description="A long-term learning path for backend engineers in the AI era: ten stages from computer science to production AI, a capstone project, and progress saved in your browser.">
+  <main id="content" class="tool-wrap rm">
+    <header class="tool-head">
+      <p class="caps">Long-term learning path</p>
+      <h1>Roadmap</h1>
+      <p class="tool-sub">From strong senior engineer to architect and AI platform engineer. Learn each topic, build something with it, break it on purpose, and explain it. Nothing is locked: skip what you already know.</p>
+      <p class="rm-facts">{STAGES.length - 1} stages and continuous leadership · {TOPICS.length} topics · {chapterCount} chapters · about {weeks} weeks at 8 hours a week</p>
+    </header>
+
+    <section class="rm-now" aria-labelledby="rmNowH">
+      <div class="rm-now-main">
+        <h2 id="rmNowH" class="caps">Start here</h2>
+        <p class="rm-now-title"><a id="rmNext" href={withBase(TOPICS[0].chapters[0])}>{TOPICS[0].title}</a></p>
+        <p class="rm-now-sub" id="rmNextSub">Stage 0 · {STAGES[0].name}</p>
+      </div>
+      <div class="rm-now-side">
+        <p class="rm-pct"><b id="rmDone">0</b> of {TOPICS.length} topics learned</p>
+        <div class="rm-bar" aria-hidden="true"><span id="rmBar"></span></div>
+        <p class="rm-pct"><span id="rmRead">0</span> of {chapterCount} chapters read</p>
+      </div>
+    </section>
+
+    <section class="rm-reviews" id="rmReviews" aria-labelledby="rmRevH" hidden>
+      <h2 id="rmRevH">Time to review</h2>
+      <p>Say the answer out loud before you decide. Coming back after a gap is what makes it stay.</p>
+      <ul id="rmRevList"></ul>
+    </section>
+
+    <div class="rm-tools">
+      <div class="rm-filters" role="group" aria-label="Show topics">
+        {[['all', 'All'], ['todo', 'To do'], ['learned', 'Learned'], ['new', 'New chapters']].map(([k, label]) => (
+          <button type="button" data-filter={k} aria-pressed={k === 'all' ? 'true' : 'false'}>{label}</button>
+        ))}
+      </div>
+      <button type="button" class="rm-link" id="rmToggle">Open all stages</button>
+    </div>
+    <p class="rm-empty" id="rmEmpty" hidden>No topics match this filter yet.</p>
+    <p class="visually-hidden" id="rmLive" aria-live="polite"></p>
+
+    {STAGES.map((s, i) => (
+      <details class="rm-stage" id={`stage-${s.id}`} data-stage={s.id} open={i === 0}>
+        <summary>
+          <span class="rm-num" aria-hidden="true">{s.num ?? '∞'}</span>
+          <span class="rm-stage-text">
+            <h2>{s.num !== undefined && <span class="visually-hidden">Stage {s.num}: </span>}{s.name}</h2>
+            <span class="rm-focus">{s.focus}</span>
+          </span>
+          <span class="rm-stage-meta">
+            <span>{s.weeks ? `${s.weeks} week${s.weeks > 1 ? 's' : ''}` : 'Continuous'}</span>
+            <span data-stage-count>0 of {s.topics.length}</span>
+          </span>
+        </summary>
+
+        <ul class="rm-topics">
+          {s.topics.map((t) => (
+            <li data-topic={t.id} data-title={t.title} data-new={t.chapters.some(isNew) ? '' : undefined}>
+              <details class="rm-topic" id={t.id}>
+                <summary>
+                  <span class="rm-dot" aria-hidden="true"></span>
+                  <h3>{t.title}</h3>
+                  {t.chapters.some(isNew) && <span class="rm-new">New</span>}
+                  <span class="rm-topic-meta"><span data-status>Not started</span> · <span data-read-count>0</span>/{t.chapters.length} read</span>
+                </summary>
+                <div class="rm-body">
+                  <p class="rm-why">{t.why}</p>
+                  <p class="rm-covers"><b>Covers:</b> {t.covers.join(' · ')}</p>
+
+                  <h4>Read</h4>
+                  <ol class="rm-ch">
+                    {t.chapters.map((l) => {
+                      const c = byLink.get(l);
+                      return (
+                        <li data-ch={l} data-subject={l.split('/')[1]}>
+                          <a href={withBase(l)}>{c?.data.title ?? l}</a>{isNew(l) && <span class="rm-new">New</span>}<span class="rm-read-mark"></span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+
+                  <dl class="rm-do">
+                    <div><dt>Build</dt><dd>{t.build}</dd></div>
+                    <div><dt>Break</dt><dd>{t.breakIt}</dd></div>
+                    <div><dt>Explain</dt><dd data-ask>{t.ask}</dd></div>
+                  </dl>
+
+                  <fieldset class="rm-cycle">
+                    <legend>Your progress on this topic</legend>
+                    {CYCLE.map((c) => (
+                      <label title={c.hint}><input type="checkbox" data-tick={c.key} /><span>{c.label}</span></label>
+                    ))}
+                  </fieldset>
+
+                  <div class="rm-actions">
+                    <button type="button" class="rm-btn primary" data-act="learned">Mark as learned</button>
+                    <button type="button" class="rm-btn" data-act="check">I already know this</button>
+                    <button type="button" class="rm-link" data-act="reset" hidden>Back to not started</button>
+                  </div>
+                </div>
+              </details>
+            </li>
+          ))}
+        </ul>
+
+        <section class="rm-cap" aria-label={`Capstone: ${s.name}`}>
+          <p class="caps">Capstone project</p>
+          <p class="rm-cap-goal">{s.capstone.goal}</p>
+          <ol>{s.capstone.steps.map((x) => <li>{x}</li>)}</ol>
+          <p><b>Break it:</b> {s.capstone.failure}</p>
+          <p><b>Done when:</b> {s.capstone.done}</p>
+          <label><input type="checkbox" data-cap={s.id} /> <span>I have built this</span></label>
+        </section>
+      </details>
+    ))}
+
+    <section class="rm-backup" aria-labelledby="rmBackH">
+      <h2 id="rmBackH">Keep your progress safe</h2>
+      <p>Progress is saved in this browser only. There is no account, and nothing is sent anywhere. Clearing site data removes it, and Safari may remove it after seven days of browsing without a visit here. Export a backup now and then, or use one to move to another device.</p>
+      <p id="rmBackNote" class="rm-back-note"></p>
+      <div class="rm-actions">
+        <button type="button" class="rm-btn" id="rmExport">Export backup</button>
+        <button type="button" class="rm-btn" id="rmImport">Import backup</button>
+        <input type="file" id="rmFile" accept="application/json,.json" hidden aria-label="Backup file" />
+      </div>
+      <p id="rmBackMsg" role="status"></p>
+    </section>
+  </main>
+
+  <dialog class="rm-dialog" id="rmDialog" aria-labelledby="rmDlgH">
+    <form method="dialog"><button class="icon-btn" aria-label="Close">✕</button></form>
+    <p class="caps">Quick check</p>
+    <h2 id="rmDlgH"></h2>
+    <div id="rmDlgBody"></div>
+  </dialog>
+</Base>
+
+<script define:vars={{ cardsUrl: withBase('/practice/cards.json'), base: withBase('/') }}>
+  window.__roadmap = { cardsUrl, base };
+</script>
+<script>
+  import {
+    DAY, chapterKey, dueReviews, learnedCount, loadRaw, loadRoadmap, makeBackup, mergeBackup, nextTopic,
+    parseRead, readKeys, review, saveRaw, saveRoadmap, setCapstone, setStatus, toggleTick, topicOf, type Roadmap, type Status,
+  } from '../lib/progress';
+
+  const { cardsUrl, base } = (window as any).__roadmap as { cardsUrl: string; base: string };
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const all = <T extends Element>(sel: string, root: ParentNode = document) => [...root.querySelectorAll<T>(sel)];
+
+  const items = all<HTMLElement>('[data-topic]');
+  const ids = items.map((li) => li.dataset.topic!);
+  const item = (id: string) => items[ids.indexOf(id)];
+  const stages = all<HTMLDetailsElement>('.rm-stage');
+  const LABEL: Record<Status, string> = { new: 'Not started', learning: 'Learning', learned: 'Learned' };
+  let filter = 'all';
+  const say = (t: string) => { $('rmLive').textContent = t; };
+
+  const commit = (r: Roadmap, message: string) => {
+    say(saveRoadmap(r) ? message : 'This browser is blocking storage, so progress cannot be saved.');
+    render();
+  };
+
+  function render() {
+    const r = loadRoadmap();
+    const read = readKeys(parseRead(loadRaw().read));
+    const now = Date.now();
+
+    for (const li of items) {
+      const id = li.dataset.topic!;
+      const p = topicOf(r, id);
+      li.dataset.state = p.s;
+      li.querySelector('[data-status]')!.textContent = LABEL[p.s];
+      let n = 0;
+      for (const ch of all<HTMLElement>('[data-ch]', li)) {
+        const done = read.has(chapterKey(ch.dataset.ch!));
+        if (done) n++;
+        ch.classList.toggle('is-read', done);
+        ch.querySelector('.rm-read-mark')!.textContent = done ? '✓ read' : '';
+      }
+      li.querySelector('[data-read-count]')!.textContent = String(n);
+      for (const box of all<HTMLInputElement>('[data-tick]', li)) box.checked = p.t.includes(box.dataset.tick!);
+      li.querySelector('[data-act="learned"]')!.textContent = p.s === 'learned' ? '✓ Learned — undo' : 'Mark as learned';
+      li.querySelector<HTMLElement>('[data-act="check"]')!.hidden = p.s === 'learned';
+      li.querySelector<HTMLElement>('[data-act="reset"]')!.hidden = p.s === 'new';
+      const show = filter === 'all' || (filter === 'learned' && p.s === 'learned') || (filter === 'todo' && p.s !== 'learned') || (filter === 'new' && li.dataset.new !== undefined);
+      li.hidden = !show;
+    }
+
+    for (const st of stages) {
+      const own = all<HTMLElement>('[data-topic]', st);
+      const n = learnedCount(r, own.map((li) => li.dataset.topic!));
+      st.querySelector('[data-stage-count]')!.textContent = `${n} of ${own.length}`;
+      st.classList.toggle('is-done', n === own.length);
+      st.hidden = own.every((li) => li.hidden);
+      st.querySelector<HTMLElement>('.rm-cap')!.hidden = filter !== 'all';
+      st.querySelector<HTMLInputElement>('[data-cap]')!.checked = !!r.caps[st.dataset.stage!];
+    }
+    $('rmEmpty').hidden = items.some((li) => !li.hidden);
+
+    // totals
+    const done = learnedCount(r, ids);
+    $('rmDone').textContent = String(done);
+    $('rmBar').style.width = `${(done / ids.length) * 100}%`;
+    $('rmRead').textContent = String(new Set(all<HTMLElement>('[data-ch].is-read').map((c) => c.dataset.ch)).size);
+
+    // continue card: leadership runs beside the stages, so it only leads once the others are done
+    const id = nextTopic(r, ids);
+    const link = $<HTMLAnchorElement>('rmNext');
+    if (id) {
+      const li = item(id);
+      const ch = li.querySelector<HTMLAnchorElement>('[data-ch]:not(.is-read) a');
+      const st = li.closest<HTMLElement>('.rm-stage')!;
+      $('rmNowH').textContent = done || topicOf(r, id).s !== 'new' || read.size ? 'Continue' : 'Start here';
+      link.href = ch ? ch.href : `#${id}`;
+      link.textContent = ch ? ch.textContent : `${li.dataset.title}: build, break and explain`;
+      $('rmNextSub').textContent = `${li.dataset.title} · ${st.querySelector('h2')!.textContent}`;
+    } else {
+      $('rmNowH').textContent = 'Roadmap complete';
+      link.href = `${base}scn/answering-scenario-questions/`;
+      link.textContent = 'Every topic learned. Keep sharp with production scenarios.';
+      $('rmNextSub').textContent = 'Reviews will still appear here when they are due.';
+    }
+
+    // reviews
+    const due = dueReviews(r, ids, now);
+    const list = $('rmRevList');
+    const had = list.contains(document.activeElement);
+    $('rmReviews').hidden = !due.length;
+    list.replaceChildren(...due.slice(0, 5).map((d) => {
+      const li = document.createElement('li');
+      const text = document.createElement('p');
+      const a = document.createElement('a');
+      a.href = `#${d}`; a.textContent = item(d).dataset.title!;
+      text.append(a, ` — ${item(d).querySelector('[data-ask]')!.textContent}`);
+      const mk = (label: string, solid: boolean) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'rm-btn'; b.textContent = label;
+        b.setAttribute('aria-label', `${label}: ${item(d).dataset.title}`);
+        b.addEventListener('click', () => commit(review(loadRoadmap(), d, solid, Date.now()), solid ? 'Review saved.' : 'Moved back to learning.'));
+        return b;
+      };
+      const row = document.createElement('div');
+      row.className = 'rm-actions';
+      row.append(mk('Still solid', true), mk('Learn it again', false));
+      li.append(text, row);
+      return li;
+    }));
+    if (had) (list.querySelector('button') ?? $('rmNext')).focus();
+
+    const stale = done >= 3 && now - r.savedAt > 30 * DAY;
+    $('rmBackNote').textContent = r.savedAt
+      ? `Last backup: ${new Date(r.savedAt).toLocaleDateString()}.${stale ? ' It has been a while; this is a good moment for a new one.' : ''}`
+      : stale ? 'You have progress worth keeping and no backup yet.' : '';
+    $('rmBackNote').classList.toggle('is-stale', stale);
+  }
+
+  // ---- opening stages and topics ----
+  const reveal = (id: string, scroll = true) => {
+    const el = document.getElementById(id);
+    if (!el || !el.closest('.rm-stage')) return;
+    if (el.closest<HTMLElement>('[data-topic]')?.hidden) setFilter('all');
+    el.closest<HTMLDetailsElement>('.rm-stage')!.open = true;
+    if (el instanceof HTMLDetailsElement) el.open = true;
+    if (scroll) el.scrollIntoView({ block: 'start' });
+  };
+  const toggle = $<HTMLButtonElement>('rmToggle');
+  const syncToggle = () => { toggle.textContent = stages.every((s) => s.open) ? 'Close all stages' : 'Open all stages'; };
+  toggle.addEventListener('click', () => { const open = !stages.every((s) => s.open); stages.forEach((s) => { s.open = open; }); syncToggle(); });
+  stages.forEach((s) => s.addEventListener('toggle', syncToggle));
+
+  function setFilter(f: string) {
+    filter = f;
+    all<HTMLButtonElement>('[data-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === f)));
+    if (f !== 'all') stages.forEach((s) => { s.open = true; });
+    render();
+    if (f !== 'all') say(`${items.filter((li) => !li.hidden).length} topics shown.`);
+  }
+  all<HTMLButtonElement>('[data-filter]').forEach((b) => b.addEventListener('click', () => setFilter(b.dataset.filter!)));
+
+  // ---- topic actions ----
+  document.querySelector('.rm')!.addEventListener('change', (e) => {
+    const box = e.target as HTMLInputElement;
+    if (box.dataset.tick) commit(toggleTick(loadRoadmap(), box.closest<HTMLElement>('[data-topic]')!.dataset.topic!, box.dataset.tick, Date.now()), 'Saved.');
+    if (box.dataset.cap) commit(setCapstone(loadRoadmap(), box.dataset.cap, box.checked, Date.now()), 'Saved.');
+  });
+  document.querySelector('.rm')!.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-act]');
+    if (!btn) return;
+    const li = btn.closest<HTMLElement>('[data-topic]')!;
+    const id = li.dataset.topic!;
+    const r = loadRoadmap();
+    if (btn.dataset.act === 'check') { openCheck(id); return; }
+    if (btn.dataset.act === 'reset') { commit(setStatus(r, id, 'new', Date.now()), `${li.dataset.title}: not started.`); li.querySelector('summary')!.focus(); return; }
+    const s: Status = topicOf(r, id).s === 'learned' ? 'learning' : 'learned';
+    commit(setStatus(r, id, s, Date.now()), s === 'learned' ? `${li.dataset.title} learned. First review in a week.` : `${li.dataset.title}: back to learning.`);
+    if (li.hidden) $('rmToggle').focus();
+  });
+
+  // ---- "I already know this": a few questions from the flashcards ----
+  interface CardData { k: string; f: string; b: string; u: string }
+  let cards: Promise<CardData[]> | undefined;
+  const dialog = $<HTMLDialogElement>('rmDialog');
+  const el = (tag: string, text = '', cls = '') => { const n = document.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n; };
+  const button = (label: string, fn: () => void, cls = 'rm-btn') => { const b = el('button', label, cls) as HTMLButtonElement; b.type = 'button'; b.addEventListener('click', fn); return b; };
+  const shuffle = <T,>(a: T[]) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+  async function openCheck(id: string) {
+    const li = item(id);
+    const body = $('rmDlgBody');
+    $('rmDlgH').textContent = li.dataset.title!;
+    body.replaceChildren(el('p', 'Loading questions…'));
+    dialog.showModal();
+    try {
+      cards ??= fetch(cardsUrl).then((x) => { if (!x.ok) throw new Error(String(x.status)); return x.json(); }).then((d) => d.cards);
+      const urls = new Set(all<HTMLAnchorElement>('[data-ch] a', li).map((a) => new URL(a.href).pathname));
+      const mine = (await cards).filter((c) => urls.has(c.u));
+      const pick = [...shuffle(mine.filter((c) => c.k === 'q')).slice(0, 3), ...shuffle(mine.filter((c) => c.k === 't'))].slice(0, 5);
+      ask(id, pick, 0, []);
+    } catch {
+      cards = undefined;
+      body.replaceChildren(el('p', 'The questions could not be loaded. Check your connection and try again.'), button('Try again', () => { dialog.close(); openCheck(id); }));
+    }
+  }
+  function ask(id: string, pick: CardData[], i: number, missed: CardData[]) {
+    const body = $('rmDlgBody');
+    if (i === pick.length) { finish(id, pick.length, missed); return; }
+    const c = pick[i];
+    const q = el('p', c.k === 't' ? `What is “${c.f.replace(/`/g, '')}”?` : c.f, 'rm-q');
+    q.tabIndex = -1;
+    const row = el('div', '', 'rm-actions');
+    row.append(button('Show answer', () => {
+      const a = el('p', c.b.replace(/`/g, ''), 'rm-a');
+      a.tabIndex = -1;
+      row.before(a);
+      row.replaceChildren(
+        button('I knew it', () => ask(id, pick, i + 1, missed), 'rm-btn primary'),
+        button('Not really', () => ask(id, pick, i + 1, [...missed, c])),
+      );
+      a.focus();
+    }, 'rm-btn primary'));
+    body.replaceChildren(el('p', `Question ${i + 1} of ${pick.length}. Answer out loud, then compare.`, 'rm-step'), q, row);
+    q.focus();
+  }
+  function finish(id: string, total: number, missed: CardData[]) {
+    const body = $('rmDlgBody');
+    const good = total - missed.length;
+    const pass = missed.length <= 1;
+    const head = el('p', `You knew ${good} of ${total}.`, 'rm-q');
+    head.tabIndex = -1;
+    const row = el('div', '', 'rm-actions');
+    const mark = (s: Status, msg: string) => () => { dialog.close(); commit(setStatus(loadRoadmap(), id, s, Date.now()), msg); };
+    const nodes: Node[] = [head];
+    if (missed.length) {
+      nodes.push(el('p', 'Worth reading:'));
+      const ul = el('ul');
+      for (const u of new Set(missed.map((c) => c.u))) {
+        const src = all<HTMLAnchorElement>('[data-ch] a', item(id)).find((a) => new URL(a.href).pathname === u);
+        const a = el('a', src?.textContent ?? u) as HTMLAnchorElement; a.href = u;
+        const x = el('li'); x.append(a); ul.append(x);
+      }
+      nodes.push(ul);
+    }
+    if (pass) {
+      nodes.push(el('p', 'That is solid. Mark it as learned, and it will come back for a review in a week.'));
+      row.append(button('Mark as learned', mark('learned', 'Marked as learned.'), 'rm-btn primary'));
+    } else {
+      row.append(button('Start learning this topic', mark('learning', 'Topic started.'), 'rm-btn primary'));
+    }
+    body.replaceChildren(...nodes, row);
+    head.focus();
+  }
+
+  // ---- backup ----
+  $('rmExport').addEventListener('click', () => {
+    const now = Date.now();
+    commit({ ...loadRoadmap(), savedAt: now }, 'Backup exported.');
+    const url = URL.createObjectURL(new Blob([JSON.stringify(makeBackup(loadRaw(), now), null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `interview-book-progress-${new Date(now).toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    $('rmBackMsg').textContent = 'Backup exported. Keep the file somewhere safe.';
+  });
+  $('rmImport').addEventListener('click', () => $('rmFile').click());
+  $('rmFile').addEventListener('change', async (e) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const merged = mergeBackup(loadRaw(), await file.text());
+    input.value = '';
+    if (!merged) { $('rmBackMsg').textContent = 'That file is not a backup from this book. Nothing was changed.'; return; }
+    const ok = saveRaw(merged);
+    $('rmBackMsg').textContent = ok ? 'Backup merged. Your newer progress was kept.' : 'This browser is blocking storage, so the backup could not be saved.';
+    window.dispatchEvent(new CustomEvent('book:progress'));
+    render();
+  });
+
+  // ---- start ----
+  render();
+  const first = nextTopic(loadRoadmap(), ids);
+  if (first) { const cur = item(first).closest<HTMLDetailsElement>('.rm-stage')!; stages.forEach((s) => { s.open = s === cur; }); }
+  syncToggle();
+  const fromHash = () => { if (location.hash.length > 1) reveal(decodeURIComponent(location.hash.slice(1))); };
+  fromHash();
+  window.addEventListener('hashchange', fromHash);
+  document.addEventListener('click', (e) => { // a second click on the same #topic link
+    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('.rm a[href^="#"]');
+    if (a && a.hash === location.hash) reveal(a.hash.slice(1));
+  });
+  window.addEventListener('storage', render);
+  window.addEventListener('pageshow', (e) => { if (e.persisted) render(); });
+  let before: HTMLDetailsElement[] = [];
+  window.addEventListener('beforeprint', () => { before = all<HTMLDetailsElement>('.rm details:not([open])'); before.forEach((d) => { d.open = true; }); });
+  window.addEventListener('afterprint', () => { before.forEach((d) => { d.open = false; }); });
+</script>
+
+<style is:global>
+  .rm h2, .rm h3, .rm h4, .rm p { margin: 0; }
+  .rm .rm-facts { margin-top: 12px; font-size: 13.5px; color: var(--muted); }
+  .rm-now {
+    display: grid; grid-template-columns: 1.6fr 1fr; gap: 28px; align-items: center;
+    margin: 32px 0 20px; padding: 24px 26px; border: 1px solid var(--rule-strong); border-radius: 12px; background: var(--bg-raised);
+  }
+  .rm-now-title { margin: 6px 0 4px !important; font-family: var(--font-read); font-size: 1.5rem; font-weight: 600; line-height: 1.25; letter-spacing: -0.015em; }
+  .rm-now-title a { color: var(--ink); text-decoration-color: var(--rule-strong); text-underline-offset: 4px; }
+  .rm-now-title a:hover { text-decoration-color: var(--ink); }
+  .rm-now-sub, .rm-pct { font-size: 13.5px; color: var(--muted); }
+  .rm-pct b { font-size: 1.35rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .rm-bar { height: 6px; margin: 8px 0; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+  .rm-bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.3s var(--ease); }
+
+  .rm-reviews { margin: 0 0 20px; padding: 20px 26px; border-radius: 12px; background: var(--accent-soft); }
+  .rm-reviews h2 { font-size: 1.05rem; color: var(--ink); }
+  .rm-reviews > p { font-size: 14px; color: var(--text); }
+  .rm-reviews ul { list-style: none; margin: 8px 0 0; padding: 0; }
+  .rm-reviews li { padding: 12px 0; border-top: 1px solid var(--rule-strong); }
+  .rm-reviews li a { font-weight: 650; color: var(--ink); }
+
+  .rm-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 28px 0 10px; }
+  .rm-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+  .rm-filters button {
+    min-height: 34px; padding: 0 13px; border-radius: 999px; border: 1px solid var(--rule); background: none;
+    font: 500 13.5px/1 var(--font-ui); color: var(--muted); cursor: pointer;
+  }
+  .rm-filters button:hover { color: var(--ink); border-color: var(--muted); }
+  .rm-filters button[aria-pressed='true'] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .rm-link { min-height: 34px; padding: 0 4px; border: 0; background: none; color: var(--muted); font: 500 13.5px/1 var(--font-ui); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  .rm-link:hover { color: var(--ink); }
+  .rm-empty { padding: 28px 0; color: var(--muted); }
+
+  .rm [hidden] { display: none !important; }
+  .rm summary { list-style: none; cursor: pointer; }
+  .rm summary::-webkit-details-marker { display: none; }
+  .rm summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+  .rm-stage { border-top: 1px solid var(--rule); scroll-margin-top: 72px; }
+  .rm-stage > summary { display: grid; grid-template-columns: 52px 1fr auto; gap: 14px; align-items: start; padding: 22px 0; }
+  .rm-num { font-family: var(--font-read); font-style: italic; font-size: 2rem; line-height: 1; color: var(--faint); }
+  .rm-stage.is-done .rm-num, .rm-stage[open] .rm-num { color: var(--accent); }
+  .rm-stage > summary h2 { font-family: var(--font-read); font-size: 1.4rem; font-weight: 600; letter-spacing: -0.015em; line-height: 1.25; color: var(--ink); }
+  .rm-stage > summary:hover h2 { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+  .rm-focus { display: block; margin-top: 3px; font-size: 14.5px; color: var(--muted); }
+  .rm-stage-meta { display: flex; flex-direction: column; align-items: flex-end; font-size: 13px; line-height: 1.6; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .rm-topics { list-style: none; margin: 0 0 20px 66px; padding: 0; }
+  .rm-topics > li { border-top: 1px solid var(--rule); }
+  .rm-topic { scroll-margin-top: 72px; }
+  .rm-topic > summary { display: flex; align-items: center; gap: 11px; min-height: 48px; padding: 8px 0; }
+  .rm-topic h3 { font-size: 15.5px; font-weight: 600; color: var(--ink); }
+  .rm-topic > summary:hover h3 { text-decoration: underline; text-underline-offset: 3px; }
+  .rm-topic-meta { margin-left: auto; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rm-dot { flex: none; width: 15px; height: 15px; border-radius: 50%; border: 1.6px solid var(--faint); display: grid; place-items: center; }
+  [data-state='learning'] .rm-dot { border-color: var(--accent); background: linear-gradient(90deg, var(--accent) 50%, transparent 50%); }
+  [data-state='learned'] .rm-dot { border-color: var(--accent); background: var(--accent); }
+  [data-state='learned'] .rm-dot::after { content: ''; width: 3px; height: 6px; margin-top: -2px; border: solid var(--bg); border-width: 0 1.7px 1.7px 0; transform: rotate(45deg); }
+  .rm-new { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: 11px; font-weight: 600; }
+
+  .rm-body { padding: 4px 0 26px 26px; }
+  .rm-why { font-family: var(--font-read); font-size: 1.05rem; line-height: 1.6; color: var(--text); max-width: 38em; }
+  .rm-covers { margin-top: 8px !important; font-size: 13.5px; line-height: 1.6; color: var(--muted); }
+  .rm-covers b { font-weight: 600; }
+  .rm-body h4 { margin: 18px 0 4px; font-size: 13.5px; font-weight: 650; color: var(--ink); }
+  .rm-ch { margin: 0; padding-left: 20px; font-size: 14.5px; line-height: 1.85; color: var(--muted); }
+  .rm-ch a { color: var(--ink); text-decoration-color: var(--rule-strong); text-underline-offset: 3px; }
+  .rm-ch a:hover { color: var(--subj); }
+  .rm-ch .is-read a { color: var(--muted); }
+  .rm-ch .rm-new { margin-left: 8px; }
+  .rm-read-mark { margin-left: 8px; font-size: 12px; color: var(--muted); }
+  .rm-do { margin: 16px 0 0; }
+  .rm-do > div { display: grid; grid-template-columns: 66px 1fr; gap: 10px; padding: 9px 0; border-top: 1px solid var(--rule); font-size: 14.5px; line-height: 1.55; }
+  .rm-do dt { font-weight: 650; color: var(--ink); }
+  .rm-do dd { margin: 0; color: var(--text); }
+  .rm-cycle { margin: 14px 0 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .rm-cycle legend { padding: 0; margin-bottom: 7px; font-size: 13.5px; font-weight: 650; color: var(--ink); }
+  .rm-cycle label { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 11px; border: 1px solid var(--rule); border-radius: 7px; font-size: 13.5px; color: var(--text); cursor: pointer; }
+  .rm-cycle label:hover { border-color: var(--rule-strong); }
+  .rm-cycle label:has(:checked) { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
+  .rm input[type='checkbox'] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+  .rm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+  .rm-btn { min-height: 38px; padding: 0 15px; border: 1px solid var(--rule-strong); border-radius: 7px; background: var(--bg-raised); color: var(--ink); font: 600 13.5px/1.2 var(--font-ui); cursor: pointer; }
+  .rm-btn:hover { border-color: var(--ink); }
+  .rm-btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  [data-state='learned'] .rm-btn.primary { background: var(--accent-soft); color: var(--ink); border-color: var(--accent); }
+
+  .rm-cap { margin: 0 0 30px 66px; padding: 18px 20px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); font-size: 14.5px; line-height: 1.6; color: var(--text); }
+  .rm-cap-goal { margin: 4px 0 8px !important; font-family: var(--font-read); font-size: 1.1rem; font-weight: 600; line-height: 1.4; color: var(--ink); }
+  .rm-cap ol { margin: 0 0 8px; padding-left: 20px; }
+  .rm-cap b { color: var(--ink); }
+  .rm-cap label { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; margin-top: 6px; font-weight: 600; color: var(--ink); cursor: pointer; }
+
+  .rm-backup { margin-top: 26px; padding-top: 26px; border-top: 1px solid var(--rule); font-size: 14.5px; line-height: 1.6; color: var(--text); }
+  .rm-backup h2 { margin-bottom: 6px; font-family: var(--font-read); font-size: 1.3rem; font-weight: 600; color: var(--ink); }
+  .rm-backup p { max-width: 42em; }
+  .rm-back-note, #rmBackMsg { margin-top: 8px !important; color: var(--muted); }
+  .rm-back-note.is-stale { color: var(--ink); font-weight: 600; }
+
+  .rm-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 24px 26px 26px; border: 1px solid var(--rule-strong); border-radius: 12px; background: var(--bg-raised); color: var(--text); }
+  .rm-dialog::backdrop { background: rgba(20, 18, 15, 0.45); }
+  .rm-dialog form { float: right; margin: -8px -10px 0 8px; }
+  .rm-dialog p { margin: 0 0 10px; line-height: 1.6; }
+  .rm-dialog h2 { margin: 2px 0 14px; font-family: var(--font-read); font-size: 1.4rem; font-weight: 600; color: var(--ink); }
+  .rm-step { font-size: 13.5px; color: var(--muted); }
+  .rm-q { font-size: 1.08rem; font-weight: 600; color: var(--ink); }
+  .rm-a { padding: 12px 14px; border-radius: 8px; background: var(--surface); white-space: pre-line; }
+  .rm-q:focus, .rm-a:focus { outline: none; }
+
+  @media (max-width: 640px) {
+    .rm-now { grid-template-columns: 1fr; gap: 16px; padding: 20px; }
+    .rm-stage > summary { grid-template-columns: 34px 1fr; gap: 10px; }
+    .rm-num { font-size: 1.6rem; }
+    .rm-stage-meta { grid-column: 2; flex-direction: row; gap: 12px; }
+    .rm-topics, .rm-cap { margin-left: 0; }
+    .rm-topic > summary { flex-wrap: wrap; row-gap: 0; }
+    .rm-topic h3 { flex: 1; }
+    .rm-topic-meta { flex-basis: 100%; margin-left: 26px; }
+    .rm-body { padding-left: 0; }
+  }
+  @media print {
+    .rm-tools, .rm-now, .rm-reviews, .rm-backup, .rm .rm-actions, .masthead { display: none !important; }
+    .rm-topic, .rm-cap { break-inside: avoid; }
+  }
+  @media (prefers-reduced-motion: reduce) { .rm-bar span { transition: none; } }
+</style>

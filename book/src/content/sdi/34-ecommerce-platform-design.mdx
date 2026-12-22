@@ -1,0 +1,160 @@
+---
+title: "E-commerce platform"
+part: E-commerce
+order: 34
+level: advanced
+summary: Designing an online shop from product page to delivery. Read-heavy catalogue, carts, stock reservation without overselling, checkout as a saga, flash sales, and knowing which data must be exact.
+---
+
+**Design an e-commerce platform**: customers browse, add to a cart, pay, and receive goods. The central insight is that it is **two systems in one**. Browsing is huge, read-heavy, and may be slightly out of date. Checkout is small, write-heavy, and must be exactly right.
+
+<Analogy>
+  A supermarket has thousands of people walking the aisles and a few at the tills. If a shelf label is a minute out of date, nobody minds much. If the till charges twice, everyone does. You would not design the aisles and the tills in the same way.
+</Analogy>
+
+## Clarifying questions
+
+- **One seller or a marketplace?** One seller, with several warehouses.
+- **Scale?** 10M daily visitors, 1M orders a day, sales events at 20 times the normal load.
+- **May we oversell?** No. At worst we may tell a customer that an item has just sold out.
+- **Which countries?** One region at first, with several currencies later.
+
+## Requirements
+
+<Requirements
+  functional={[
+    '**Browse and search** products, with price and availability',
+    '**Cart** for guests and signed-in customers',
+    '**Checkout**: reserve stock, pay, confirm',
+    '**Order tracking**, cancellation and refunds',
+  ]}
+  nonFunctional={[
+    'Product pages under **200 ms** at p99',
+    '**No overselling and no double charging**',
+    'Checkout available even if search or recommendations are down',
+    'Handle **flash sales** on a few products',
+  ]}
+  outOfScope={[
+    'Recommendation models',
+    'Warehouse robotics and delivery route planning',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Traffic" rows={[
+  ['Page views', '10M visitors × 20 pages', '200M/day ≈ **2,300/s**, peak ~50,000/s'],
+  ['Orders', '1M ÷ 86,400', '≈ **12/s**, peak ~250/s'],
+  ['Read to write', '200M views to 1M orders', '**200 to 1**'],
+  ['Order data', '1M × ~5 KB', '≈ **5 GB/day**, under 2 TB/year'],
+]} note="250 orders a second fits on one well-tuned relational database. The scale problem is on the read side, so cache that side and keep the write side simple." />
+
+## High-level design
+
+<Diagram
+  caption="A cached read path for browsing, and a small transactional core for buying."
+  chart={`flowchart LR
+    U["Customer"] --> CDN["CDN"]
+    CDN --> B["Storefront API"]
+    B --> CA[("Cache")]
+    B --> S[("Search index")]
+    U --> CO["Checkout service"]
+    CO --> INV["Inventory"]
+    CO --> PAY["Payments"]
+    CO --> ORD[("Orders DB")]
+    ORD --> EV["Event stream"]
+    EV --> S
+    EV --> F["Fulfilment"]
+    EV --> N["Notifications"]`}
+  steps={[
+    { nodes: ["U", "CDN", "B"], text: "**Browsing**: images and most page content come from the CDN." },
+    { nodes: ["CA", "S"], text: "Product data comes from a cache and a search index. Both are **copies** and may be seconds old." },
+    { nodes: ["CO", "INV", "PAY", "ORD"], text: "**Buying** goes to the source of truth: reserve, pay, record the order." },
+    { nodes: ["EV", "F", "N"], text: "Everything after the order reacts to **events**, so a slow email service cannot block a sale." },
+  ]}
+/>
+
+## Data: exact or approximate?
+
+| Data | Needed accuracy | Where |
+|---|---|---|
+| Product text, images | Minutes old is fine | CDN, cache |
+| Price on a list page | Seconds old is fine | Cache |
+| Price at checkout | **Exact** | Database, then copied into the order |
+| "Only 3 left" | Approximate | Cache |
+| Stock at checkout | **Exact** | Database |
+
+Copy the price, name and tax into the order line. A later change to the product must never change an old order.
+
+## Deep dive: stock without overselling
+
+Two customers want the last item. Reading the stock and then writing it in two steps lets both succeed. Make the check and the change **one statement**:
+
+```sql
+UPDATE stock
+SET available = available - 1, reserved = reserved + 1
+WHERE product_id = 42 AND warehouse_id = 7 AND available >= 1;
+```
+
+If one row changed, you have the item. If none did, it is sold out. The row lock makes the second customer wait and then see the new value.
+
+A **reservation** has an expiry time, for example ten minutes. A background job returns expired ones to stock. Reserve at the start of **checkout**, not when an item enters the cart, or abandoned carts will empty your shop.
+
+## Deep dive: checkout as a saga
+
+Stock, payment and order may live in different services, so there is no single transaction. Use a [saga](/sd/distributed-transactions/):
+
+1. Create the order as `PENDING`, with an **idempotency key** from the client.
+2. Reserve stock. If that fails, cancel the order.
+3. Authorise the payment. If that fails, release the stock.
+4. Mark the order `CONFIRMED` and publish an event through an outbox.
+5. Capture the payment when the goods ship.
+
+If the payment call **times out**, you do not know what happened. Do not simply retry with a new key and do not cancel. Ask the provider for the status, or retry with the *same* key. A regular job compares orders with the provider's records and repairs differences. See [Payment system](/sdi/payment-system-design/).
+
+## Deep dive: flash sales
+
+Fifty thousand people want 500 units of one product, so a single stock row becomes the hot spot.
+
+- **A waiting room** in front of checkout admits people at a rate the system can handle, as in [Ticketmaster](/sdi/ticketmaster-design/).
+- **Split the stock** of that product over several rows, for example ten rows of 50, and pick one at random. When it is empty, try another.
+- **Reject early:** once it is sold out, answer from the cache and leave the database alone.
+
+## Failures
+
+| Failure | What the customer sees |
+|---|---|
+| Search down | Categories and direct links still work |
+| Recommendations down | The section is hidden |
+| Cache down | Slower pages, with load shedding to protect the database |
+| Payment provider down | The order is kept, with "try again" or a second provider |
+| Notification service down | A late email; the order is safe |
+
+## One application or many services?
+
+At 250 orders a second, begin with a **modular monolith** and separate the catalogue read path early, since it scales differently. Split more when teams, and not traffic, demand it.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design an e-commerce platform like Amazon.">
+
+I would split it into two paths. Browsing is about 200 times larger than buying and tolerates slightly old data, so it is served from a CDN, a cache and a search index, updated by events. Checkout is small but must be exact, so it uses a relational database as the source of truth. To avoid overselling, I reserve stock with one conditional update and an expiry time. Checkout is a saga: create a pending order with an idempotency key, reserve stock, authorise payment, confirm, with a compensation for each step. If the payment times out, I check its status and do not guess. Email and fulfilment react to events, so they cannot block a sale. For flash sales I add a waiting room and split the hot stock row.
+
+<Fragment slot="deeper">
+
+- **When do you reserve stock?** At the start of checkout, with an expiry, not when an item is added to the cart.
+- **Why copy the price into the order?** An order is a historical fact, and products change.
+- **How do guest carts work?** Keyed by a cookie, and merged into the customer’s cart at sign-in.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Stock reservation", "Temporarily holding an item for a customer during checkout, with an expiry time."],
+  ["Overselling", "Accepting more orders for a product than there is stock."],
+  ["Authorise and capture", "Holding money on a card first and taking it later, for example at shipping."],
+  ["Reconciliation", "Comparing your records with a provider’s and repairing differences."],
+  ["Virtual waiting room", "A queue that admits users at the rate a system can handle."],
+]} />

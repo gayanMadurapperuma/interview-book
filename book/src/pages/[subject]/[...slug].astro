@@ -20,6 +20,7 @@ import Estimate from '../../components/Estimate.astro';
 import QuestionBank from '../../components/QuestionBank.astro';
 import SqlExample from '../../components/SqlExample.astro';
 import SqlProblem from '../../components/SqlProblem.astro';
+import RoadmapStrip from '../../components/RoadmapStrip.astro';
 
 const mdxComponents = { Diagram, Callout, Analogy, InterviewAnswer, KeyTerms, Output, DemoLink, Scenario, Requirements, Estimate, QuestionBank, SqlExample, SqlProblem, a: Link };
 
@@ -78,6 +79,8 @@ const updated = reviewed ?? lastChanged(entry.id);
           <Content components={mdxComponents} />
         </div>
       </article>
+
+      <RoadmapStrip link={`/${subject}/${slugOf(entry)}/`} />
 
       <nav class="pager" aria-label="Chapter navigation" data-pagefind-ignore>
         {prev && (

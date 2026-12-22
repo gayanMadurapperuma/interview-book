@@ -1,0 +1,139 @@
+---
+title: Mentoring, and leading a team through AI adoption
+part: People
+order: 8
+level: core
+summary: How to help engineers grow, share knowledge so that it stays, and introduce AI tools so the team becomes better and not only faster, without losing the way junior engineers learn.
+---
+
+The work of one very good engineer has a limit. The work of ten engineers who became better because of you does not. **Mentoring** means helping someone develop their own judgement. As AI takes over more routine work, this becomes harder and more important, because routine work is where people used to learn.
+
+<Analogy>
+  A driving instructor has their own brake pedal and rarely uses it. If they grabbed the wheel at every small mistake, the lesson would be safe and the pupil would never learn to drive. The skill is knowing which mistakes are useful and which are dangerous.
+</Analogy>
+
+## Why it matters
+
+From senior level on, "who has grown because of you?" becomes a real question in reviews and interviews. And most teams are now deciding how to work with AI. Someone has to lead that thoughtfully, and it is a good opportunity for you.
+
+## Mentoring, coaching, sponsoring
+
+| | You | Use it when |
+|---|---|---|
+| **Teaching** | Explain how | They lack knowledge |
+| **Mentoring** | Share experience | They face something you have faced |
+| **Coaching** | Ask questions | They have the knowledge but not the confidence |
+| **Sponsoring** | Use your influence for them | They are ready, and nobody knows it |
+
+Sponsoring is the one people forget, and it often has the largest effect: suggesting someone for a project, or naming them in a room they are not in.
+
+## Help without taking over
+
+When someone is stuck, the quickest way is to give the answer. Tomorrow they will be stuck again. Try a ladder, and stop at the first step that works:
+
+1. "What have you tried, and what did you expect?"
+2. "Where would you look next?"
+3. "Have a look at the connection pool numbers."
+4. "Let's do it together. You drive."
+5. "Here is the answer, and here is how I found it."
+
+Give work that is slightly too hard, with a safety net: a clear goal, a check after one day, and permission to ask. Say what kind of mistake is acceptable.
+
+### Useful feedback
+
+Be specific, close in time, and describe the effect: "In the review you asked what happens if the message arrives twice. That saved us from charging customers twice" teaches more than "good job". Give criticism privately, about the work and not the person, and agree on one thing to change, not five.
+
+## Make knowledge stay
+
+Knowledge in one person's head is a risk. Ways to spread it, roughly from strongest to weakest:
+
+- **Working in pairs** on real tasks
+- **Rotating** on-call and ownership
+- **Reviews** that explain the reason, not only the correction
+- **Short talks** on one topic, recorded
+- **Written guides**, kept near the code and tested by a newcomer
+
+Explaining is also the best way to learn. That is why "explain" is the last step of every topic in the [Roadmap](/roadmap/).
+
+## Leading AI adoption
+
+Buying licences is not adoption. The difference comes from how the team works around the tools.
+
+<Diagram
+  caption="Introduce AI like any other important change: small, measured and reversible."
+  chart={`flowchart LR
+    A["Agree the rules<br/>data, review, ownership"] --> P["Pilot<br/>volunteers, real work"]
+    P --> M["Measure<br/>quality and speed"]
+    M --> S["Share<br/>what works, what fails"]
+    S --> F["Fix the base<br/>tests, docs, pipeline"]
+    F --> P`}
+  steps={[
+    { nodes: ["A"], text: "Agree on **clear rules** first: which data may be used, and that a person owns every change." },
+    { nodes: ["P"], text: "Start with volunteers on **real work**, not demonstrations." },
+    { nodes: ["M"], text: "Measure results such as lead time, failures and rework, not lines of code." },
+    { nodes: ["S"], text: "Share examples openly, **including the failures**." },
+    { nodes: ["F"], text: "Improve tests, documentation and pipelines. They help people and agents alike." },
+  ]}
+/>
+
+### A simple team agreement
+
+- **You own what you merge.** "The AI wrote it" is not an explanation.
+- **If you cannot explain it, do not merge it.**
+- **Keep changes small.** Generated code still needs a person to review it, and large changes are reviewed badly.
+- **No secrets or customer data** in tools that are not approved for them.
+- **Stricter rules** for payments, security, permissions and migrations.
+
+### What to measure
+
+Do not measure how much code is generated or how often the tool is used. Look at the time from idea to production, change failure rate, time spent on review and rework, and how people feel about the work. If output rises and failures rise with it, you have moved the work to the on-call engineer. [DORA's research](https://dora.dev/dora-report-2025/) found the same pattern: AI amplifies what is already there, good or bad.
+
+### Listen to the worries
+
+Some people fear for their job, some for the craft, and some have simply seen poor results. Take each seriously. Nobody should be mocked for caution, or for enthusiasm. Ask the sceptics to help write the review rules; they often see the risks most clearly.
+
+## How juniors learn now
+
+If an agent does every small task, a junior engineer never builds the judgement needed to check the agent. Protect the learning on purpose:
+
+- **Predict first.** Before asking the tool, write down what you expect. Then compare.
+- **Explain it back.** In reviews, ask the author to describe why the code works.
+- **Debug by hand** from time to time, especially in unfamiliar parts.
+- **Use AI as a tutor:** "Ask me questions until I find the bug" and not "fix it".
+- **Give juniors complete problems**, including talking to users and watching the result in production, not only pieces of code.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Solving everything yourself because it is quicker today.
+- Mentoring only people who resemble you.
+- Counting accepted AI suggestions as success.
+- Allowing every tool and leaving each person to guess the rules.
+- Removing junior tasks without replacing the learning they gave.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you introduce AI coding tools to your team?">
+
+I would treat it as a change in how we work, not as a tool purchase. First we agree on a few rules: which data may be used, that a person owns and can explain every merged change, and that sensitive areas get stricter review. Then volunteers try it on real work for some weeks. We measure lead time, change failure rate and rework, not the amount of code. We share successes and failures openly, and invest in tests, documentation and small changes, because these decide whether the speed is safe. I would also protect how junior engineers learn, for example by asking them to predict and explain, not only to accept. If failures rise, we slow down and fix the base.
+
+<Fragment slot="deeper">
+
+- **How do you mentor someone who is stuck?** Ask before telling, and give the smallest hint that gets them moving.
+- **What is the difference between mentoring and sponsoring?** A mentor gives advice. A sponsor uses their influence to create opportunities.
+- **How do you handle a sceptical colleague?** Take the concern seriously, and invite them to help define the safeguards.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Mentoring", "Helping someone grow by sharing experience and supporting their own judgement."],
+  ["Coaching", "Helping someone find their own answer through questions."],
+  ["Sponsoring", "Using your influence to create opportunities for someone else."],
+  ["Bus factor", "The number of people who could leave before a team loses critical knowledge."],
+  ["Stretch assignment", "A task slightly beyond someone’s current ability, given with support."],
+  ["Change failure rate", "The share of deployments that cause a problem in production."],
+]} />
