@@ -1,0 +1,206 @@
+---
+title: Encapsulation and abstraction
+part: Object-oriented programming
+order: 6
+level: foundation
+summary: Two of the four pillars of OOP, and the two people mix up most. Encapsulation protects an object's state; abstraction hides complexity behind a simple surface.
+---
+
+OOP is often described by **four pillars**: encapsulation, abstraction, inheritance and polymorphism. This chapter covers the first two. **Encapsulation** means keeping an object's data together with the methods that use it, and stopping outside code from changing that data directly. **Abstraction** means offering a simple way to use something and hiding the complicated part.
+
+<Analogy>
+  Think of a cash machine. **Abstraction** is the screen: "withdraw 50", with no mention of networks or ledgers. **Encapsulation** is the locked steel box: you cannot reach in and take the notes, so the only way to get money is through the checks. One makes it easy to use; the other makes it safe.
+</Analogy>
+
+## Why it matters
+
+"Explain the four pillars of OOP" is probably the most repeated OOP question. The follow-up is nearly always "so what is the difference between encapsulation and abstraction?" Many candidates give the same definition twice.
+
+## The four pillars at a glance
+
+| Pillar | In one line | Covered in |
+|---|---|---|
+| **Encapsulation** | Protect the data; change it only through methods | this chapter |
+| **Abstraction** | Show what it does, hide how | this chapter |
+| **Inheritance** | Build a class from an existing class | [next chapter](/fnd/inheritance-and-polymorphism/) |
+| **Polymorphism** | Same call, different behaviour by object | [next chapter](/fnd/inheritance-and-polymorphism/) |
+
+## The problem encapsulation solves
+
+Here every field is public:
+
+```ts
+class OpenAccount {
+  balance = 100;
+}
+
+const account = new OpenAccount();
+account.balance = -5000; // nothing stops this
+console.log(account.balance); // -5000
+```
+
+A rule like "the balance may not go below zero" now has to be remembered by every piece of code that touches the account. Sooner or later one of them forgets.
+
+## Protecting the state
+
+Make the data private, and allow changes only through methods that check the rules:
+
+```ts
+class BankAccount {
+  #balance = 0;                       // private
+
+  get balance() {                     // outside code may read it…
+    return this.#balance;
+  }
+
+  deposit(amount: number) {           // …but change it only through methods
+    if (amount <= 0) throw new Error('Amount must be positive');
+    this.#balance += amount;
+  }
+
+  withdraw(amount: number) {
+    if (amount <= 0) throw new Error('Amount must be positive');
+    if (amount > this.#balance) throw new Error('Insufficient funds');
+    this.#balance -= amount;
+  }
+}
+
+const account = new BankAccount();
+account.deposit(100);
+account.withdraw(30);
+console.log(account.balance); // 70
+
+try {
+  account.withdraw(500);
+} catch (error) {
+  console.log((error as Error).message); // Insufficient funds
+}
+```
+
+A rule that must always be true for an object is called an **invariant**. Here it is "the balance is never negative". Encapsulation lets one class guarantee it, and if it is ever broken, you know which file to open.
+
+<Diagram
+  caption="All changes pass through methods that check the rules, so the private state is always valid."
+  chart={`flowchart LR
+    U["Outside code"] -->|"withdraw(500)"| M{"Method<br/>checks the rules"}
+    M -->|allowed| S["#balance<br/>private state"]
+    M -->|not allowed| E["throws an error<br/>state unchanged"]`}
+  steps={[
+    { nodes: ["U"], text: "Outside code cannot touch `#balance`. It can only call a method." },
+    { nodes: ["M"], text: "The method checks the **invariant**: is there enough money?" },
+    { nodes: ["S"], text: "If the rule holds, the method updates the private state." },
+    { nodes: ["E"], text: "If not, it throws, and the state stays valid." },
+  ]}
+/>
+
+## Access modifiers
+
+Languages mark who may use a member with **access modifiers**:
+
+| Modifier | Who can use it |
+|---|---|
+| `public` | Everyone (the default in TypeScript) |
+| `protected` | The class and its subclasses |
+| `private` | Only the class itself |
+| `#name` | Only the class itself, also enforced while the program runs |
+
+TypeScript's `private` is checked by the compiler and disappears afterwards, while `#name` is a real JavaScript feature that holds at runtime. More in [Classes and access modifiers](/ts/classes-and-modifiers/).
+
+## Getters and setters are not encapsulation
+
+A private field with a public `setBalance()` that accepts anything is a public field with extra typing. Offer methods that mean something in the problem: `withdraw`, `cancel`, `publish`, not `setStatus`.
+
+Watch for references that escape as well:
+
+```ts
+class Team {
+  #members: string[] = [];
+
+  add(name: string) {
+    this.#members.push(name);
+  }
+
+  get members(): readonly string[] {
+    return [...this.#members]; // return a copy, not the real array
+  }
+}
+
+const team = new Team();
+team.add('Ada');
+console.log(team.members.length); // 1
+```
+
+Returning `this.#members` directly would hand over the real list, and callers could change it behind the object's back.
+
+## Abstraction in a class
+
+Encapsulation keeps state safe. Abstraction decides what the user has to think about at all.
+
+```ts
+class ReportMailer {
+  // the whole public surface: one method
+  send(report: string, to: string) {
+    const html = this.#render(report);
+    return this.#deliver(html, to);
+  }
+
+  #render(report: string) {
+    return `<p>${report}</p>`;
+  }
+
+  #deliver(html: string, to: string) {
+    return `sent ${html} to ${to}`;
+  }
+}
+
+console.log(new ReportMailer().send('Q1', 'ada@example.com')); // sent <p>Q1</p> to ada@example.com
+```
+
+The caller knows one word, `send`. Rendering and delivery can change completely.
+
+## So what is the difference?
+
+| | Encapsulation | Abstraction |
+|---|---|---|
+| Question it answers | Who may touch this data? | What does the user need to know? |
+| Goal | Protect state and its rules | Reduce complexity |
+| Tools | Private fields, methods that check rules | Interfaces, abstract classes, small public APIs |
+| Without it | Invalid state from anywhere | Every caller must understand the details |
+
+They work together: hiding data often gives a simpler surface too. But you can have one without the other. An object with perfectly private fields and forty confusing methods is encapsulated, and still a poor abstraction.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Giving the same definition for both. Say "protect" for one and "simplify" for the other.
+- Generating a getter and setter for every field.
+- Returning internal arrays or objects by reference.
+- Believing TypeScript's `private` is a security boundary. It organises code; it does not keep secrets.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is the difference between encapsulation and abstraction?">
+
+Encapsulation is about protection: an object keeps its state private and only changes it through methods that enforce its rules. A BankAccount with a private balance and a withdraw method can guarantee that it never goes negative. Abstraction is about simplicity: it exposes what something does and hides how. A mailer with a single send method is an abstraction over templates, SMTP and retries. They support each other, but answer different questions: encapsulation asks who may touch the data, abstraction asks what the user needs to know.
+
+<Fragment slot="deeper">
+
+- **What are the four pillars of OOP?** Encapsulation, abstraction, inheritance and polymorphism.
+- **What is an invariant?** A rule that must always be true for an object, such as a balance that is never negative.
+- **Are getters and setters encapsulation?** Not by themselves. A setter that accepts anything protects nothing.
+- **How do `private` and `#` differ in TypeScript?** `private` is checked only at compile time; `#` is enforced at runtime.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Four pillars of OOP", "Encapsulation, abstraction, inheritance and polymorphism."],
+  ["Encapsulation", "Keeping state private and allowing changes only through methods that enforce the rules."],
+  ["Invariant", "A rule about an object's state that must always be true."],
+  ["Access modifier", "A marker such as `public`, `protected` or `private` that says who may use a member."],
+  ["Getter", "A method used like a property to read a value from an object."],
+  ["Information hiding", "Keeping details that may change out of the public surface."],
+]} />

@@ -1,0 +1,190 @@
+---
+title: First-class functions, closures, map, filter and reduce
+part: Functional programming
+order: 10
+level: foundation
+summary: When functions are values, you can pass behaviour around like data. That one idea gives you callbacks, closures and the three list operations you will use every day.
+---
+
+In JavaScript and TypeScript a function is a **value**, like a number or a string. You can store it in a variable, put it in an object, pass it to another function, or return it. A language with this property has **first-class functions**, and nearly everything in functional programming builds on it.
+
+<Analogy>
+  Hiring a painter, you do not hand over only paint (data); you also hand over instructions: "this wall in stripes". The painter knows how to cover a wall. *You* supply the part that varies. Passing a function to `map` works the same way: `map` knows how to walk through a list, and you supply what to do with each item.
+</Analogy>
+
+## Why it matters
+
+Callbacks, middleware, event handlers and array methods all depend on this idea. Interviewers often ask you to explain closures, or to write `map` or `reduce` yourself, to see whether you understand what happens and not only the syntax.
+
+## Functions as values
+
+```ts
+const double = (n: number) => n * 2;
+
+const alias = double;                      // stored in a variable
+const operations = { double, half: (n: number) => n / 2 }; // stored in an object
+
+console.log(alias(4));           // 8
+console.log(operations.half(4)); // 2
+```
+
+Notice the missing brackets: `double` is the function itself, and `double(4)` is the result of calling it. Mixing these up is a common beginner bug.
+
+## Higher-order functions
+
+A **higher-order function** takes a function as an argument, returns one, or both.
+
+```ts
+function repeat(times: number, action: (i: number) => void) {
+  for (let i = 0; i < times; i++) action(i);
+}
+
+const seen: number[] = [];
+repeat(3, (i) => seen.push(i * 10));
+console.log(seen); // [ 0, 10, 20 ]
+```
+
+`repeat` owns the loop, and the caller owns what happens in it. The function you pass in is a **callback**.
+
+## Map, filter and reduce
+
+These three replace most loops. Each says in one word what the loop is for.
+
+| Method | Question it answers | Result |
+|---|---|---|
+| `map` | What does each item become? | A new array of the same length |
+| `filter` | Which items do I keep? | A new array, the same length or shorter |
+| `reduce` | What single value do they add up to? | Anything: a number, an object, an array |
+
+```ts
+const products = [
+  { name: 'Book', price: 20, stock: 3 },
+  { name: 'Lamp', price: 35, stock: 0 },
+  { name: 'Pen', price: 5, stock: 10 },
+];
+
+const available = products.filter((p) => p.stock > 0);
+const names = available.map((p) => p.name);
+const stockValue = available.reduce((sum, p) => sum + p.price * p.stock, 0);
+
+console.log(names);      // [ 'Book', 'Pen' ]
+console.log(stockValue); // 110
+```
+
+<Diagram
+  caption="A pipeline: each step takes an array and hands a new value to the next."
+  chart={`flowchart LR
+    A["products<br/>Book, Lamp, Pen"] --> F["filter: in stock?<br/>Book, Pen"]
+    F --> M["map: price × stock<br/>60, 50"]
+    M --> R["reduce: add up<br/>110"]`}
+  steps={[
+    { nodes: ["A"], text: "Start with three products." },
+    { nodes: ["F"], text: "`filter` keeps the items for which the function returns true." },
+    { nodes: ["M"], text: "`map` turns each remaining item into something new: its stock value." },
+    { nodes: ["R"], text: "`reduce` combines them into one result. The original array is unchanged." },
+  ]}
+/>
+
+### How reduce works
+
+`reduce` is the one people find hard. It carries an **accumulator** through the list. Your function receives the accumulator and the current item, and returns the new accumulator.
+
+```ts
+const words = ['a', 'b', 'a'];
+
+const counts = words.reduce<Record<string, number>>((acc, word) => {
+  acc[word] = (acc[word] ?? 0) + 1;
+  return acc;                     // hand it to the next round
+}, {});                           // starting value
+
+console.log(counts); // { a: 2, b: 1 }
+```
+
+If a `reduce` takes effort to read, a `for...of` loop is a perfectly good choice.
+
+### Writing map yourself
+
+This is a popular interview exercise, and it shows there is no magic:
+
+```ts
+function myMap<T, U>(items: T[], fn: (item: T) => U): U[] {
+  const result: U[] = [];
+  for (const item of items) result.push(fn(item));
+  return result;
+}
+
+console.log(myMap([1, 2, 3], (n) => n * n)); // [ 1, 4, 9 ]
+```
+
+## Closures
+
+A function remembers the variables around the place where it was **created**, even after that outer code has finished. A function together with those remembered variables is a **closure**.
+
+```ts
+function createCounter() {
+  let count = 0;              // no one outside can reach this
+  return () => {
+    count += 1;
+    return count;
+  };
+}
+
+const next = createCounter();
+const other = createCounter();
+
+console.log(next());  // 1
+console.log(next());  // 2
+console.log(other()); // 1
+```
+
+`createCounter` has returned, but `count` lives on because the inner function still uses it. Each call to `createCounter` makes a separate `count`.
+
+Does this look familiar? Private state with a function that controls it is encapsulation, with no class involved. Closures and objects are two ways to tie data to behaviour.
+
+Closures are also handy for **configuring** a function:
+
+```ts
+const minLength = (min: number) => (text: string) => text.length >= min;
+
+const validPassword = minLength(12);
+console.log(validPassword('secret')); // false
+```
+
+The details, including the classic loop puzzle, are in [Closures](/js/closures/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Calling when you mean to pass: `button.onClick(save())` runs `save` immediately. Pass `save`.
+- Using `map` for its side effects and ignoring the result. Use `forEach` or `for...of`.
+- Forgetting to return the accumulator in `reduce`.
+- Leaving out the starting value of `reduce`: on an empty array it throws a `TypeError`.
+- Passing an `async` function to `filter`. A promise is always truthy, so every item is kept.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What are first-class and higher-order functions?">
+
+A language has first-class functions when functions are ordinary values: you can store them, pass them as arguments and return them. A higher-order function is one that makes use of that, by taking a function or returning one. For example, map takes a function and applies it to each element, and Express middleware factories return a function that handles the request. This lets me separate the general part, such as looping or retrying, from the specific part the caller supplies.
+
+<Fragment slot="deeper">
+
+- **What is a closure?** A function together with the variables from the scope where it was created, which it can still use later.
+- **When would you not use `reduce`?** When a loop is clearer, or when copying the accumulator every round makes it slow.
+- **How do `map` and `forEach` differ?** `map` returns a new array; `forEach` returns `undefined` and is only for side effects.
+
+More patterns are in [Higher-order functions](/js/higher-order-functions/).
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["First-class functions", "Functions treated as values that can be stored, passed and returned."],
+  ["Higher-order function", "A function that takes a function as an argument or returns one."],
+  ["Callback", "A function passed to other code, which calls it."],
+  ["Closure", "A function together with the variables it remembers from where it was created."],
+  ["Accumulator", "The value `reduce` carries from one item to the next."],
+]} />

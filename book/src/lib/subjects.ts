@@ -1,4 +1,4 @@
-export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi' | 'dsa' | 'lld' | 'beh' | 'cs' | 'dlv' | 'sql';
+export type SubjectKey = 'js' | 'node' | 'ts' | 'db' | 'sd' | 'api' | 'sec' | 'k8s' | 'aws' | 'scn' | 'de' | 'ai' | 'sdi' | 'dsa' | 'lld' | 'beh' | 'cs' | 'dlv' | 'sql' | 'fnd';
 
 export type ShelfKey = 'lang' | 'cs' | 'backend' | 'infra' | 'data-ai' | 'practice';
 
@@ -102,6 +102,12 @@ export const SUBJECTS: Subject[] = [
     tagline: 'Five full interview designs, one per pattern family.',
     blurb: 'What top companies ask in the system design round, grouped into pattern families, and five designs worked end to end the way you would in the interview: requirements, estimates, APIs and data, the high-level design, algorithm deep dives, failure handling, and how to adapt each pattern to related questions.',
     parts: ['Start here', 'Ticketmaster', 'Uber', 'YouTube', 'Docs & Dropbox', 'Ad-click aggregator', 'Payment system', 'Web crawler', 'Job scheduler', 'Typeahead', 'Live comments'],
+  },
+  {
+    key: 'fnd', name: 'Programming Foundations', short: 'Fnd', volume: 'XX', shelf: 'cs',
+    tagline: 'OOP, functional and the building blocks. Start here.',
+    blurb: 'The building blocks under every other volume, from zero: values, state and functions, programming paradigms, the pillars of object-oriented programming, pure functions and immutability, type systems, and when to use which style.',
+    parts: ['How programs are built', 'Object-oriented programming', 'Functional programming', 'Putting it together'],
   },
   {
     key: 'dsa', name: 'Algorithms & Data Structures', short: 'DSA', volume: 'XIV', shelf: 'cs',

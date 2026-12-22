@@ -1,0 +1,184 @@
+---
+title: Composition, currying, Option and Result
+part: Functional programming
+order: 11
+level: foundation
+summary: How to join small functions into bigger ones, prepare functions with some arguments filled in, and treat missing values and errors as ordinary data the compiler can check.
+---
+
+Small pure functions are only useful if they are easy to join together. **Composition** connects them so the output of one becomes the input of the next. **Currying** prepares a function with some of its arguments. **Option** and **Result** types make "there might be nothing" and "this might fail" part of the function's return type, so callers cannot forget them.
+
+<Analogy>
+  Think of toy bricks. Each brick is simple, and they connect because the studs always fit. Composition is clicking bricks together. Currying shapes a brick so it fits. A Result is a delivery box with a label on the outside, "contents" or "damaged", so you check it before you reach in.
+</Analogy>
+
+## Why it matters
+
+Interviewers ask "what is currying?" and may ask you to write `pipe` or `compose`. More important in daily work is the last idea: representing expected failures as values removes a whole class of forgotten error cases.
+
+## Composition
+
+You have been composing functions already; it just reads inside out:
+
+```ts
+const trim = (s: string) => s.trim();
+const lower = (s: string) => s.toLowerCase();
+const dashes = (s: string) => s.replaceAll(' ', '-');
+
+console.log(dashes(lower(trim('  Hello World ')))); // hello-world
+```
+
+A small helper lets you write the steps in the order they happen:
+
+```ts
+const pipe = <T,>(...fns: Array<(value: T) => T>) =>
+  (input: T) => fns.reduce((value, fn) => fn(value), input);
+
+const toSlug = pipe(trim, lower, dashes);
+
+console.log(toSlug('  Hello World ')); // hello-world
+```
+
+`pipe` runs left to right. Its twin, `compose`, runs right to left, like nested calls. This simple version needs every step to use the same type; libraries provide versions that allow it to change.
+
+<Diagram
+  caption="Composition: the output of each function is the input of the next, and the whole chain is itself a function."
+  chart={`flowchart LR
+    I["'  Hello World '"] --> T["trim"]
+    T --> L["lower"]
+    L --> D["dashes"]
+    D --> O["'hello-world'"]`}
+  steps={[
+    { nodes: ["I"], text: "The input goes in on the left." },
+    { nodes: ["T"], text: "`trim` returns `'Hello World'`." },
+    { nodes: ["L"], text: "`lower` returns `'hello world'`." },
+    { nodes: ["D", "O"], text: "`dashes` returns the final slug. No variable was changed on the way." },
+  ]}
+/>
+
+## Currying and partial application
+
+**Currying** turns a function that takes several arguments into a chain of functions that take one each.
+
+```ts
+const multiply = (a: number, b: number) => a * b;    // normal
+const curriedMultiply = (a: number) => (b: number) => a * b; // curried
+
+const triple = curriedMultiply(3); // b is still missing, so we get a function
+
+console.log(multiply(3, 5)); // 15
+console.log(triple(5));      // 15
+console.log([1, 2, 3].map(triple)); // [ 3, 6, 9 ]
+```
+
+**Partial application** is the broader idea: fix *some* arguments now and supply the rest later. You can do it to any function with an arrow:
+
+```ts
+const log = (level: string, service: string, message: string) =>
+  `[${level}] ${service}: ${message}`;
+
+const paymentError = (message: string) => log('ERROR', 'payments', message);
+
+console.log(paymentError('card declined')); // [ERROR] payments: card declined
+```
+
+| | Currying | Partial application |
+|---|---|---|
+| What it does | Reshapes `f(a, b, c)` into `f(a)(b)(c)` | Fills in some arguments |
+| Arguments at a time | One | Any number |
+
+Use them to create a function that fits a slot such as a `map` callback. Currying everything in TypeScript only makes the code harder to read.
+
+## Option: a value that may be missing
+
+`null` causes trouble when nobody expects it. The functional answer is to put "maybe nothing" in the type. Some languages have a dedicated type, called `Option` or `Maybe`. In TypeScript with strict checks, a union does the job:
+
+```ts
+type User = { id: number; email?: string };
+const users: User[] = [{ id: 1, email: 'ada@example.com' }, { id: 2 }];
+
+function findUser(id: number): User | undefined {
+  return users.find((user) => user.id === id);
+}
+
+console.log(findUser(1)?.email ?? 'no email'); // ada@example.com
+console.log(findUser(2)?.email ?? 'no email'); // no email
+console.log(findUser(9)?.email ?? 'no email'); // no email
+```
+
+Writing `findUser(1).email` does not compile, because the compiler knows there may be no user.
+
+## Result: a value or an error
+
+An exception does not appear in a function's type, so callers only learn about it from documentation or from production. A **Result** returns the failure as data:
+
+```ts
+type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+
+function parseAge(input: string): Result<number, string> {
+  const age = Number(input);
+  if (input.trim() === '' || !Number.isInteger(age)) {
+    return { ok: false, error: 'not a whole number' };
+  }
+  if (age < 0) return { ok: false, error: 'cannot be negative' };
+  return { ok: true, value: age };
+}
+
+function describe(input: string) {
+  const result = parseAge(input);
+  return result.ok ? `age ${result.value}` : `invalid: ${result.error}`;
+}
+
+console.log(describe('42'));  // age 42
+console.log(describe('abc')); // invalid: not a whole number
+console.log(describe('-1'));  // invalid: cannot be negative
+```
+
+You cannot read `result.value` before checking `result.ok`. The compiler makes you handle both cases.
+
+| | Exception | Result |
+|---|---|---|
+| Visible in the return type | No | Yes |
+| If you forget it | Travels up, may crash the request | Does not compile |
+| Best for | Bugs and unexpected failures | Expected outcomes: validation, not found |
+
+Use both. A lost database connection should throw. "This email is already taken" is a normal outcome and fits a Result. See [Backend patterns in TypeScript](/ts/backend-patterns/) for a fuller version.
+
+## A word about monads
+
+You may hear that `Option`, `Result` and promises are **monads** (promises only roughly). In practice it means this: a wrapper around a value, with a standard way to chain steps that each return another wrapper. `promise.then(...)` is the example you already know: each step can return a new promise, and you never get a promise inside a promise. For most interviews, that is enough.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Saying currying and partial application are the same thing.
+- Building long point-free chains nobody can debug. Name the steps.
+- Wrapping everything in a Result, including bugs that should simply throw.
+- Returning `null` for an error, so the caller cannot tell "not found" from "failed".
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is currying, and how is it different from partial application?">
+
+Currying transforms a function that takes several arguments into a chain of functions that each take one, so f(a, b, c) becomes f(a)(b)(c). Partial application means fixing some of a function's arguments and getting back a function that takes the rest. Currying changes the shape of a function; partial application uses it with some values filled in. It is useful for creating specialised functions, such as a logger with the service name already set, or a callback that fits map. In TypeScript I use it in small doses, because heavy currying is hard to read.
+
+<Fragment slot="deeper">
+
+- **What is function composition?** Joining functions so that the output of one is the input of the next.
+- **How do `pipe` and `compose` differ?** `pipe` applies functions left to right, `compose` right to left.
+- **When would you return a Result instead of throwing?** For expected failures the caller should handle, such as invalid input. Unexpected failures should throw.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Function composition", "Joining functions so the output of one becomes the input of the next."],
+  ["Pipe", "A helper that applies functions in order, from left to right."],
+  ["Currying", "Turning `f(a, b)` into `f(a)(b)`: one argument at a time."],
+  ["Partial application", "Fixing some arguments of a function now and supplying the rest later."],
+  ["Option type", "A type that makes a possibly missing value explicit. Also called Maybe."],
+  ["Result type", "A type that holds either a success value or an error, so failure is part of the return type."],
+]} />

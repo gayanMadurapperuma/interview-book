@@ -1,0 +1,175 @@
+---
+title: "Type systems: static, dynamic, strong and weak"
+part: Putting it together
+order: 12
+level: foundation
+summary: What a type is, when types are checked, how strictly they are enforced, and what makes two types compatible — the vocabulary for comparing any two languages.
+---
+
+A **type** describes a set of values and what you can do with them. Numbers can be multiplied; strings can be made upper case. A **type system** is the set of rules a language uses to stop you doing things that make no sense. Languages differ on three separate questions: **when** are types checked, **how strictly**, and **what makes two types match**?
+
+<Analogy>
+  Imagine a theatre. **Static** typing checks tickets at the door, before the show starts. **Dynamic** typing checks when you try to sit down. **Strong** and **weak** describe the usher: a strict one refuses the wrong ticket; a relaxed one says "close enough" and finds you a seat, perhaps the wrong one.
+</Analogy>
+
+## Why it matters
+
+"Is JavaScript strongly typed?" and "what does TypeScript add?" are common questions. People often mix up static with strong. Once you separate the questions, you can describe any language clearly.
+
+## Question 1: when are types checked?
+
+- **Static typing**: before the program runs, usually by a compiler. Java, Go, Rust, TypeScript.
+- **Dynamic typing**: while the program runs, when an operation happens. JavaScript, Python, Ruby.
+
+```js
+// JavaScript: nothing complains until this line actually runs
+function shout(text) {
+  return text.toUpperCase();
+}
+shout(42); // TypeError: text.toUpperCase is not a function
+```
+
+```ts
+// TypeScript: the mistake is found in the editor
+function shout(text: string) {
+  return text.toUpperCase();
+}
+shout(42); // ✗ compile error: number is not assignable to string
+console.log(shout('hi')); // HI
+```
+
+| | Static | Dynamic |
+|---|---|---|
+| Mistakes found | Early, on every path | Only on paths that run |
+| Refactoring | The compiler lists what broke | You rely on tests |
+| Getting started | A little more to write | Quick |
+| Typical use | Large, long-lived systems | Scripts, prototypes, small services |
+
+Static typing does not mean writing types everywhere. With **type inference**, the compiler works most of them out: in `const n = 5`, it knows `n` is a number.
+
+## Question 2: how strictly are they enforced?
+
+- **Strong typing**: mixing unrelated types is an error. Python refuses `'5' + 3`.
+- **Weak typing**: the language converts values for you. JavaScript gives an answer:
+
+```js
+console.log('5' + 3);  // 53   (number became a string)
+console.log('5' - 3);  // 2    (string became a number)
+console.log([] + {});  // [object Object]
+```
+
+Automatic conversion is called **coercion**, and has its own chapter: [Coercion and equality](/js/coercion-and-equality/).
+
+Strong and weak are not precise terms, and people draw the line in different places. In an interview, describe the behaviour ("JavaScript coerces between types") and do not rely on the label alone.
+
+## Two questions, two axes
+
+<Diagram
+  caption="When types are checked and how strictly are separate questions, so all four combinations exist."
+  chart={`flowchart TB
+    T["Type system"] --> S["Static<br/>checked before running"]
+    T --> D["Dynamic<br/>checked while running"]
+    S --> SS["Stronger<br/>Java, Rust"]
+    S --> SW["Weaker<br/>C"]
+    D --> DS["Stronger<br/>Python, Ruby"]
+    D --> DW["Weaker<br/>JavaScript, PHP"]`}
+/>
+
+Python is the example to remember: it is **dynamic and strong**. Types are checked at runtime, but they are checked firmly.
+
+## Question 3: when do two types match?
+
+- **Nominal typing** goes by **name**. In Java, a class matches an interface only if it says `implements`.
+- **Structural typing** goes by **shape**. In TypeScript, having the right members is enough.
+- **Duck typing** is the runtime version, found in dynamic languages: "if it walks like a duck and quacks like a duck, treat it as a duck".
+
+```ts
+interface Named { name: string }
+
+const greet = (thing: Named) => `Hello, ${thing.name}`;
+
+class Dog { constructor(public name: string) {} } // never mentions Named
+
+console.log(greet(new Dog('Rex'))); // Hello, Rex
+```
+
+Structural typing is flexible, but it can let through values that have the same shape and a different meaning:
+
+```ts
+type UserId = string;
+type OrderId = string;
+
+const loadUser = (id: UserId) => `user ${id}`;
+const orderId: OrderId = 'o-77';
+
+console.log(loadUser(orderId)); // user o-77
+```
+
+That compiles, and it is a bug. **Branded types** solve it; see [Variance and branded types](/ts/variance-branded-types/).
+
+## What TypeScript does, and does not do
+
+TypeScript adds static, structural types to JavaScript, then **erases** them. At runtime only JavaScript is left, and nothing checks the types of data coming in from outside:
+
+```ts
+type User = { name: string };
+
+const user = JSON.parse('{"nome":"Ada"}') as User; // a promise, not a check
+console.log(user.name); // undefined
+```
+
+So validate data where it enters the program, such as request bodies, files and API responses. [What TypeScript is](/ts/why-typescript/) explains this gap in detail.
+
+A type system that never lets a type error through is called **sound**. TypeScript deliberately is not, because it chooses to be practical with existing JavaScript.
+
+## Generics in one minute
+
+Some code works for any type, but should still remember which one. A **generic** is a type with a parameter:
+
+```ts
+function first<T>(items: T[]): T | undefined {
+  return items[0];
+}
+
+console.log(first([10, 20])?.toFixed(1)); // 10.0
+console.log(first(['a', 'b'])?.toUpperCase()); // A
+```
+
+Pass numbers and you get a number back; pass strings and you get a string. Continue with [Generics](/ts/generics/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Using "strongly typed" to mean "statically typed".
+- Saying dynamic languages have no types. The values have types; the variables do not.
+- Believing `as User` checks or converts anything at runtime.
+- Using `any` to silence an error, which switches off checking for everything it touches.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is the difference between static and strong typing?">
+
+They answer different questions. Static versus dynamic is about when types are checked: before the program runs, or while it runs. Strong versus weak is about how strictly they are enforced: whether the language rejects mixing types or converts them silently. Python is dynamic but strong: types are checked at runtime, and adding a string to a number is an error. JavaScript is dynamic and weak, because it coerces values. TypeScript adds static, structural checking on top of JavaScript, but the types are erased at compile time, so external data still has to be validated at runtime.
+
+<Fragment slot="deeper">
+
+- **What is structural typing?** Types match when their shapes match, whatever their names.
+- **What is type inference?** The compiler working out types you did not write.
+- **Do static types replace tests?** No. They remove a class of mistakes, but do not check that the logic is right.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Type system", "The rules a language uses to prevent operations that make no sense for a value."],
+  ["Static typing", "Checking types before the program runs."],
+  ["Dynamic typing", "Checking types while the program runs."],
+  ["Strong typing", "Refusing to mix unrelated types without an explicit conversion."],
+  ["Weak typing", "Converting between types automatically when they do not match."],
+  ["Nominal typing", "Types match by declared name, as in Java."],
+  ["Structural typing", "Types match by shape, as in TypeScript."],
+  ["Type inference", "The compiler working out a type that was not written down."],
+]} />
