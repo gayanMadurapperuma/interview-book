@@ -1,0 +1,162 @@
+---
+title: LSM trees and compaction
+part: Storage internals
+order: 20
+level: advanced
+summary: The storage design behind Cassandra, RocksDB and many modern databases. Why it writes so fast, what reads pay for it, how compaction cleans up, and how to choose between an LSM tree and a B-tree.
+---
+
+A B-tree changes data where it lives. A **log-structured merge tree (LSM tree)** never does. It collects writes in memory, writes them out as sorted files that are never modified, and merges those files in the background. Writes become very cheap, and the work moves to reads and to a background job called **compaction**.
+
+<Analogy>
+  A B-tree is a tidy filing cabinet: every new paper goes straight into its proper folder, which means a walk each time. An LSM tree is a desk tray. You drop papers in, sort the tray when it is full, and put it on the shelf as one sorted pile. Writing is quick. To find something you may check several piles, so now and then you merge them.
+</Analogy>
+
+## Why it matters
+
+"Would you use Postgres or Cassandra here?" is partly a question about these two structures. If you run any LSM-based store, compaction will also be behind some of your stranger incidents: sudden disk use, slow reads after many deletes, latency that rises hours after a data load.
+
+## How a write works
+
+<Diagram
+  caption="Writes go to a log and to memory. Sorted files are written once, and merged in the background."
+  chart={`flowchart LR
+    W["Write"] --> L["Log on disk<br/>for crash recovery"]
+    W --> M["Memtable<br/>sorted, in memory"]
+    M --> S1["SSTable<br/>level 0"]
+    S1 --> C["Compaction<br/>merge and clean"]
+    C --> S2["Larger SSTables<br/>level 1, 2, …"]`}
+  steps={[
+    { nodes: ["W", "L", "M"], text: "A write is appended to a log and added to the **memtable**, a sorted structure in memory. It is now complete." },
+    { nodes: ["S1"], text: "When the memtable is full, it is written out as one **SSTable**: a sorted file that never changes again." },
+    { nodes: ["C"], text: "Many files slowly build up. **Compaction** reads several and merges them, as in merge sort." },
+    { nodes: ["S2"], text: "Only the newest version of each key is kept. The old files are then deleted." },
+  ]}
+/>
+
+All disk writing is sequential and in large blocks, with no search for the right page. That is where the speed comes from.
+
+An update is simply a new entry with the same key. A **delete** is also a write: a marker called a **tombstone**, which says "this key is gone". The old value stays on disk until compaction removes it.
+
+## How a read works
+
+The newest value may be in the memtable or in any of the files, so a read looks from newest to oldest:
+
+```ts
+type Table = Map<string, string | null>; // null is a tombstone
+
+function get(key: string, memtable: Table, sstables: Table[]): string | undefined {
+  for (const table of [memtable, ...sstables]) { // newest first
+    if (table.has(key)) return table.get(key) ?? undefined; // a tombstone ends the search
+  }
+  return undefined;
+}
+
+const older: Table = new Map([['a', '1'], ['b', '2']]);
+const newer: Table = new Map([['b', null]]); // b was deleted later
+const mem: Table = new Map([['a', '9']]);
+
+console.log(get('a', mem, [newer, older])); // 9
+console.log(get('b', mem, [newer, older])); // undefined
+```
+
+Looking in every file would be slow. Three things help:
+
+- **Bloom filters.** Each file has a small filter that answers "definitely not here" or "maybe here". Most files are skipped without reading them.
+- **Sparse indexes.** Files are sorted, so a small index is enough to find the right block.
+- **Caches** for frequently used blocks.
+
+Bloom filters help with looking up a single key. They do not help with a **range scan**, which must merge results from every file that overlaps the range.
+
+## Compaction
+
+Compaction merges files, drops overwritten values, and removes tombstones once it is safe.
+
+```ts
+type Table = Map<string, string | null>;
+
+// tables are given newest first
+function compact(tables: Table[]): Table {
+  const merged: Table = new Map();
+  for (const table of [...tables].reverse()) {        // oldest first, newer wins
+    for (const [key, value] of table) merged.set(key, value);
+  }
+  for (const [key, value] of merged) if (value === null) merged.delete(key);
+  return merged;
+}
+
+const result = compact([new Map([['b', null], ['c', '3']]), new Map([['a', '1'], ['b', '2']])]);
+console.log([...result.keys()]); // [ 'a', 'c' ]
+```
+
+Removing the tombstone is only safe here because *all* tables are merged. If an older file were left out, the deleted value would come back to life.
+
+There are two main strategies:
+
+| | Size-tiered | Leveled |
+|---|---|---|
+| Idea | Merge files of similar size | Keep each level free of overlapping files |
+| Writes | Cheaper | More rewriting |
+| Reads | More files to check | Fewer files to check |
+| Extra disk | Can need a lot during a merge | Small |
+| Suits | Write-heavy loads | Read-heavy loads and many updates |
+
+For time-ordered data that expires, a **time-window** strategy keeps each period in its own files and deletes a whole file when it is old enough.
+
+## Three costs to balance
+
+- **Write amplification:** how many bytes reach the disk for each byte you write, because compaction rewrites data.
+- **Read amplification:** how many places a read has to check.
+- **Space amplification:** how much disk is used compared with the live data.
+
+Improving one usually worsens another. This trade-off is the heart of storage engine design, and it is a good way to frame an answer.
+
+## B-tree or LSM tree?
+
+| | B-tree | LSM tree |
+|---|---|---|
+| Write path | Find the page, change it in place | Append and merge later |
+| Best for | Mixed loads, range reads, strong transactions | Very high write rates, time series, events |
+| Read speed | Predictable | Depends on compaction |
+| Background work | Vacuum or page cleaning | Compaction |
+| Examples | PostgreSQL, MySQL InnoDB | Cassandra, ScyllaDB, RocksDB, HBase |
+
+Many "new" databases are layers over an LSM engine. CockroachDB, for example, uses one called Pebble, and TiDB's storage layer uses RocksDB.
+
+For a normal business application, a B-tree database is the right default. Move when measurements show that writes are the limit, and not because the other design sounds more modern.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Using an LSM store as a queue. Constant deletes leave tombstones that every read must step over.
+- Letting the disk fill beyond the space compaction needs to work.
+- Testing write speed for five minutes. The real rate shows only when compaction has to keep up.
+- Expecting a delete to free disk space immediately.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How does an LSM tree differ from a B-tree, and when would you choose it?">
+
+A B-tree updates pages in place, so a write must find the right page and may cause random I/O. An LSM tree appends writes to a log and a sorted structure in memory, flushes that as immutable sorted files, and merges the files in the background. So writes are sequential and fast, while reads may check several files, which bloom filters and compaction keep under control. I would choose it for very high write rates, such as events, metrics or messages, where access is mostly by key. For ordinary transactional work with varied queries and range reads, I would stay with a B-tree database like Postgres.
+
+<Fragment slot="deeper">
+
+- **What is a tombstone?** A marker that records a delete until compaction can remove the old value.
+- **What is write amplification?** The extra bytes written to disk because data is rewritten during compaction.
+- **What happens if compaction falls behind?** Files pile up, reads slow down, disk use grows, and the engine may start to slow writes.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["LSM tree", "A storage design that buffers writes in memory, flushes sorted files and merges them later."],
+  ["Memtable", "The sorted in-memory structure that receives new writes in an LSM tree."],
+  ["SSTable", "A sorted file on disk that is never modified after it is written."],
+  ["Compaction", "Background merging of files that drops old versions and deleted keys."],
+  ["Tombstone", "A marker showing that a key was deleted."],
+  ["Bloom filter", "A small structure that can say a key is definitely absent or possibly present."],
+  ["Write amplification", "The ratio of bytes written to disk to bytes written by the application."],
+]} />

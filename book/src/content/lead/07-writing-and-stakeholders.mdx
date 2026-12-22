@@ -1,0 +1,126 @@
+---
+title: Writing and working with stakeholders
+part: People
+order: 7
+level: core
+summary: How to write so that people act, explain technical topics to people who are not engineers, give status without noise, say no and keep trust, and deliver bad news early.
+---
+
+A **stakeholder** is anyone who is affected by your work or can affect it: product managers, support, finance, other teams, customers. Most of your influence on them happens in **writing**, because a document is there when you are not. Clear writing is a technical skill, and it can be learned like one.
+
+<Analogy>
+  A doctor explaining an operation does not begin with the anatomy. They say what is wrong, what they suggest, what the risks are and what you must decide. The details are available if you ask. You leave knowing what to do, without having become a doctor.
+</Analogy>
+
+## Why it matters
+
+Good ideas lose to well-explained ones. AI tools can now produce endless smooth text, so length no longer impresses anyone. Text that is short, correct and clearly based on thought has become more valuable. Writing clear specifications is also exactly how you direct coding agents.
+
+## Put the conclusion first
+
+Most engineers write in the order they thought: background, investigation, result. Readers want the reverse.
+
+| Before | After |
+|---|---|
+| "Last week we noticed some timeouts. After looking at the logs, we found that the pool… so we may want to consider…" | "**We need to delay Thursday's launch by two days.** Checkout fails for about 2% of users under load. The fix is ready and needs one day of testing." |
+
+A simple test: if the reader stops after two sentences, do they know what matters and what you want from them?
+
+<Diagram
+  caption="Write from the top down. Each reader stops where they have enough."
+  chart={`flowchart TB
+    A["What I need from you<br/>decision, action or nothing"] --> B["The conclusion<br/>one or two sentences"]
+    B --> C["Why<br/>two or three reasons, with numbers"]
+    C --> D["Details<br/>for those who want them"]`}
+/>
+
+## Speak to what they care about
+
+| Audience | Cares about | Say |
+|---|---|---|
+| Executive | Risk, money, time | "This lowers the chance of an outage during the sale. Cost: three weeks." |
+| Product manager | Customers, scope, dates | "We can ship A in May. B needs another month." |
+| Support | What to tell people | "Exports are slow until Friday. Here is a text you can use." |
+| Finance | Predictability | "The cost per order falls from 5 to 3 cents by June." |
+| Engineers | Reasons and trade-offs | "We chose a table over a broker. Here is the record." |
+
+Avoid jargon, and do not talk down. "Eventually consistent" becomes "the number may be up to a minute old". Nothing important is lost.
+
+## Status updates
+
+A good update takes one minute to read:
+
+```text
+Checkout rewrite, week 6 of 8                         At risk
+
+In short: we will be one week late unless we drop gift cards.
+Done:     card payments live for 10% of customers, no errors
+Next:     raise to 50% on Tuesday
+Risk:     the gift card provider has not sent test access
+Need:     Maria to decide by Friday: wait, or launch without them
+```
+
+- Say **"at risk"** as soon as it is true. A project that is green for seven weeks and red in the eighth was never green.
+- Name the person and the date for each decision you need.
+- If nothing is needed, say that too.
+
+## Saying no
+
+A plain "no" ends the conversation, and a weak "yes" ends in a missed deadline. Show the choice instead:
+
+1. **Understand:** "What would this let you do?" The real need is often smaller than the request.
+2. **Show the trade:** "We can do it this month if the export feature moves to July."
+3. **Offer something:** "A simple version could be ready on Friday. Would that help?"
+4. **Let the right person choose** between the priorities.
+
+You are not refusing. You are making the cost visible, so that someone can decide with open eyes.
+
+## Bad news
+
+Tell people early, directly, and with a next step: what happened, what it means for *them*, what you are doing, and when they will hear from you again. Do not hide behind passive sentences ("mistakes were made"), and do not search for someone to blame. During an incident, regular short updates matter even if nothing has changed. See [Incident management](/dlv/incident-management/).
+
+## Build trust before you need it
+
+- Meet the important people when you want nothing from them. Ask what makes their work difficult.
+- Do the small things you promised. Reliability in small things is what people use to judge the large ones.
+- Bring no surprises to a meeting. Talk to those affected beforehand, and use the meeting to confirm.
+- Give credit by name, in public.
+
+## Edit
+
+The first draft is for you, and the second for the reader. Remove a third. Replace vague words with numbers: not "much faster" but "2.1 s to 0.4 s". Read it aloud; where you stumble, the reader will too.
+
+AI is a helpful editor: ask it what is unclear, what questions a sceptical reader would have, or for a shorter version. Do not let it do the thinking. If you cannot explain the point without it, you do not have the point yet. And check each fact, because your name is on it.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Hiding the request in the fifth paragraph.
+- Sending the same text to engineers and executives.
+- Explaining how it works when they asked when it will be ready.
+- Agreeing in the meeting and complaining afterwards.
+- Long generated documents that nobody, including the author, has read closely.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you explain a complex technical issue to non-technical stakeholders?">
+
+I begin with what it means for them and what I need, then give the reasons, and keep the technical details for those who ask. I think first about what this person cares about: an executive wants risk, cost and time, while support wants to know what to tell customers. I replace jargon with the effect, so eventual consistency becomes the number may be up to a minute old. If a decision is needed, I give two or three options with their consequences and my recommendation. Then I check that it was understood by asking what they would tell their own team, not by asking whether it was clear.
+
+<Fragment slot="deeper">
+
+- **How do you say no to an important stakeholder?** Understand the need, show what would have to move, offer a smaller option, and let the owner of the priorities choose.
+- **How do you deliver bad news?** Early, directly, with the effect on them and a next step.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Stakeholder", "Anyone who is affected by your work or can influence it."],
+  ["Bottom line up front", "Beginning with the conclusion and the request, then giving the reasons."],
+  ["Escalation", "Bringing a decision to someone with wider responsibility when you cannot settle it."],
+  ["Status update", "A short, regular report on progress, risks and decisions needed."],
+]} />

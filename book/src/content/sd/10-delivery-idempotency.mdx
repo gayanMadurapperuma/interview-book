@@ -112,6 +112,21 @@ COMMIT;
 
 If the insert hits a unique violation, the message was already handled — acknowledge it and move on.
 
+### The inbox pattern
+
+The table above is the simplest form of an **inbox**. The full pattern also stores the **message itself** before processing it:
+
+1. Receive the message, insert it into `inbox` with its ID as the primary key, and acknowledge it. A duplicate changes nothing.
+2. A worker takes unprocessed rows, applies the change and marks the row as done, in **one transaction**.
+
+```sql
+INSERT INTO inbox (message_id, type, payload)
+VALUES ($1, $2, $3)
+ON CONFLICT (message_id) DO NOTHING;
+```
+
+This helps when processing is slow, when the sender expects a quick answer (webhooks, for example), or when you want to replay or inspect what arrived. It is the mirror image of the [outbox](/db/cdc-outbox/): the outbox makes sure that a message is **sent** if the change was saved, and the inbox makes sure that it is **applied** once. Keep IDs for longer than the longest possible redelivery, then delete them.
+
 ## "Exactly-once" in Kafka and stream processing
 
 Kafka offers **exactly-once semantics** within Kafka: idempotent producers (the broker discards duplicate sends using sequence numbers) and **transactions** that atomically write output messages and commit consumer offsets. A "read from Kafka → process → write to Kafka" pipeline (Kafka Streams, Flink) can thus avoid duplicates. But once a side effect leaves Kafka — calling an API, sending an email, writing to another database — you're back to needing idempotency at that boundary.
@@ -155,6 +170,7 @@ Over a network you can't get exactly-once delivery — a lost acknowledgement lo
 ## Key terms
 
 <KeyTerms terms={[
+  ["Inbox pattern", "Storing incoming messages by ID first, then applying each one once."],
   ["At-most-once", "A message is delivered zero or one times."],
   ["At-least-once", "A message is delivered one or more times."],
   ["Exactly-once processing", "Effects happen once, achieved with at-least-once plus deduplication."],

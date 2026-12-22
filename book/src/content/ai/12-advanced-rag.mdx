@@ -57,6 +57,20 @@ A small, fast model is usually enough for these steps.
 - **Summaries as an index** — index document summaries for "which document is about X?" questions, then retrieve within the chosen documents.
 - **Structured data stays structured** — for "how many orders last week?", generate SQL against your database (text-to-SQL, with a read-only role and limits) instead of embedding table rows.
 
+## Multimodal RAG
+
+Manuals, slides and scans hold answers in **diagrams, tables and screenshots**. Ordinary text extraction loses them. There are three ways to deal with this:
+
+| Approach | How | Good | Price |
+|---|---|---|---|
+| **Describe it** | A vision model writes a text description at ingestion, and you index the text | Works with your existing search | Details missing from the description cannot be found |
+| **Shared embeddings** | A multimodal model places images and text in the same vector space | A text question can find a picture | Weaker on dense tables and small print |
+| **Page as image** | Index an image of the whole page and let the model read it | Keeps layout, no fragile parsing | More storage, and more tokens per answer |
+
+Start with descriptions, since they are the easiest to debug. Whichever you choose, **keep the original image** and give it to the model with the question, so that it answers from the picture and not only from a summary. Convert tables to text with their headers on every row. For audio and video, index the transcript with timestamps, so that an answer can link to the exact moment.
+
+Test this separately. Add questions to your eval set whose answer appears *only* in a figure; otherwise the overall score will hide the gap.
+
 ## Graphs: GraphRAG
 
 Some questions need **connections**: "which customers are affected by the outage in the payments service?" requires joining services, dependencies and accounts. **GraphRAG** extracts entities and relationships from documents into a knowledge graph (with a model at ingestion), then retrieves by traversing it, often alongside vector search. It helps for highly connected domains and "global" questions about a whole corpus; it costs a lot of ingestion work and must be kept in sync. Try it only when evals show relationship questions failing.
@@ -127,6 +141,7 @@ I'd first make sure the eval set has those cases tagged, so I can measure each f
 ## Key terms
 
 <KeyTerms terms={[
+  ["Multimodal RAG", "Retrieval that also covers images, tables, audio or video."],
   ["Query rewriting", "Turning a vague or conversational question into a standalone search query."],
   ["Query decomposition", "Splitting a complex question into sub-queries retrieved separately."],
   ["HyDE", "Searching with the embedding of a hypothetical answer rather than the question."],

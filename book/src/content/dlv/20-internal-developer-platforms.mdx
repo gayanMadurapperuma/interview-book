@@ -1,0 +1,126 @@
+---
+title: Internal developer platforms
+part: Observability & platforms
+order: 20
+level: advanced
+summary: How a small team makes every other team faster. Golden paths, self-service, treating the platform as a product, guardrails for AI-assisted delivery, and how to avoid building something nobody wants.
+---
+
+In many companies, starting a new service means two weeks of tickets: a repository, a pipeline, a database, permissions, dashboards. An **internal developer platform** turns that into a self-service product. A **platform team** builds it, and the other engineers are its customers.
+
+<Analogy>
+  A city could ask every household to dig its own well and generate its own power. Instead it provides water and electricity at a standard socket. You may still install solar panels if you have a good reason, but most people are happy to plug in and get on with their day.
+</Analogy>
+
+## Why it matters
+
+Platform work is one of the clearest ways for a senior engineer to have an effect beyond one team. It matters more with AI-assisted development: when code is produced faster, the pipeline, tests and guardrails around it decide whether that speed is safe. Research from [DORA](https://dora.dev/dora-report-2025/) describes AI as an amplifier of the organisation it lands in, and a quality internal platform is one of the capabilities it connects with better results.
+
+## What a platform contains
+
+<Diagram
+  caption="A platform is a thin product over tools you probably already have."
+  chart={`flowchart TB
+    D["Developers and agents"] --> I["Interface<br/>portal, CLI, templates, API"]
+    I --> G["Golden paths<br/>new service, database, queue"]
+    G --> C["CI/CD"]
+    G --> F["Infrastructure as code"]
+    G --> O["Observability"]
+    G --> S["Security and policy"]
+    C --> K["Cloud and Kubernetes"]
+    F --> K`}
+  steps={[
+    { nodes: ["D", "I"], text: "People, and increasingly agents, use one clear **interface**." },
+    { nodes: ["G"], text: "**Golden paths** offer a supported way to do common tasks from start to finish." },
+    { nodes: ["C", "F", "O", "S"], text: "Each path connects delivery, infrastructure, monitoring and security, so nobody has to join them by hand." },
+    { nodes: ["K"], text: "The details of the cloud stay underneath, and can change without disturbing every team." },
+  ]}
+/>
+
+A portal such as Backstage can be the front door, but a portal is not a platform. If the button only opens a ticket, nothing has improved.
+
+## Golden paths
+
+A **golden path** is the easiest way to do a common job properly. For a new service it might be one command that creates:
+
+- a repository with tests, linting and a working pipeline
+- infrastructure code for the service and its database
+- logs, traces, a dashboard and default alerts
+- an owner, a cost tag and an entry in the service catalogue
+- instructions that both people and coding agents can follow
+
+The path is **optional**. A team may leave it, and then takes on the work the platform would have done. If many teams leave, that is not disobedience. It is feedback that the path does not fit.
+
+## Guardrails instead of gates
+
+A **gate** makes people wait for approval. A **guardrail** checks automatically and lets good changes through.
+
+| Gate | Guardrail |
+|---|---|
+| A security team reviews each new bucket | The template creates private buckets, and a policy rejects public ones |
+| A manager approves each deployment | A canary release rolls back by itself |
+| A committee checks costs each quarter | The pull request shows the monthly price of the change |
+
+Rules written as code, or **policy as code**, make this possible. A failed check should say what is wrong and how to fix it. See [Infrastructure as code in practice](/dlv/iac-in-practice/).
+
+This is also what makes AI agents safe to use at scale. An agent that opens a pull request passes through the same tests, policies and canary as a person, and gets the same clear error messages to correct itself.
+
+## Run it like a product
+
+Platform teams usually fail for human reasons, not technical ones. They build what interests them, then try to force others to use it. Better habits:
+
+1. **Talk to users first.** Watch an engineer create a service and write down every wait and every question.
+2. **Fix one painful path completely** before starting a second. The thinnest version that people choose to use beats a grand design.
+3. **Have a roadmap, documentation and support**, as for any product.
+4. **Keep adoption voluntary** for as long as you can. Voluntary use is your most honest measurement.
+
+## Measuring success
+
+| Question | Measure |
+|---|---|
+| Is it useful? | Share of teams on the golden path by choice |
+| Is it faster? | Time from idea to first production deployment; lead time for changes |
+| Is it safe? | Change failure rate, time to recover |
+| Do people like it? | A short survey every quarter |
+
+Do not count features shipped by the platform team. Count hours given back to others.
+
+## When you do not need one
+
+With three teams, a shared template, a good README and one helpful person are your platform. Start a dedicated team when many teams keep solving the same problem in different ways and the cost is visible. Before you build, check what your cloud provider and existing tools already offer; the reasoning is the same as in [Build vs buy](/lead/build-vs-buy/).
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Building a portal first, with nothing behind the buttons.
+- Hiding so much that nobody can debug when it breaks. Let people see the layer below.
+- Making the platform compulsory before it is good.
+- Renaming the operations team "platform" while tickets stay the way of working.
+- Templates that are copied once and never updated. Plan from the start how improvements reach existing services.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="What is platform engineering, and how would you start it?">
+
+It means giving engineering teams a self-service product for the things every team needs: creating services, delivering them, observing them and staying secure. I would start small. I would watch how teams create and ship a service today, choose the most painful step, and build one golden path that solves it fully, with good defaults for monitoring, security and cost. It stays optional, and I treat other engineers as customers: interviews, documentation, support and a roadmap. I measure voluntary adoption and the time to a first production deployment. I would not create a separate team until enough groups share the same problem to justify it.
+
+<Fragment slot="deeper">
+
+- **How is this different from DevOps?** DevOps is about teams owning what they run. A platform reduces the effort that takes.
+- **Gate or guardrail?** A gate waits for a person; a guardrail is an automatic check with a clear message.
+- **What if a team refuses to use it?** Find out why. They may have a valid special case, or the platform may not be good enough yet.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Internal developer platform", "A self-service product that gives engineers what they need to build and run software."],
+  ["Golden path", "The supported, easiest way to do a common task well from start to finish."],
+  ["Guardrail", "An automatic check that prevents a harmful change without waiting for a person."],
+  ["Service catalogue", "A list of services with their owners, documentation and status."],
+  ["Policy as code", "Rules for infrastructure and delivery written as code and checked automatically."],
+  ["Cognitive load", "How much a team must know and keep in mind to do its work."],
+]} />

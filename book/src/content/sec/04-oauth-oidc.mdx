@@ -92,6 +92,21 @@ The recommended flow for web apps, single-page apps and mobile apps.
 - **Discovery**: `/.well-known/openid-configuration` lists endpoints and keys.
 - Enterprise **SSO**: your app trusts the customer's identity provider (Okta, Entra ID) via OIDC or SAML; users log in with their company account and access is managed centrally.
 
+### SAML, when a customer asks for it
+
+**SAML 2.0** is the older enterprise standard for single sign-on. It solves the same problem as OpenID Connect, and large companies still ask for it.
+
+| | OpenID Connect | SAML 2.0 |
+|---|---|---|
+| Format | JSON, signed as a JWT | XML, with XML signatures |
+| Carried by | Redirects and a back-channel call | Usually a form posted by the browser |
+| Suits | Web, mobile, APIs | Browser-based enterprise SSO |
+| Names | Provider and client | Identity provider (IdP) and service provider (SP) |
+
+In the usual flow, your app sends the user to the company's identity provider, which posts back a signed **assertion** saying who they are. Check the signature, the issuer, the audience, the validity period, and that the assertion has not been used before.
+
+Do not parse SAML yourself. XML signatures have caused many serious bugs, in which the signature covers one element and the application reads another. Use a maintained library, or an identity service that accepts SAML on one side and gives your app OpenID Connect on the other.
+
 ## Securing SPAs: the BFF pattern
 
 Storing tokens in browser JavaScript exposes them to XSS. A common recommendation: a small **backend-for-frontend** performs the OAuth flow, keeps tokens server-side, and gives the browser only an HttpOnly session cookie; the BFF attaches access tokens when proxying API calls.
@@ -131,6 +146,7 @@ OAuth 2.0 is delegated authorisation: a user lets a client app access an API on 
 ## Key terms
 
 <KeyTerms terms={[
+  ["SAML", "An older XML-based standard for enterprise single sign-on."],
   ["OAuth 2.0", "Framework for delegated authorisation using access tokens."],
   ["OpenID Connect", "Identity layer on OAuth 2.0 adding ID tokens."],
   ["Authorization code flow", "Redirect-based flow exchanging a one-time code for tokens."],

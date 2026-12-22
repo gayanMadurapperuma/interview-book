@@ -1,0 +1,140 @@
+---
+title: "Distributed logging platform"
+part: Logging platform
+order: 33
+level: advanced
+summary: Designing a platform that collects logs from thousands of services. Agents and backpressure, a buffer that absorbs incident spikes, hot and cold storage, full-text versus label indexing, tenant limits and cost.
+---
+
+**Design a logging platform**: thousands of servers send log lines, and engineers search them within seconds. It tests **write-heavy ingestion, tiered storage and cost control**. The special difficulty is that traffic is highest exactly when other systems are failing, which is also when people need it most.
+
+<Analogy>
+  A city's post office during a storm. Everyone writes at once, and the roads are bad. The sorting hall needs a large room where bags can wait, so that nothing is lost while the sorters catch up. Recent letters stay on a table where they are easy to find; last year's go into labelled boxes in the cellar.
+</Analogy>
+
+## Clarifying questions
+
+- **Who uses it?** Engineers debugging, and security teams who need long retention.
+- **How fresh?** Searchable within about 10 seconds.
+- **May we lose lines?** A few debug lines, yes. Audit logs, no, so they get a separate path.
+- **How long do we keep them?** 7 days quickly searchable, 1 year cheaply stored.
+
+## Requirements
+
+<Requirements
+  functional={[
+    'Collect logs from **services, containers and hosts**',
+    '**Search** by time, service, level, trace ID and text',
+    '**Live tail** and alerts on patterns',
+    'Retention rules for each team',
+  ]}
+  nonFunctional={[
+    '**Ingestion must never slow or crash the application** that logs',
+    'Survive **10× spikes** during incidents',
+    'New lines searchable in about **10 seconds**',
+    'Low cost per gigabyte',
+    'One team cannot use up the capacity of the others',
+  ]}
+  outOfScope={[
+    'Metrics and traces, apart from linking by trace ID',
+    'Business analytics on log data',
+  ]}
+/>
+
+## Estimates
+
+<Estimate title="Log volume" rows={[
+  ['Lines', '10,000 hosts × 100 lines/s', '**1M lines/s**'],
+  ['Ingest', '1M × ~500 bytes', '≈ **500 MB/s**, about 43 TB/day'],
+  ['Spike', '10× for minutes', '≈ **5 GB/s**, so a buffer is essential'],
+  ['Hot, 7 days', '43 TB × 7, compressed ~10×', '≈ **30 TB** before index and replicas'],
+  ['Cold, 1 year', '43 TB × 365 ÷ 10', '≈ **1.6 PB** in object storage'],
+]} note="Writes outnumber reads enormously: most lines are never read by anyone. The design should make writing cheap and accept some extra work when searching." />
+
+## High-level design
+
+<Diagram
+  caption="Collect, buffer, process, then store twice: hot for searching and cold for keeping."
+  chart={`flowchart TB
+    APP["App<br/>stdout"] --> AG["Agent on each host<br/>batch, compress, disk buffer"]
+    AG --> GW["Ingest gateway<br/>auth, tenant limits"]
+    GW --> K[("Kafka<br/>buffer")]
+    K --> P["Processors<br/>parse, redact, enrich"]
+    P --> H[("Hot store<br/>7 days")]
+    P --> C[("Object storage<br/>1 year")]
+    H --> Q["Query service"]
+    C --> Q
+    P --> AL["Alerting and live tail"]`}
+  steps={[
+    { nodes: ["APP", "AG"], text: "The app only writes to standard output. An **agent** on the host reads, batches and compresses, and buffers on disk if the network is down." },
+    { nodes: ["GW"], text: "The gateway authenticates and applies **limits for each tenant**." },
+    { nodes: ["K"], text: "Kafka absorbs spikes. If processing falls behind, search is delayed and **nothing is lost**." },
+    { nodes: ["P"], text: "Processors parse, **remove secrets and personal data**, and add fields such as service and region." },
+    { nodes: ["H", "C"], text: "Recent data goes to a fast store. Everything goes compressed to object storage." },
+    { nodes: ["Q", "AL"], text: "One query service covers both. Alerts read the stream directly, so they do not wait for indexing." },
+  ]}
+/>
+
+## Deep dive: never hurt the application
+
+If logging blocks, a logging outage becomes a company outage. So:
+
+- The app writes to standard output and never calls the platform over the network itself.
+- The agent has a limited memory and disk buffer. When it is full it **drops debug lines first** and reports how many it dropped.
+- Audit logs do not use this path. They go through an outbox or a durable queue; see [CDC and the outbox](/db/cdc-outbox/).
+
+## Deep dive: what to index
+
+This choice decides most of the cost.
+
+| | Full-text index | Labels only |
+|---|---|---|
+| How | Index every word (Elasticsearch, OpenSearch) | Index a few labels, scan the text (Grafana Loki) |
+| Search | Very fast for any word | Fast if labels and time narrow it down first |
+| Ingest cost | High; the index can rival the data in size | Low |
+| Best for | Security search, unknown questions | Debugging a known service |
+
+A third option is a **columnar store** such as ClickHouse: it compresses very well, scans quickly, and suits structured fields.
+
+Since most lines are never read, I would index time, tenant, service, level and trace ID, and scan compressed blocks for text. **Partition by time** and tenant, so a query opens only a few blocks and retention means deleting whole partitions.
+
+High-cardinality fields such as a user ID should not become labels. Trace ID is the exception that needs its own lookup, for example a bloom filter for each block.
+
+## Deep dive: fairness
+
+One team ships a loop that logs a million lines a second. Protection comes in layers: a rate limit for each tenant at the gateway, a quota with a visible warning, separate Kafka partitions so a noisy tenant delays only itself, and limits on how much data one query may scan. Show each team its own cost, because that reduces volume more than any technical limit.
+
+## Failures
+
+| Failure | Behaviour |
+|---|---|
+| Gateway down | Agents buffer on disk and retry with jitter |
+| Processors slow | Kafka lag grows, search is delayed; add consumers, alert on lag |
+| Hot store down | New data waits in Kafka and is still written to cold storage |
+| A region is lost | Each region ingests locally; queries fan out to the healthy ones |
+
+Monitor the logging platform with something *other than itself*.
+
+## Explaining it in an interview
+
+<InterviewAnswer question="Design a distributed logging platform.">
+
+It is a write-heavy pipeline where most data is never read, so I optimise for cheap ingestion. Apps write to standard output, and an agent on each host batches, compresses and buffers to disk, so logging never blocks the application. A gateway applies limits for each tenant and writes to Kafka, which absorbs the spike that comes with every incident. Processors redact and enrich, then write to a hot store for a week and to object storage for a year. I would index only time, service, level and trace ID and scan compressed blocks for text, because a full-text index would dominate the cost. Partitioning by time makes both queries and retention cheap. Audit logs take a separate, durable path, because the normal path may drop debug lines under pressure.
+
+<Fragment slot="deeper">
+
+- **What if Kafka fills up?** Agents fall back to their disk buffer, then drop the least important levels and count what was dropped.
+- **How do you reduce cost by half?** Sample successful requests, shorten hot retention, and show teams their own volume.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Log agent", "A process on each host that collects, buffers and forwards logs."],
+  ["Hot and cold storage", "Fast, expensive storage for recent data and slow, cheap storage for old data."],
+  ["Label index", "An index over a few fields only, leaving the text to be scanned."],
+  ["Live tail", "Watching new log lines as they arrive."],
+  ["Consumer lag", "How far a consumer is behind the newest message in a stream."],
+]} />

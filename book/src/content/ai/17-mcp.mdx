@@ -86,6 +86,21 @@ For a **remote** server, expose it over Streamable HTTP behind your normal API g
   The MCP specification is versioned by date and evolves (transports, authorisation, new capabilities). SDK method names, provider MCP-connector support and registry options also change. Check the current spec and SDK docs before building.
 </Callout>
 
+## When the other side is an agent: A2A
+
+MCP connects an agent to **tools**. If the other side is itself an agent, perhaps built by another team or company, you do not call a function. You hand over a **task** that may take minutes, ask questions and return partial results.
+
+The **Agent2Agent protocol (A2A)** is an open standard for this, hosted by the Linux Foundation. Its first stable version, 1.0, was [released in 2026](https://a2a-protocol.org/latest/).
+
+| | MCP | A2A |
+|---|---|---|
+| Connects | An agent to tools and data | An agent to another agent |
+| Unit of work | A tool call | A task with a state |
+| Discovery | A list of tools | An **agent card** describing skills and how to authenticate |
+| The other side is | Transparent: a schema for inputs and outputs | Opaque: you do not see its tools, prompts or memory |
+
+They work together: an agent may accept a task through A2A and use MCP tools to carry it out. Inside one application you need neither to split up work; a function call or a queue is simpler. And another agent's answer is **untrusted input**, however confident it sounds. See [Securing AI agents](/ai/agent-security/).
+
 ## Security
 
 MCP makes it easy to plug powerful tools into a model, which makes it easy to plug in danger:
@@ -125,6 +140,7 @@ MCP is an open protocol for connecting AI applications to tools and data. A host
 ## Key terms
 
 <KeyTerms terms={[
+  ["A2A", "Agent2Agent: an open protocol for handing tasks from one agent to another."],
   ["MCP", "Model Context Protocol: an open standard connecting AI applications to tools and data."],
   ["MCP host", "The AI application that runs MCP clients and owns the model."],
   ["MCP server", "A service exposing tools, resources and prompts over MCP."],

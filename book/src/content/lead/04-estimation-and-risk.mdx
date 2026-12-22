@@ -1,0 +1,143 @@
+---
+title: Estimation and risk
+part: Planning
+order: 4
+level: core
+summary: Why estimates go wrong, how to give a range you can stand behind, how to use your own history, and how to find and reduce the risks that decide whether a project succeeds.
+---
+
+An **estimate** is a forecast, not a promise. The trouble starts when one person says "about three weeks" as a guess and another hears a commitment. Good leads make the uncertainty visible, reduce it early, and talk about **risks** before they turn into surprises.
+
+<Analogy>
+  "How long is the drive to the airport?" An honest answer is "usually 40 minutes, up to 90 in bad traffic". If you are collecting a friend, plan for 45. If you are catching a flight, plan for 90. The estimate is the same; what is at stake decides how you use it.
+</Analogy>
+
+## Why it matters
+
+Others plan around your estimates: marketing, sales, customers. Being roughly right, and warning early, builds more trust than being precise and wrong. It is also a common interview topic: "tell me about a project that was late".
+
+## Why estimates are too low
+
+- We estimate the **work we can see**, and forget reviews, migrations, waiting and incidents.
+- We imagine the case in which everything goes well. This is called the **planning fallacy**.
+- Tasks cannot be earlier than zero, but they can be late without limit, so the average is worse than the typical case.
+- The number is influenced by what the listener hopes to hear.
+
+## Ask what it is for
+
+Before giving a number, ask: "What will you decide with it?" If the choice is between two ideas, "weeks, not months" is enough, and takes five minutes. If a contract depends on it, take two days to investigate first.
+
+## Give a range
+
+Use three points and be open about them:
+
+| | Question to ask yourself |
+|---|---|
+| **Best case** | If nothing goes wrong? |
+| **Likely** | If it goes like similar work before? |
+| **Worst case** | If two of the known risks happen? |
+
+Tell people the likely and the worst figure. "Four weeks is likely, and up to seven if the partner's API behaves as badly as last time." The reason is as valuable as the number.
+
+### Use your own history
+
+Your past is a better guide than your optimism. Record estimate and result for ten tasks, then use the ratio:
+
+```ts
+const past = [ // estimated and actual days
+  [3, 4], [5, 9], [2, 2], [8, 14], [5, 6], [3, 7], [10, 13], [1, 1], [4, 6], [6, 9],
+];
+const ratios = past.map(([est, act]) => act / est).sort((a, b) => a - b);
+const at = (p: number) => ratios[Math.ceil(p * ratios.length) - 1];
+
+const estimate = 10;
+console.log((estimate * at(0.5)).toFixed(0)); // 13
+console.log((estimate * at(0.9)).toFixed(0)); // 18
+```
+
+For this team, "10 days" has really meant about 13, and 18 to be fairly safe. No new technique is needed, only honesty about the past.
+
+## Make the uncertainty smaller
+
+Large tasks hide unknowns. Break them down until each part is a few days, and notice where you *cannot* break it down. That is where you do not understand it yet.
+
+For those places, do a **spike**: a short, time-limited experiment to answer one question. "Can their API handle 100 calls per second? Two days." Afterwards, estimate again.
+
+<Diagram
+  caption="Do the risky part first. Uncertainty should shrink early, while you can still change the plan."
+  chart={`flowchart TB
+    B["Break it down"] --> U["Mark what<br/>is unknown"]
+    U --> S["Spike the<br/>riskiest part"]
+    S --> R["Estimate again<br/>as a range"]
+    R --> D["Deliver a thin<br/>version first"]
+    D --> A["Compare and<br/>tell people"]
+    A --> R`}
+  steps={[
+    { nodes: ["B", "U"], text: "Split the work, and mark each part as known or unknown." },
+    { nodes: ["S"], text: "Investigate the part that could **ruin the plan**, not the pleasant part." },
+    { nodes: ["R"], text: "Now give a range, with reasons." },
+    { nodes: ["D"], text: "Build a thin version that works from end to end. It reveals the integration problems." },
+    { nodes: ["A"], text: "Compare with the plan each week, and say **early** if it is changing." },
+  ]}
+/>
+
+## Risk
+
+A **risk** is something that might happen and would hurt. Rate each by likelihood and effect, and give the serious ones a plan:
+
+| Risk | Likelihood | Effect | Response |
+|---|---|---|---|
+| Partner API too slow | High | High | **Reduce:** test it in week one |
+| Only one person knows the billing code | Medium | High | **Reduce:** work in pairs |
+| Migration damages data | Low | Very high | **Reduce and prepare:** rehearse, back up, plan a rollback |
+| New design is unpopular | Medium | Low | **Accept:** release to 5% first |
+| Fraud liability | Low | High | **Transfer:** use a payment provider |
+
+There are four responses: **avoid, reduce, transfer, accept**. Accepting is fine when the right person does it knowingly.
+
+A useful exercise is the **pre-mortem**. Before starting, say: "It is six months later, and the project has failed. Why?" People mention worries that they would never raise in an ordinary planning meeting.
+
+## When the date is fixed
+
+Sometimes it really is: a law, a trade fair. Then do not negotiate the estimate; negotiate the **scope**. "By 1 June we can deliver A and B safely. C follows two weeks later." Adding people late rarely helps, because newcomers need help from exactly those who are busiest.
+
+If you are going to be late, say so at once, with options. Bad news in week two is a planning problem. In week eight it is a crisis.
+
+## Does AI change estimates?
+
+Writing code often becomes faster. Understanding the problem, waiting for decisions, reviewing, migrating data and testing with real users change less. If coding was a third of a project, halving it saves a sixth. Measure what happens in *your* team before promising more.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Giving one number without a range or a reason.
+- Letting someone turn "likely four weeks" into "will be done in four weeks" without correcting it.
+- Secret padding. It is discovered, and then nobody believes the honest numbers.
+- Leaving the hardest part for the end.
+- Reporting "90% done" for three weeks. Report what already works.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you estimate a large project?">
+
+I first ask what decision the estimate is for, since a rough choice and a contract need different care. Then I break the work down and mark what we do not understand. I run a short, time-boxed spike on the riskiest unknown before giving a number. The estimate is a range with reasons, and I compare it with how similar work really went, because our history is more reliable than our optimism. During the project we build a thin version from end to end first, which reveals integration problems early. I update the forecast every week and tell people as soon as it changes. If the date is fixed, I negotiate the scope, not the estimate.
+
+<Fragment slot="deeper">
+
+- **What is a pre-mortem?** Imagining that the project has failed, and listing the reasons before you start.
+- **What do you do when you are late?** Say it early, explain why, and offer options for scope or date.
+- **Story points or days?** Either works for a team’s own planning. Outside the team, speak in dates and ranges.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Planning fallacy", "The tendency to expect that work will go better than similar work did before."],
+  ["Spike", "A short, time-limited experiment to answer one question."],
+  ["Pre-mortem", "Imagining a project has failed in order to find its risks early."],
+  ["Risk response", "What you do about a risk: avoid, reduce, transfer or accept it."],
+  ["Walking skeleton", "A minimal version that works from end to end and connects all main parts."],
+]} />

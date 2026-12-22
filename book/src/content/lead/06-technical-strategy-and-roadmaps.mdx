@@ -1,0 +1,129 @@
+---
+title: Technical strategy and roadmaps
+part: Planning
+order: 6
+level: advanced
+summary: What a technical strategy is, how to write a short one that guides real decisions, how to connect it to the business, and how to turn it into a roadmap that survives contact with reality.
+---
+
+A **technical strategy** is a short explanation of the most important problem in front of you, the approach you will take, and what you will therefore *not* do. It is not a list of technologies and not a vision with nice words. If it works, engineers who have never met you make decisions that fit together.
+
+<Analogy>
+  A mountain guide looks at the weather, the group and the time, and says: "The snow on the north side is soft. We take the south ridge, travel light, and turn back at two o'clock." That is a diagnosis, an approach and clear actions. "We aim to be the best climbers" is not a strategy.
+</Analogy>
+
+## Why it matters
+
+Without a strategy, ten sensible local decisions add up to three queues, four ways to log in, and no progress on the thing that matters. Writing one is typical staff-level work, and you can start with your own team's area.
+
+## Three parts
+
+Richard Rumelt's book *Good Strategy Bad Strategy* describes a simple core that works well for engineering:
+
+1. **Diagnosis:** what is really going on? Which problem, if solved, makes the others easier?
+2. **Guiding policy:** the overall approach, which rules some things out.
+3. **Coherent actions:** a few steps that support each other.
+
+<Diagram
+  caption="Each part follows from the one before. If the diagnosis changes, so does the rest."
+  chart={`flowchart LR
+    B["Business goal<br/>sell to large companies"] --> D["Diagnosis<br/>one shared database means<br/>one big customer slows all"]
+    D --> G["Guiding policy<br/>isolate tenants before<br/>adding features"]
+    G --> A1["Limits per tenant"]
+    G --> A2["Move large tenants<br/>to their own database"]
+    G --> A3["Measure latency<br/>per tenant"]`}
+  steps={[
+    { nodes: ["B"], text: "Begin with where the **business** is going." },
+    { nodes: ["D"], text: "The **diagnosis** names what stands in the way. This is the hardest and most valuable part." },
+    { nodes: ["G"], text: "The **policy** sets a direction and says what comes second." },
+    { nodes: ["A1", "A2", "A3"], text: "The **actions** support each other. Each one makes the next easier." },
+  ]}
+/>
+
+### An example on one page
+
+> **Diagnosis.** We are starting to sell to large companies. In the last six months, seven of our nine serious incidents came from one customer's load affecting others. Every sales conversation now includes questions about isolation.
+>
+> **Policy.** For the next two quarters, isolating tenants comes before new reporting features. We stay on Postgres and one codebase; we do not split into microservices.
+>
+> **Actions.** (1) Measure latency and load per tenant. (2) Add limits per tenant. (3) Make it possible to move a tenant to its own database, starting with the two largest.
+>
+> **We will know it works when** one tenant's peak no longer changes the p99 of the others.
+
+Notice the sentence about microservices. A strategy that rejects nothing gives no guidance.
+
+## Understand the business first
+
+You cannot find the diagnosis from the code alone. Learn the answers to these:
+
+- How do we earn money, and what does it cost us to serve one customer?
+- What must be true in two years for the company to succeed?
+- Why do customers leave? What do they ask before they sign?
+- Which system would hurt most if it stopped for a day?
+
+Read support tickets, listen to a sales call, and ask someone in finance to explain the numbers. An hour of this improves a strategy more than a week of comparing tools.
+
+## How to write one
+
+1. **Collect.** Talk to ten people. Read recent incidents and past design documents. If five designs struggled with the same thing, you have your diagnosis.
+2. **Write a poor first draft** on your own. A committee cannot write a diagnosis.
+3. **Share it with your critics first.** They find the gaps while it is still cheap.
+4. **Test it on real decisions.** Take three recent debates. Would this text have settled them? If not, it is too vague.
+5. **Repeat it.** People need to hear it many times before they use it.
+
+## From strategy to roadmap
+
+A **roadmap** puts the actions in order. Avoid exact dates far ahead, since they will be wrong and will still be quoted.
+
+| Now (this quarter) | Next | Later |
+|---|---|---|
+| Clear, staffed, with a measurable result | Shaped, not promised | Direction only |
+| Limits per tenant | Move large tenants | Regions for data residency |
+
+Three habits keep it honest:
+
+- Write **outcomes**, not features: "one tenant cannot slow another", not "install a rate limiter".
+- Show **what it enables** for the business, so others will defend it with you.
+- **Review it every quarter.** Changing a roadmap when facts change is not weakness. Changing it every week means the diagnosis was wrong.
+
+### Balance
+
+A healthy plan mixes customer features, reliability, debt and exploration. The right mix depends on your diagnosis, so state it openly. Then a change becomes a decision, not an accident.
+
+## Strategy for AI
+
+"Use AI everywhere" is a wish. Apply the same three parts. For example: support costs grow with every customer (diagnosis); automate the most common, low-risk requests, with a person for the rest (policy); build evals from past tickets, answer with sources, then add actions one at a time (actions). It also says what waits: no autonomous refunds until quality has been measured for a quarter.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- A list of goals without a diagnosis: "faster, more reliable, more scalable".
+- Choosing technology first and looking for a problem afterwards.
+- Twelve priorities. That is the same as none.
+- Twenty pages. Nobody will remember them in a meeting.
+- Never saying what you will stop doing.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you create a technical strategy?">
+
+I start with the business: where the company wants to go and what stands in the way. I talk to people in engineering, product, support and sales, and read recent incidents, looking for the one problem that makes the others harder. That diagnosis is the core. From it I write a guiding policy that rules some things out, and a few actions that support each other, on one or two pages. I give the draft to the strongest critics first and test it against real decisions: would it have settled our last three debates? Then I turn it into a now, next, later roadmap with outcomes, not features, and review it every quarter.
+
+<Fragment slot="deeper">
+
+- **Strategy or vision?** A vision describes a desirable future. A strategy explains how to deal with the obstacle in front of you.
+- **What if leadership has no clear direction?** Write down your assumptions and ask them to correct you. That often starts the needed conversation.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Technical strategy", "A diagnosis of the main problem, an approach to it, and coordinated actions."],
+  ["Diagnosis", "A clear statement of what is really going on and which problem matters most."],
+  ["Guiding policy", "The chosen approach, which rules some options out."],
+  ["Now, next, later", "A roadmap format that is precise about the near future and open about the rest."],
+  ["Outcome", "A change in results for users or the business, as opposed to a delivered feature."],
+]} />

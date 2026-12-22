@@ -1,0 +1,119 @@
+---
+title: Managing technical debt
+part: Planning
+order: 3
+level: core
+summary: What technical debt is and is not, how to find the debt that really costs you, how to explain it to people who do not write code, and how to pay it back without stopping the business.
+---
+
+**Technical debt** is the extra work you must do later because of a shortcut today. Like money, borrowing can be wise: you deliver sooner, learn from customers, and pay back afterwards. It becomes a problem when nobody writes it down, nobody pays, and the **interest**, the extra effort in every future change, slowly takes all your time.
+
+<Analogy>
+  Cooking for guests, you leave the dishes in the sink. Sensible: dinner is on time. If you do that every night, there is soon no clean pan and no space, and making a sandwich takes an hour. The first evening was a decision. The hundredth is a habit.
+</Analogy>
+
+## Why it matters
+
+"Why does everything take so long now?" is a question every lead must answer. AI adds a new side to it: code can be created much faster than a team can understand it. Code that nobody understands is debt, even if it is tidy.
+
+## Not everything is debt
+
+| | What it is | What to do |
+|---|---|---|
+| **Deliberate debt** | A known shortcut, for a reason | Record it with a plan |
+| **Accidental debt** | We learned a better way since | Improve when you are in that area |
+| **Decay** | Old dependencies, unsupported versions | Regular maintenance |
+| **A bug** | It does not do what it should | Fix it; it is not debt |
+| **Not my style** | You would write it differently | Leave it alone |
+
+Calling everything you dislike "debt" makes others stop listening.
+
+## Find the debt that charges interest
+
+Ugly code that never changes costs nothing. Awkward code that you change every week costs a lot. So look at **how often a file changes** as well as how bad it is:
+
+```bash
+git log --since="6 months ago" --name-only --format="" \
+  | grep -v '^$' | sort | uniq -c | sort -rn | head -20
+```
+
+Files that are high on this list *and* hard to work in are your **hotspots**. Then ask the team: which part do you avoid touching? Where do bugs come back? What do you have to explain to every new person?
+
+<Diagram
+  caption="Decide by change frequency and pain, not by how ugly the code is."
+  chart={`flowchart TB
+    Q{"Do we change it often?"} -->|yes| P{"Is it painful<br/>or risky?"}
+    Q -->|no| L{"Security risk or<br/>end of support?"}
+    P -->|yes| N["Pay it now<br/>the interest is high"]
+    P -->|no| K["Leave it"]
+    L -->|yes| S["Plan it<br/>with a date"]
+    L -->|no| I["Ignore it<br/>and write that down"]`}
+/>
+
+## Explain it in their language
+
+"We must refactor the order module" means nothing to a product manager. Describe **effect, cost and choice**:
+
+> Each new payment method takes us about four weeks, and it should take one. The reason is that payment rules are spread over eleven places. Three weeks of work would fix that. You have three payment methods planned this year, so we would get the time back with the first one.
+
+This is a business case. It has a cost, a benefit, a date and a link to something the listener already wants. Compare these figures:
+
+```ts
+const weeksNow = 4, weeksAfter = 1, fix = 3;
+const saved = (changes: number) => changes * (weeksNow - weeksAfter) - fix;
+
+console.log([1, 2, 3].map(saved)); // [ 0, 3, 6 ]
+```
+
+If the area will change only once, the work does not pay for itself, and you should say so. Turning down your own refactoring idea with numbers earns a lot of trust.
+
+## Ways to pay it back
+
+- **As you go.** Leave each file you touch a little better. This is enough for most accidental debt.
+- **As part of a feature.** "To add this, we first tidy that." Include it in the estimate, without hiding it.
+- **A steady share.** Reserve some capacity in each cycle, and protect it. The exact share matters less than keeping it.
+- **A project.** For large structural debt only. It needs a goal, an end and visible steps.
+
+For big changes, avoid a complete rewrite. Replace the old system piece by piece while it keeps running, which is known as the **strangler fig** approach. Rewrites take longer than expected, and the old system keeps changing in the meantime. See [Code smells and refactoring](/lld/code-smells-and-refactoring/).
+
+### AI tools and debt
+
+Coding agents are good at mechanical payback: upgrading a library in 200 files, adding missing tests, removing unused code. That changes the calculation, because work that was never worth a person's month may now be worth a day of careful review. But the tests that prove nothing broke must exist first. Agents also create debt quickly if nobody checks for duplicates and unclear structure.
+
+## Keep a small register
+
+A list of ten items is useful, and a list of three hundred is a graveyard. For each: what it is, what it costs per month, what would trigger action, and who owns it. Read it every quarter and **delete** what no longer matters.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Asking for "a sprint for technical debt" with no goal.
+- Hiding refactoring inside other estimates. When it is discovered, trust is gone.
+- Cleaning up code that is about to be deleted.
+- A big rewrite with no benefit until the very end.
+- Taking a shortcut and telling nobody.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How do you convince management to invest in technical debt?">
+
+I do not ask for time for technical debt; I show what it costs. I look for places that change often and are painful, using the change history and the team’s experience. Then I describe the effect in business terms: each new payment method takes four weeks and could take one, the fix costs three weeks, and three methods are planned, so it pays back this year. I propose a limited piece of work with a visible result, linked to a feature they already want. I am also honest about debt that is not worth paying. After delivering, I show the before and after numbers, which makes the next conversation easier.
+
+<Fragment slot="deeper">
+
+- **Is all technical debt bad?** No. Deliberate debt can be a good trade if it is recorded and paid back.
+- **Rewrite or refactor?** Almost always step by step. A rewrite makes sense if the old technology is at its end and the scope is small.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Technical debt", "Extra future work caused by a shortcut or by a design that no longer fits."],
+  ["Interest", "The extra effort that debt adds to each later change."],
+  ["Hotspot", "Code that is both hard to work with and changed often."],
+  ["Strangler fig", "Replacing an old system gradually while it keeps running."],
+  ["Boy scout rule", "Leaving code slightly better than you found it."],
+]} />

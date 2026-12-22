@@ -99,6 +99,14 @@ An **API gateway** is a reverse proxy specialised for APIs: authentication (vali
 
 A **forward proxy**, by contrast, sits in front of **clients** (corporate proxies, egress proxies that restrict which external hosts your services may call).
 
+| | Reverse proxy | Forward proxy |
+|---|---|---|
+| Acts for | The servers | The clients |
+| Who knows about it | The server side; clients see only one address | The client side; servers see only the proxy's address |
+| Typical jobs | TLS, routing, caching, limits | Allow-lists for outgoing calls, auditing, one fixed outgoing IP |
+
+An **egress proxy** with an allow-list is a strong defence for services that fetch URLs given by users, and for AI agents with tools: even if the code or the model is tricked, it cannot reach an unknown host. See the SSRF section in [OWASP Top 10](/sec/owasp-top-10/).
+
 ## Other blocks you'll use constantly
 
 | Block | Purpose |
@@ -137,6 +145,7 @@ The browser resolves the domain through DNS, which may return the address of a n
 ## Key terms
 
 <KeyTerms terms={[
+  ["Forward proxy", "A proxy that acts for clients and controls their outgoing requests."],
   ["DNS", "System translating domain names into IP addresses."],
   ["CDN", "Globally distributed edge servers caching content near users."],
   ["Load balancer", "Distributes traffic across servers and removes unhealthy ones."],

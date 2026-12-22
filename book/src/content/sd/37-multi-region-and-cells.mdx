@@ -1,0 +1,147 @@
+---
+title: Multi-region, cells and disaster recovery
+part: Operating at scale
+order: 37
+level: advanced
+summary: How to limit how much of a system can fail at once. Recovery objectives, the four disaster recovery strategies, active-active trade-offs, and cell-based architecture with shuffle sharding.
+---
+
+Once a system has no single point of failure, the question changes from "will it fail?" to "**how much** fails together, and how quickly do we recover?" The share of users affected by one failure is the **blast radius**. This chapter covers two ways to control it: **regions**, which protect against losing a location, and **cells**, which protect against your own mistakes.
+
+<Analogy>
+  Large ships are divided by watertight walls. A hole floods one compartment and the ship stays afloat. A second ship in another harbour protects you from a storm in the first one, but it does nothing for you if both ships were built from the same faulty plan. You need walls as well as a second ship.
+</Analogy>
+
+## Why it matters
+
+"Make it multi-region" is a popular answer in design interviews and an expensive one in real life. Strong engineers ask first how much downtime and data loss the business can accept. They also know that many large outages come from a deployment or a configuration change, which a second region happily copies.
+
+## Two numbers first
+
+- **RTO, recovery time objective:** how long may we be down?
+- **RPO, recovery point objective:** how much recent data may we lose?
+
+They are business decisions with a price, and they differ by feature. Payments may need an RPO close to zero, while a recommendation list can be rebuilt tomorrow.
+
+## Four disaster recovery strategies
+
+| Strategy | What runs in the second region | Typical RTO | Cost |
+|---|---|---|---|
+| **Backup and restore** | Nothing, only copies of the data | Hours | Lowest |
+| **Pilot light** | The database replica; servers are off | Tens of minutes | Low |
+| **Warm standby** | A small but complete copy | Minutes | Medium |
+| **Active-active** | Everything, serving users | Seconds, or none | Highest |
+
+Choose the cheapest one that meets the numbers, then **test it**. A failover nobody has practised usually fails for a dull reason: a missing secret, a service limit, or a DNS record with a long lifetime.
+
+Replication is not a backup. If someone deletes a table, the replica deletes it too, a moment later. You need copies you can return to, stored where the same mistake or the same stolen credentials cannot reach them.
+
+## Active-passive or active-active
+
+With **active-passive**, one region takes all writes. Replication to the other is usually asynchronous, so a failover can lose the last moments of data. That loss is your real RPO.
+
+With **active-active**, both regions take writes, and you must decide what happens when both change the same record. The options:
+
+- **Give every record a home region.** A user's data is always written in one place. This is the simplest to reason about, and it also helps with data residency laws.
+- **Accept and resolve conflicts**, with last-write-wins or types that merge. See [Replication conflicts](/sd/replication-conflicts/).
+- **Use a database with consensus across regions.** The data stays consistent, and each write pays for a round trip between regions, often tens of milliseconds or more.
+
+<Diagram
+  caption="Home regions: reads can be local, and each customer’s writes have exactly one owner."
+  chart={`flowchart TB
+    U1["EU customer"] --> R["Global routing"]
+    U2["US customer"] --> R
+    R --> E["EU region<br/>owns EU customers"]
+    R --> A["US region<br/>owns US customers"]
+    E <-->|"async replication"| A`}
+/>
+
+Active-active also has a capacity trap. If two regions each run at 70%, neither can carry the other's traffic. With two regions, each must stay below 50%.
+
+## Cells
+
+A second region does not help when *you* cause the outage: a bad deployment, a poisoned message, or one customer sending fifty times the normal traffic. A **cell-based architecture** splits the system into several complete, independent copies, each serving a fixed share of customers.
+
+<Diagram
+  caption="Each cell is a full copy with its own data. A failure stays inside one cell."
+  chart={`flowchart TB
+    C["Customers"] --> R["Thin cell router<br/>customer → cell"]
+    R --> C1
+    R --> C2
+    R --> C3
+    subgraph C1["Cell 1"]
+      A1["App"] --> D1[("Database")]
+    end
+    subgraph C2["Cell 2"]
+      A2["App"] --> D2[("Database")]
+    end
+    subgraph C3["Cell 3"]
+      A3["App"] --> D3[("Database")]
+    end`}
+/>
+
+What this gives you:
+
+- **A smaller blast radius.** With 20 cells, a failure in one affects about 5% of customers.
+- **Safer releases.** Deploy to one cell, watch, and continue.
+- **Known limits.** You load-test one cell and know its capacity. Growth means adding cells, not making one bigger.
+
+What it costs: more infrastructure to run, a way to move customers between cells, and no easy queries across all of them. The **router** is shared by everyone, so keep it as simple as possible. A clever router becomes the new single point of failure.
+
+Assign customers with a **lookup table** and not a plain hash, so that you can move a large one deliberately.
+
+### Shuffle sharding
+
+You can get a similar effect with less isolation. Give each customer a random pair of workers out of eight. There are 28 possible pairs, so one harmful customer takes down *their* two workers, and only customers with exactly the same pair lose everything. The others still have at least one healthy worker.
+
+```ts
+const choose = (n: number, k: number): number =>
+  k === 0 ? 1 : (n * choose(n - 1, k - 1)) / k;
+
+console.log(choose(8, 2));   // 28
+console.log(choose(100, 5)); // 75287520
+```
+
+With 100 workers and five for each customer, full overlap becomes extremely unlikely.
+
+## Stay up without the control plane
+
+A useful principle is **static stability**: during a failure, the system keeps working with what it already has, without needing to create or change anything. If recovery depends on starting new servers through the cloud provider's API, remember that everyone else is calling that API at the same moment. Spare capacity that is already running is boring and reliable.
+
+<Callout type="pitfall" title="Common mistakes">
+
+- Going multi-region before being solid across several availability zones in one region.
+- Never testing a restore or a failover.
+- Deploying to all regions or cells at once, which removes the isolation you paid for.
+- Hidden shared parts: one identity provider, one feature-flag service, one global configuration file.
+- Failing over automatically on weak evidence. A false failover can be worse than a short outage.
+
+</Callout>
+
+## Explaining it in an interview
+
+<InterviewAnswer question="How would you make this system survive the loss of a region?">
+
+I would first ask for the recovery objectives: how long can we be down, and how much data may we lose? If an hour and a few minutes of data are acceptable, a pilot light or warm standby with replicated data is enough and much cheaper than active-active. If we need almost no downtime, I would run active-active and give each customer a home region for writes, so there are no conflicts, with enough spare capacity in each region to carry the other. In both cases I keep separate backups, because replication copies mistakes, and I practise the failover regularly. I would add that many outages come from our own changes, so I would also deploy region by region, or use cells to limit the damage.
+
+<Fragment slot="deeper">
+
+- **RTO or RPO?** RTO is how long recovery may take; RPO is how much recent data may be lost.
+- **How is a cell different from a shard?** A shard splits data. A cell splits the whole stack, including the application and its dependencies.
+- **What is static stability?** Continuing to work during a failure without needing to change or create anything.
+
+</Fragment>
+</InterviewAnswer>
+
+## Key terms
+
+<KeyTerms terms={[
+  ["Blast radius", "How much of a system or how many users one failure can affect."],
+  ["RTO", "Recovery time objective: the longest acceptable time to restore service."],
+  ["RPO", "Recovery point objective: the largest acceptable loss of recent data, measured in time."],
+  ["Pilot light", "A recovery strategy in which data is replicated and servers are started only when needed."],
+  ["Warm standby", "A smaller, running copy of the system that can be scaled up in a disaster."],
+  ["Cell-based architecture", "Running several independent copies of a system, each serving part of the customers."],
+  ["Shuffle sharding", "Giving each customer a random subset of resources so that few customers share all of them."],
+  ["Static stability", "Continuing to work during a failure without needing any changes."],
+]} />
